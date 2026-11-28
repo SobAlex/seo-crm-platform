@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // settings.html → Сетка 1 (Registry): табы Общие / Интеграции / Роли и доступ / Биллинг (#hash), окна интеграций и оплаты.
-import { INT_DEFAULT, INT_STORE, SERVICES, useCompanyIntegrations, type BillingPaid, type IntegrationRow, type PlanId, type ServiceId } from '~/types/settings'
+import { ENUM_TO_SERVICE, INT_DEFAULT, SERVICES, SERVICE_TO_ENUM, useCompanyIntegrations, type BillingPaid, type PlanId, type ServiceId } from '~/types/settings'
 
 definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'pm', 'employee'] })
 useHead({ title: 'Настройки компании — SEO Control' })
@@ -81,12 +81,14 @@ async function saveCompany() {
   }
 }
 const logoInput = ref<HTMLInputElement | null>(null)
-function onLogo(e: Event) {
+const { uploadFile: uploadLogoFile } = useFileUpload({ maxMb: 1, accept: 'image/png,image/svg+xml' })
+async function onLogo(e: Event) {
   const input = e.target as HTMLInputElement
   const f = input.files?.[0]
-  if (!f) return
-  notify('Файл «' + f.name + '» прикреплён')
   input.value = ''
+  if (!f) return
+  const uploaded = await uploadLogoFile(f)
+  if (uploaded) notify('Логотип «' + uploaded.originalName + '» загружен', 'success')
 }
 
 // Интеграции
@@ -112,20 +114,41 @@ async function disconnect(id: ServiceId) {
   const ok = await confirm({
     title: `Отключить ${title}?`,
     text: 'Метрики перестанут обновляться автоматически, проекты перейдут на ручной ввод факта.',
-    ok: 'Отключить',
-    toast: `${title} отключён`
+    ok: 'Отключить'
   })
-  if (ok) integrations.value = { ...integrations.value, [id]: { status: 'off', account: '', projects: 0 } }
+  if (!ok) return
+  try {
+    await $fetch(`/api/integrations/${SERVICE_TO_ENUM[id]}`, {
+      method: 'PUT',
+      credentials: 'include',
+      body: { status: 'DISCONNECTED', config: {} }
+    })
+    integrations.value = { ...integrations.value, [id]: { status: 'off', account: '', projects: 0 } }
+    notify(`${title} отключён`, 'success')
+  } catch (error) {
+    notify(apiErrorMessage(error), 'error')
+  }
+}
+
+async function loadIntegrations() {
+  try {
+    const rows = await $fetch<{ service: string; status: string; config?: { account?: string; projectsCount?: number } }[]>('/api/integrations', { credentials: 'include' })
+    const next = structuredClone(INT_DEFAULT)
+    for (const r of rows) {
+      const key = ENUM_TO_SERVICE[r.service]
+      if (!key) continue
+      next[key] = {
+        status: r.status === 'CONNECTED' ? 'connected' : r.status === 'ERROR' ? 'expired' : 'off',
+        account: r.config?.account ?? '',
+        projects: Number(r.config?.projectsCount ?? 0)
+      }
+    }
+    integrations.value = next
+  } catch { /* ignore */ }
 }
 
 onMounted(() => {
-  try {
-    const raw = JSON.parse(localStorage.getItem(INT_STORE) || 'null') as Partial<Record<ServiceId, IntegrationRow>> | null
-    if (raw) integrations.value = { ...INT_DEFAULT, ...raw }
-  } catch { /* битое хранилище — остаются значения по умолчанию */ }
-  watch(integrations, v => {
-    try { localStorage.setItem(INT_STORE, JSON.stringify(v)) } catch { /* file:// или приватный режим */ }
-  }, { deep: true })
+  void loadIntegrations()
   void loadBilling()
 })
 
@@ -177,8 +200,7 @@ const payments = ref<Payment[]>([])
 let actN = 1042
 
 function ruDate(iso: string | null) {
-  if (!iso) return '—'
-  return new Date(iso).toLocaleDateString('ru-RU')
+  return fmtDate(iso)
 }
 function usagePct(used: number, max: number) {
   if (!max) return 0
@@ -206,15 +228,10 @@ async function loadBilling() {
   }
 }
 
-function todayRu() {
-  const d = new Date()
-  return String(d.getDate()).padStart(2, '0') + '.' + String(d.getMonth() + 1).padStart(2, '0') + '.' + d.getFullYear()
-}
-
 function onPaid(d: BillingPaid) {
   paidUntil.value = d.until || '26.11.2026'
   payments.value.unshift({
-    date: todayRu(),
+    date: fmtDate(new Date()),
     purpose: d.purpose || 'Подписка «Про» на 1 месяц',
     amount: d.amount || 9900,
     method: d.method === 'invoice' ? 'Безналичный расчёт' : 'Карта •••• 4242',
@@ -223,7 +240,7 @@ function onPaid(d: BillingPaid) {
   })
 }
 
-const fmt = (n: number) => n.toLocaleString('ru-RU') + ' ₽'
+const fmt = (n: number) => fmtMoney(n)
 const PILL = 'rounded-full text-sm'
 </script>
 
@@ -356,10 +373,10 @@ const PILL = 'rounded-full text-sm'
             <div class="flex flex-wrap items-center gap-2">
               <span class="text-2xl font-semibold tracking-tight">{{ planView.title }}</span>
               <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-zinc-900 text-white">{{ planView.badge }}</span>
-              <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium" :class="billing?.status === 'EXPIRED' ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-800'">
-                <span class="w-1.5 h-1.5 rounded-full" :class="billing?.status === 'EXPIRED' ? 'bg-red-500' : 'bg-emerald-500'" />
-                {{ billing?.status === 'EXPIRED' ? 'Доступ закончился' : `Осталось ${billing?.daysLeft ?? '…'} дн. · до ${paidUntil || '…'}` }}
-              </span>
+              <SharedStatusBadge
+                :label="billing?.status === 'EXPIRED' ? 'Доступ закончился' : `Осталось ${billing?.daysLeft ?? '…'} дн. · до ${paidUntil || '…'}`"
+                :tone="billing?.status === 'EXPIRED' ? 'red' : 'emerald'"
+              />
             </div>
             <div class="mt-2 text-sm text-zinc-700"><span class="text-xl font-semibold tracking-tight tabular-nums text-ink">{{ planView.price }}</span> <span class="text-zinc-500">₽ / месяц</span></div>
             <p v-if="billing" class="text-xs text-zinc-500 mt-1.5">Проекты {{ billing.projectsUsed }} из {{ billing.maxProjects }} · команда {{ billing.membersUsed }} из {{ billing.maxMembers }}</p>
@@ -471,9 +488,9 @@ const PILL = 'rounded-full text-sm'
                 <td class="px-4 py-3 text-right tabular-nums font-medium whitespace-nowrap">{{ row.amount ? fmt(row.amount) : '0 ₽' }}</td>
                 <td class="px-4 py-3 text-zinc-600 whitespace-nowrap">{{ row.method }}</td>
                 <td class="px-4 py-3">
-                  <span v-if="row.ok === 'trial'" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-accent/10 text-accent whitespace-nowrap"><span class="w-1.5 h-1.5 rounded-full bg-accent" />Триал</span>
-                  <span v-else-if="row.ok" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 whitespace-nowrap"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500" />Оплачено</span>
-                  <span v-else class="inline-flex px-2 py-0.5 rounded-full text-xs font-medium bg-red-50 text-red-700 whitespace-nowrap">Отклонено</span>
+                  <SharedStatusBadge v-if="row.ok === 'trial'" label="Триал" badge-class="bg-accent/10 text-accent" />
+                  <SharedStatusBadge v-else-if="row.ok" label="Оплачено" tone="emerald" />
+                  <SharedStatusBadge v-else label="Отклонено" tone="red" />
                 </td>
                 <td class="px-4 lg:px-6 py-3 text-right">
                   <span v-if="!row.doc || !row.ok || row.ok === 'trial'" class="text-xs text-zinc-400">—</span>

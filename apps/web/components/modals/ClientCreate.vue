@@ -1,100 +1,112 @@
 <script setup lang="ts">
-// Окно «Новый клиент» (registerModal('client-create') в assets/modals.js).
-// «Отправить бриф контакту сразу» открывает окно «Отправить бриф» с новым клиентом.
-import type { BriefSent, ClientForm, DirectoryClient } from '~/types/clients'
+// Окно «Новый клиент»: создание клиента и автономной копии персонального брифа из шаблона агентства.
+import type { ClientBriefSummary, ClientForm, DirectoryClient } from '~/types/clients'
 
 const props = defineProps<{ modelValue: boolean }>()
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
   created: [client: DirectoryClient]
-  'brief-sent': [detail: BriefSent]
 }>()
 
 const { can } = useRole()
 const notify = useNotify()
 
-const blank = (): ClientForm => ({ name: '', inn: '', city: '', rate: '', contact: '', post: '', email: '', phone: '', website: '', brief: 'base', logo: '' })
+const blank = (): ClientForm => ({ name: '', inn: '', city: '', contact: '', post: '', email: '', phone: '', logo: '' })
 const form = ref(blank())
-const sendBrief = ref(true)
+const createBrief = ref(true)
+const templateQuestionsCount = ref(0)
+const templateLoading = ref(false)
 const fields = ref<{ check: () => boolean } | null>(null)
 
 const open = computed({
   get: () => props.modelValue,
   set: v => emit('update:modelValue', v)
 })
-watch(open, v => {
+
+async function loadBriefTemplateStatus() {
+  templateLoading.value = true
+  try {
+    const tpl = await $fetch<{ questions?: unknown[] }>('/api/templates/brief', { credentials: 'include' })
+    const count = Array.isArray(tpl.questions) ? tpl.questions.length : 0
+    templateQuestionsCount.value = count
+    createBrief.value = count > 0
+  } catch {
+    templateQuestionsCount.value = 0
+    createBrief.value = false
+  } finally {
+    templateLoading.value = false
+  }
+}
+
+watch(open, (v) => {
   if (!v) return
   form.value = blank()
-  sendBrief.value = true
+  void loadBriefTemplateStatus()
 })
-
-const briefOpen = ref(false)
-const created = ref<DirectoryClient | null>(null)
 
 const pending = ref(false)
 
 async function submit() {
   if (fields.value && !fields.value.check()) return
   const f = form.value
-  if (!f.name.trim() || !f.contact.trim() || !f.email.trim()) {
+  const name = String(f.name ?? '').trim()
+  const contact = String(f.contact ?? '').trim()
+  const email = String(f.email ?? '').trim()
+  if (!name || !contact || !email) {
     notify('Заполните название компании, контактное лицо и email', 'error')
     return
   }
   pending.value = true
   try {
+    const withBrief = Boolean(createBrief.value && templateQuestionsCount.value > 0)
     const saved = await $fetch<{
       id: string
       slug: string
       name: string
       inn: string | null
       city: string | null
-      ratePerHour: number | null
       contactPerson: string
       contactPosition: string
       email: string
       phone: string
+      brief: ClientBriefSummary
     }>('/api/clients', {
       method: 'POST',
       credentials: 'include',
       body: {
-        name: f.name.trim(),
-        contactPerson: f.contact.trim(),
-        email: f.email.trim(),
-        phone: f.phone.trim(),
-        inn: f.inn.trim(),
-        city: f.city.trim(),
-        contactPosition: f.post.trim(),
-        ratePerHour: f.rate.trim(),
-        website: f.website.trim(),
-        status: 'LEAD'
+        name,
+        contactPerson: contact,
+        email,
+        phone: String(f.phone ?? '').trim(),
+        inn: String(f.inn ?? '').trim(),
+        city: String(f.city ?? '').trim(),
+        contactPosition: String(f.post ?? '').trim(),
+        status: 'LEAD',
+        createBrief: withBrief
       }
     })
-    const c = {
+    const c: DirectoryClient = {
       id: saved.slug || saved.id,
       name: saved.name,
       inn: saved.inn || '',
       city: saved.city || '',
-      rate: saved.ratePerHour || 0,
       contact: saved.contactPerson,
       post: saved.contactPosition || '',
       email: saved.email,
       phone: saved.phone || '',
-      brief: f.brief
-    } as DirectoryClient
+      brief: saved.brief
+    }
     if (f.logo) {
       try { localStorage.setItem(`seo_client_logo_${c.id}`, f.logo) } catch { /* ignore */ }
     }
     emit('created', c)
     open.value = false
-    if (!sendBrief.value) {
-      notify(`Клиент ${c.name} создан`, 'success')
-      return
-    }
-    created.value = c
-    setTimeout(() => {
-      briefOpen.value = true
-      notify('Клиент создан — отправьте ему бриф', 'success')
-    }, 50)
+    notify(
+      saved.brief?.publicToken
+        ? `Клиент ${c.name} создан — персональный бриф сформирован`
+        : `Клиент ${c.name} создан`,
+      'success'
+    )
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
   } finally {
@@ -107,7 +119,7 @@ async function submit() {
   <UiSheet
     v-model="open"
     title="Новый клиент"
-    subtitle="Реквизиты, контакт и бриф для старта"
+    subtitle="Реквизиты, контакт и персональный бриф"
     size="lg"
     :submit="pending ? 'Создание…' : 'Создать клиента'"
     :submit-allowed="can('client.manage') && !pending"
@@ -116,16 +128,15 @@ async function submit() {
     @submit="submit"
   >
     <ClientsFields ref="fields" v-model="form" logo-id="new" />
-    <label class="flex items-start gap-2.5 text-sm cursor-pointer">
-      <input v-model="sendBrief" type="checkbox" name="send_brief" class="mt-0.5 w-4 h-4 rounded border-zinc-300 accent-accent">
-      <span>Отправить бриф контакту сразу после создания</span>
-    </label>
+    <div class="pt-1">
+      <label class="flex items-start gap-2.5 text-sm" :class="templateQuestionsCount === 0 || templateLoading ? 'text-zinc-400 cursor-not-allowed' : 'cursor-pointer'">
+        <UCheckbox v-model="createBrief" :disabled="templateLoading || templateQuestionsCount === 0" class="mt-0.5" />
+        <span>
+          <span class="block text-zinc-800" :class="(templateQuestionsCount === 0 && !templateLoading) && 'text-zinc-400'">Создать персональный бриф из шаблона агентства</span>
+          <span v-if="!templateLoading && templateQuestionsCount === 0" class="block text-xs text-zinc-400 mt-0.5">В шаблонах агентства пока не добавлены вопросы брифа</span>
+          <span v-else-if="!templateLoading && templateQuestionsCount > 0" class="block text-xs text-zinc-400 mt-0.5">Вопросов в шаблоне: {{ templateQuestionsCount }} · сохранится независимая копия</span>
+        </span>
+      </label>
+    </div>
   </UiSheet>
-  <ModalsBriefSend
-    v-model="briefOpen"
-    :prefill-client="created?.id"
-    :prefill-brief="created?.brief"
-    :extra-clients="created ? [created] : []"
-    @sent="emit('brief-sent', $event)"
-  />
 </template>

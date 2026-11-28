@@ -2,8 +2,8 @@
 // tasks.html → Сетка 1 (Registry): строка 1 — личный фокус и вид (Доска / Список), строка 2 — фильтры и поиск.
 // Доска по глобальным статусам или по этапам выбранного направления, список с группами по статусам и массовым переводом.
 import {
-  DIRS, FLAGS, PEOPLE, STATUSES, STATUS_NAME, TASK_PROJECTS, WORKS,
-  isDir, isFlag, personName, stepsOf,
+  DIRS, FLAGS, STATUSES, STATUS_NAME, WORKS,
+  isFlag, personName, stepsOf,
   type BoardTask, type DirId, type TaskFlag, type TaskFocus, type TaskStatus
 } from '~/types/tasks'
 
@@ -14,19 +14,26 @@ const { can, hasRole, role, user, isLead, seesWorkspace } = useRole()
 const notify = useNotify()
 const route = useRoute()
 
+interface WorkflowStageItem { id: string; name: string; sortOrder: number; isInitial: boolean; isDone: boolean }
+interface WorkflowCategoryItem { id: string; name: string; color: string; sortOrder: number; statuses: string[]; statusItems?: WorkflowStageItem[] }
+
 const tasks = ref<BoardTask[]>([])
+const workflows = ref<WorkflowCategoryItem[]>([])
+const projectsList = ref<{ id: string; name: string }[]>([])
+const membersList = ref<{ id: string; name: string }[]>([])
 const tasksLoaded = ref(false)
 
 const STATUS_DOT: Record<TaskStatus, string> = {
   planned: 'bg-zinc-400', progress: 'bg-blue-600', review: 'bg-amber-500', waiting: 'bg-violet-500', done: 'bg-emerald-500'
 }
-const SHADES: Record<DirId, string[]> = {
-  audit: ['bg-sky-300', 'bg-sky-400', 'bg-sky-500', 'bg-sky-600', 'bg-sky-700'],
-  semantic: ['bg-indigo-300', 'bg-indigo-400', 'bg-indigo-500', 'bg-indigo-600', 'bg-indigo-700'],
-  onpage: ['bg-teal-300', 'bg-teal-400', 'bg-teal-500', 'bg-teal-600', 'bg-teal-700'],
-  offpage: ['bg-orange-300', 'bg-orange-400', 'bg-orange-500', 'bg-orange-600', 'bg-orange-700'],
-  content: ['bg-pink-300', 'bg-pink-400', 'bg-pink-500', 'bg-pink-600', 'bg-pink-700'],
-  dev: ['bg-slate-300', 'bg-slate-400', 'bg-slate-500', 'bg-slate-600', 'bg-slate-700']
+const NAMED_HEX: Record<string, string> = {
+  sky: '#0ea5e9', indigo: '#6366f1', violet: '#8b5cf6', emerald: '#10b981',
+  teal: '#14b8a6', amber: '#f59e0b', orange: '#f97316', pink: '#ec4899',
+  rose: '#f43f5e', blue: '#3b82f6', cyan: '#06b6d4', slate: '#64748b', zinc: '#71717a'
+}
+function hexColor(raw?: string | null) {
+  if (!raw) return '#64748b'
+  return raw.startsWith('#') ? raw : (NAMED_HEX[raw] ?? '#64748b')
 }
 
 const me = computed(() => user.value.id)
@@ -39,7 +46,7 @@ const qs = (k: string) => (typeof route.query[k] === 'string' ? (route.query[k] 
 const focus = ref<TaskFocus>(isContractor.value ? 'exec' : 'all')
 const mode = ref<'board' | 'list'>('board')
 const project = ref('')
-const direction = ref<DirId | ''>('')
+const direction = ref('')
 const assignee = ref('')
 const q = ref('')
 const flag = ref<TaskFlag | ''>('')
@@ -48,11 +55,10 @@ const collapsed = ref<TaskStatus[]>(['done'])
 const selected = ref<Array<number | string>>([])
 
 function readQuery() {
-  const dir = qs('direction')
-  const view = qs('view')
   project.value = qs('project')
-  direction.value = isDir(dir) ? dir : ''
+  direction.value = qs('direction')
   assignee.value = qs('executor')
+  const view = qs('view')
   flag.value = isFlag(view) ? view : ''
   work.value = qs('work') in WORKS ? qs('work') : ''
 }
@@ -68,7 +74,32 @@ onMounted(async () => {
     if (localStorage.getItem(MODE_KEY) === 'list') mode.value = 'list'
   } catch { /* ignore */ }
   try {
-    const rows = await $fetch<Array<{ id: string; title: string; projectId: string; projectName: string; status: string; assigneeId: string | null; assigneeName: string; deadline: string | null; isInReport: boolean }>>('/api/tasks', { credentials: 'include' })
+    const [rows, wfRows, prjRows, memRows] = await Promise.all([
+      $fetch<Array<{
+        id: string
+        title: string
+        projectId: string
+        projectName: string
+        creatorId: string | null
+        categoryId: string | null
+        categoryName: string | null
+        categoryColor: string | null
+        workflowStatusId: string | null
+        workflowStatusName: string | null
+        workflowStatusOrder: number | null
+        status: string
+        assigneeId: string | null
+        assigneeName: string
+        deadline: string | null
+        isInReport: boolean
+      }>>('/api/tasks', { credentials: 'include' }),
+      $fetch<WorkflowCategoryItem[]>('/api/templates/workflows', { credentials: 'include' }),
+      $fetch<Array<{ id: string; name: string }>>('/api/projects', { credentials: 'include' }),
+      $fetch<Array<{ id: string; name: string }>>('/api/members', { credentials: 'include' })
+    ])
+    workflows.value = wfRows
+    projectsList.value = prjRows
+    membersList.value = memRows
     const statusMap: Record<string, BoardTask['status']> = {
       PLANNED: 'planned', IN_PROGRESS: 'progress', ON_REVIEW: 'review', WAITING_CLIENT: 'waiting', DONE: 'done'
     }
@@ -77,14 +108,18 @@ onMounted(async () => {
       title: row.title,
       project: row.projectId,
       projectLabel: row.projectName,
-      dir: null,
+      dir: row.categoryId ?? null,
+      dirName: row.categoryName,
+      dirColor: row.categoryColor,
+      workflowStatusId: row.workflowStatusId,
+      workflowStatusName: row.workflowStatusName,
       assignee: row.assigneeId || '',
       assigneeName: row.assigneeName || '',
       co: [],
-      creator: '',
+      creator: row.creatorId || '',
       acceptor: '',
       status: statusMap[row.status] ?? 'planned',
-      stage: null,
+      stage: row.workflowStatusOrder ?? null,
       due: row.deadline ? row.deadline.slice(0, 10) : null,
       report: row.isInReport
     }))
@@ -134,20 +169,24 @@ function matches(t: BoardTask, f: TaskFocus) {
 }
 const current = computed(() => tasks.value.filter(t => matches(t, focus.value)))
 
-const visibleTasks = computed(() => tasks.value.filter(visibleToMe))
-const projectIds = computed(() => Object.keys(TASK_PROJECTS).filter(id => visibleTasks.value.some(t => t.project === id)))
-const peopleIds = computed(() => Object.keys(PEOPLE).filter(id => visibleTasks.value.some(t => t.assignee === id || t.co.includes(id))))
-watch([projectIds, peopleIds], () => {
-  if (project.value && !projectIds.value.includes(project.value)) project.value = ''
-  if (assignee.value && !peopleIds.value.includes(assignee.value)) assignee.value = ''
-}, { immediate: true })
-
-const projectOptions = computed(() => [{ value: '', label: 'Все проекты' }, ...projectIds.value.map(id => ({ value: id, label: TASK_PROJECTS[id] }))])
-const directionOptions = [{ value: '', label: 'Все направления' }, ...(Object.keys(DIRS) as DirId[]).map(id => ({ value: id, label: DIRS[id].name }))]
+const projectOptions = computed(() => {
+  const map = new Map<string, string>()
+  for (const p of projectsList.value) map.set(p.id, p.name)
+  for (const t of tasks.value) if (t.project && t.projectLabel && !map.has(t.project)) map.set(t.project, t.projectLabel)
+  return [{ value: '', label: 'Все проекты' }, ...[...map.entries()].map(([value, label]) => ({ value, label }))]
+})
+const directionOptions = computed(() => [
+  { value: '', label: 'Все направления' },
+  ...workflows.value.map(w => ({ value: w.id, label: w.name }))
+])
 const assigneeOptions = computed(() => {
-  const list = [{ value: '', label: 'Вся команда' }, ...peopleIds.value.map(id => ({ value: id, label: personName(id) + (id === me.value ? ' (я)' : '') }))]
-  if (personal.value && !peopleIds.value.includes(me.value)) list.push({ value: me.value, label: personName(me.value) + ' (я)' })
-  return list
+  const map = new Map<string, string>()
+  for (const m of membersList.value) map.set(m.id, m.name + (m.id === me.value ? ' (я)' : ''))
+  for (const t of tasks.value) if (t.assignee && t.assigneeName && !map.has(t.assignee)) map.set(t.assignee, t.assigneeName)
+  return [{ value: '', label: 'Вся команда' }, ...[...map.entries()].map(([value, label]) => ({ value, label }))]
+})
+watch([workflows, projectsList], () => {
+  if (direction.value && workflows.value.length && !workflows.value.some(w => w.id === direction.value)) direction.value = ''
 })
 const assigneeValue = computed({
   get: () => (personal.value ? me.value : assignee.value),
@@ -180,15 +219,26 @@ const EMPTY: Record<TaskFocus, string> = {
   set: 'Задач, которые вы поставили другим, по этим фильтрам нет'
 }
 
+const activeWorkflow = computed(() => workflows.value.find(w => w.id === direction.value) ?? null)
+
 // Доска: колонки статусов или этапов выбранного направления.
 const COL = 'w-[82vw] sm:w-[320px] lg:w-auto lg:min-w-0 shrink-0 snap-start rounded-2xl bg-black/[0.04] p-2 flex flex-col'
-interface Column { key: string; title: string; dot: string; items: BoardTask[]; local: boolean; add: boolean }
+interface Column { key: string; title: string; dot: string; dotStyle?: string; items: BoardTask[]; local: boolean; add: boolean }
 const columns = computed<Column[]>(() => {
-  const d = direction.value
-  if (d) {
-    return DIRS[d].steps.map((s, i) => ({
-      key: 'stage:' + i, title: s, dot: SHADES[d][Math.min(i, 4)]!, local: true, add: i === 0,
-      items: current.value.filter(t => (t.stage == null ? 0 : t.stage) === i)
+  const wf = activeWorkflow.value
+  if (wf) {
+    const color = hexColor(wf.color)
+    const statusItems = wf.statusItems?.length
+      ? wf.statusItems
+      : wf.statuses.map((name, i) => ({ id: `idx:${i}`, name, sortOrder: i, isInitial: i === 0, isDone: i === wf.statuses.length - 1 }))
+    return statusItems.map((st, i) => ({
+      key: `wf:${st.id}`,
+      title: st.name,
+      dot: '',
+      dotStyle: color,
+      local: true,
+      add: i === 0,
+      items: current.value.filter(t => t.workflowStatusId === st.id || (!t.workflowStatusId && i === 0))
     }))
   }
   return STATUSES.map(s => ({
@@ -251,15 +301,33 @@ function moveGlobal(t: BoardTask, to: TaskStatus, quiet = false): boolean {
   return true
 }
 
+function moveWorkflowStage(t: BoardTask, statusId: string) {
+  const wf = activeWorkflow.value
+  if (!wf || !statusId || statusId.startsWith('idx:')) return
+  const st = wf.statusItems?.find(s => s.id === statusId)
+  if (!st || t.workflowStatusId === st.id) return
+  t.workflowStatusId = st.id
+  t.workflowStatusName = st.name
+  void $fetch(`/api/tasks/${t.id}`, {
+    method: 'PUT',
+    credentials: 'include',
+    body: { categoryId: wf.id, workflowStatusId: st.id }
+  }).then(() => {
+    notify(`«${t.title}» → ${wf.name} · ${st.name}`, 'success')
+  }).catch((error) => {
+    notify(apiErrorMessage(error), 'error')
+  })
+}
+
 function moveLocal(t: BoardTask, i: number): boolean {
   const s = stepsOf(t)
-  if (!s || !t.dir) return false
+  if (!s || !t.dir || !(t.dir in DIRS)) return false
   const last = s.length - 1
   const stage = t.stage == null ? 0 : t.stage
   if (t.status === 'done') return fail('Принятые задачи не перемещаются')
   if (stage === i && !(i === last && t.status !== 'review')) return false
   const acceptable = canAccept(t)
-  const label = DIRS[t.dir].short + ' · ' + s[i]
+  const label = DIRS[t.dir as DirId].short + ' · ' + s[i]
   if (i === last) {
     if (t.status === 'review') {
       if (!acceptable) return fail('Принимает ' + acceptorName(t) + ' — задача уже на проверке')
@@ -310,7 +378,8 @@ function onDrop(e: DragEvent, key: string) {
   if (!t) return
   e.preventDefault()
   onDragEnd()
-  if (key.startsWith('stage:')) moveLocal(t, +key.slice(6))
+  if (key.startsWith('wf:')) moveWorkflowStage(t, key.slice(3))
+  else if (key.startsWith('stage:')) moveLocal(t, +key.slice(6))
   else moveGlobal(t, key as TaskStatus)
 }
 
@@ -386,7 +455,7 @@ const SEL = 'w-full sm:w-auto'
       <div v-if="mode === 'board'" class="flex gap-4 overflow-x-auto pb-4 snap-x snap-mandatory -mx-4 px-4 lg:mx-0 lg:px-0 lg:grid lg:grid-cols-5 lg:gap-4 no-scrollbar">
         <section v-for="col in columns" :key="col.key" :class="COL">
           <div class="flex items-center gap-2 px-2 py-2">
-            <span class="w-2 h-2 rounded-full" :class="col.dot" />
+            <span class="w-2 h-2 rounded-full" :class="col.dot" :style="col.dotStyle ? { backgroundColor: col.dotStyle } : undefined" />
             <h3 class="text-sm font-semibold tracking-tight truncate">{{ col.title }}</h3>
             <span class="text-xs text-zinc-500 tabular-nums">{{ col.items.length }}</span>
             <NuxtLink v-if="col.add && can('task.create')" to="/tasks/new" aria-label="Добавить задачу" class="ml-auto w-6 h-6 rounded-full text-zinc-500 hover:text-zinc-900 hover:bg-black/5 flex items-center justify-center transition">

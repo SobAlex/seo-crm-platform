@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Аккордеон дорожной карты: направления → работы, кнопки «Процесс», «+ Добавить работу», «+ Добавить направление».
-import { CONFIRM_TEMPLATE, CONFIRM_WORK, DIRECTIONS, TIP_DELETE, TIP_MANAGE, WORKS, count, type Roadmap, type RoadmapDirection, type TypeColor } from '~/types/templates'
+import { CONFIRM_TEMPLATE, CONFIRM_WORK, DIRECTIONS, TIP_DELETE, TIP_MANAGE, WORKS, count, type Roadmap, type RoadmapDirection, type RoadmapWork, type TypeColor } from '~/types/templates'
 
 const props = defineProps<{
   roadmap: Roadmap
@@ -21,7 +21,9 @@ const emit = defineEmits<{
   duplicate: []
   edit: []
   remove: []
+  editDirection: [dir: RoadmapDirection]
   removeDirection: [dirId: string]
+  editWork: [dirId: string, work: RoadmapWork]
   removeWork: [dirId: string, workId: string]
   addWork: [dir: RoadmapDirection]
   addDirection: []
@@ -76,14 +78,16 @@ async function removeWork(d: RoadmapDirection, workId: string) {
           <div class="flex items-center gap-3 text-xs">
             <TemplatesAct :allowed="can('workflows.manage')" :tip="TIP_MANAGE" class="text-zinc-500 hover:text-zinc-900 transition" @click="emit('workflow', d.name)">Процесс</TemplatesAct>
             <span class="text-zinc-500 tabular-nums">{{ count(d.works.length, WORKS) }}</span>
+            <TemplatesAct :allowed="can('templates.manage')" :tip="TIP_MANAGE" class="text-zinc-500 hover:text-zinc-900 transition" @click="emit('editDirection', d)">Редактировать</TemplatesAct>
             <TemplatesAct :allowed="can('templates.manage')" :tip="TIP_DELETE" class="text-zinc-500 hover:text-red-600 transition" @click="removeDirection(d)">Удалить</TemplatesAct>
           </div>
         </div>
         <ul class="text-sm">
           <li v-for="(w, j) in d.works" :key="w.id" class="grid grid-cols-12 gap-4 items-center px-4 py-3 hover:bg-zinc-50/60 transition border-b border-zinc-100 last:border-b-0 text-sm">
-            <div class="col-span-7 lg:col-span-8 min-w-0 font-normal text-zinc-900 truncate"><span v-if="roadmap.codes" class="text-xs text-zinc-500 tabular-nums mr-2">{{ i + 1 }}.{{ j + 1 }}</span>{{ w.title }}</div>
+            <div class="col-span-6 lg:col-span-7 min-w-0 font-normal text-zinc-900 truncate"><span v-if="roadmap.codes" class="text-xs text-zinc-500 tabular-nums mr-2">{{ i + 1 }}.{{ j + 1 }}</span>{{ w.title }}</div>
             <div class="col-span-3 lg:col-span-2 flex items-center justify-start"><TemplatesRoleTag :role="w.role" /></div>
-            <div class="col-span-2 flex items-center justify-end text-xs text-zinc-400">
+            <div class="col-span-3 flex items-center justify-end gap-3 text-xs text-zinc-400">
+              <TemplatesAct :allowed="can('templates.manage')" :tip="TIP_MANAGE" class="hover:text-zinc-900 transition" @click="emit('editWork', d.id, w)">Редактировать</TemplatesAct>
               <TemplatesAct :allowed="can('templates.manage')" :tip="TIP_DELETE" class="hover:text-red-600 transition" @click="removeWork(d, w.id)">Удалить</TemplatesAct>
             </div>
           </li>

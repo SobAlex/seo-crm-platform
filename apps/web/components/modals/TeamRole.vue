@@ -1,24 +1,26 @@
 <script setup lang="ts">
-// Окно «Роль в проекте» (registerModal('team-role') в assets/modals.js). Участник и текущая роль — из строки команды.
-import { PROJECT_ROLES, type ProjectRole } from '~/types/project'
+// Окно «Роль в проекте».
+type ApiProjectRole = 'PM' | 'SEO_LEAD' | 'EXECUTOR' | 'GUEST'
 
 const props = defineProps<{
   modelValue: boolean
-  /** Имя участника из строки команды. */
   name?: string
-  /** Текущая подпись бейджа роли («Рук. SEO», «Менеджер» …). */
-  current?: string
+  current?: ApiProjectRole
 }>()
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
-  saved: [role: ProjectRole]
+  saved: [role: ApiProjectRole]
 }>()
 
 const { can } = useRole()
-const notify = useNotify()
 
-const roleOptions = PROJECT_ROLES.map(r => ({ value: r.id, label: r.name }))
-const as = ref<string>('employee')
+const roleOptions: { value: ApiProjectRole; label: string }[] = [
+  { value: 'SEO_LEAD', label: 'Руководитель SEO' },
+  { value: 'PM', label: 'Менеджер проекта' },
+  { value: 'EXECUTOR', label: 'SEO-специалист' },
+  { value: 'GUEST', label: 'Подрядчик / Гость' }
+]
+const as = ref<ApiProjectRole>('EXECUTOR')
 
 const open = computed({
   get: () => props.modelValue,
@@ -26,15 +28,12 @@ const open = computed({
 })
 watch(open, v => {
   if (!v) return
-  const match = PROJECT_ROLES.find(r => r.short === props.current || r.name === props.current)
-  as.value = match ? match.id : 'employee'
+  as.value = props.current ?? 'EXECUTOR'
 })
 
 function submit() {
-  const role = PROJECT_ROLES.find(r => r.id === as.value) ?? PROJECT_ROLES[2]
-  emit('saved', role)
+  emit('saved', as.value)
   open.value = false
-  notify(`Роль обновлена: ${role.name}`)
 }
 </script>
 
@@ -44,7 +43,7 @@ function submit() {
     title="Роль в проекте"
     subtitle="Изменить роль участника команды"
     submit="Сохранить"
-    :submit-allowed="can('project.update')"
+    :submit-allowed="can('project.assign_team')"
     :submit-tip="TIP_TEAM"
     manual
     @submit="submit"

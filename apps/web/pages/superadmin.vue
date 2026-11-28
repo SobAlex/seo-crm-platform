@@ -15,7 +15,7 @@ const PLANS: Record<PlanKey, { label: string; cls: string; price: number }> = {
   pro: { label: 'Про', cls: 'bg-blue-50 text-blue-700', price: 9900 },
   ent: { label: 'Enterprise', cls: 'bg-zinc-900 text-white', price: 39900 }
 }
-const fmt = (n: number) => Number(n).toLocaleString('ru-RU')
+const fmt = (n: number) => fmtNumber(n)
 const daysWord = (n: number) => plural(n, ['день', 'дня', 'дней'])
 
 /** Пуш платформы: «SEO Control · платформа», заголовок и пояснение. */
@@ -245,7 +245,7 @@ const TABLE_WRAP = 'md:bg-white md:rounded-3xl md:shadow-card md:overflow-hidden
                   <td data-label="Компания" :class="TD"><div class="text-sm font-semibold">{{ c.name }}</div><div class="text-xs text-zinc-400 mt-0.5">{{ c.city }} · {{ c.domain }}</div></td>
                   <td data-label="Владелец" :class="TD"><div class="text-sm">{{ c.owner }}</div><div class="text-xs text-zinc-400 mt-0.5">{{ c.email }} · {{ c.phone }}</div></td>
                   <td data-label="Тариф" :class="TD"><span class="inline-flex px-2 py-0.5 rounded-full text-xs font-medium" :class="PLANS[c.plan].cls">{{ PLANS[c.plan].label }}</span></td>
-                  <td data-label="Подписка" :class="TD"><span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0" :class="STATUS[c.status].cls"><span class="w-1.5 h-1.5 rounded-full" :class="STATUS[c.status].dot" />{{ statusLabel(c) }}</span></td>
+                  <td data-label="Подписка" :class="TD"><SharedStatusBadge :label="statusLabel(c)" :badge-class="STATUS[c.status].cls" /></td>
                   <td data-label="Проекты / люди" :class="[TD, 'text-sm tabular-nums']">{{ c.projects }} / {{ c.people }}</td>
                   <td data-label="LTV" :class="[TD, 'text-sm tabular-nums whitespace-nowrap']">{{ fmt(c.ltv) }} ₽</td>
                   <td data-label="Действия" :class="TD">
@@ -283,8 +283,8 @@ const TABLE_WRAP = 'md:bg-white md:rounded-3xl md:shadow-card md:overflow-hidden
                   <td data-label="Тариф" :class="TD"><span class="inline-flex px-2 py-0.5 rounded-full text-xs font-medium" :class="PLANS[p.plan].cls">{{ PLANS[p.plan].label }}</span></td>
                   <td data-label="Метод" :class="[TD, 'text-sm']">{{ p.method }}</td>
                   <td data-label="Статус" :class="TD">
-                    <span v-if="p.ok" class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-50 text-emerald-800"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500" />Успешно</span>
-                    <span v-else class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-red-50 text-red-700"><span class="w-1.5 h-1.5 rounded-full bg-red-500" />Ошибка списания</span>
+                    <SharedStatusBadge v-if="p.ok" label="Успешно" tone="emerald" />
+                    <SharedStatusBadge v-else label="Ошибка списания" tone="red" />
                   </td>
                 </tr>
               </tbody>

@@ -41,7 +41,7 @@ watch(open, v => {
 const current = computed(() => BILLING_PLANS.find(p => p.id === picked.value) ?? BILLING_PLANS[1]!)
 const periodMonths = computed(() => period.value === 'year' ? 12 : 1)
 const total = computed(() => current.value.price * periodMonths.value)
-const fmt = (n: number) => n.toLocaleString('ru-RU') + ' ₽'
+const fmt = (n: number) => fmtMoney(n)
 
 async function submit() {
   if (pending.value) return

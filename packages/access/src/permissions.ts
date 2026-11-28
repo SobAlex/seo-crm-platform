@@ -58,70 +58,85 @@ export type Action = (typeof ACTIONS)[number];
 
 type Grant = Readonly<Record<Profile, Scope>>;
 
-const staff = (employee: Scope, contractor: Scope = 'deny'): Grant => ({
-  owner: 'workspace',
-  head: 'workspace',
-  employee,
-  contractor,
-  client: 'deny',
-});
+function grant(
+  seoHead: Scope,
+  mgrHead: Scope,
+  seoSpecialist: Scope,
+  accountManager: Scope,
+  contractor: Scope = 'deny',
+  owner: Scope = 'workspace',
+  client: Scope = 'deny',
+): Grant {
+  return {
+    owner,
+    seo_head: seoHead,
+    mgr_head: mgrHead,
+    seo_specialist: seoSpecialist,
+    account_manager: accountManager,
+    contractor,
+    client,
+  };
+}
 
-const ownerOnly: Grant = { owner: 'workspace', head: 'deny', employee: 'deny', contractor: 'deny', client: 'deny' };
+const staffAll = (employee: Scope, contractor: Scope = 'deny'): Grant =>
+  grant('workspace', 'workspace', employee, employee, contractor);
 
-const clientOnly: Grant = { owner: 'deny', head: 'deny', employee: 'deny', contractor: 'deny', client: 'portal' };
+const ownerOnly: Grant = grant('deny', 'deny', 'deny', 'deny');
 
-/** Матрица из struktura_dostupov.json v1.2.0. Всё, чего здесь нет, — deny. */
+const clientOnly: Grant = grant('deny', 'deny', 'deny', 'deny', 'deny', 'deny', 'portal');
+
+/** Матрица из struktura_dostupov.json v1.3.0. Всё, чего здесь нет, — deny. */
 export const GRANTS: Readonly<Record<Action, Grant>> = {
-  'dashboard.view': staff('member'),
+  'dashboard.view': staffAll('member'),
   'company.profile.manage': ownerOnly,
   'company.billing.manage': ownerOnly,
   'company.delete': ownerOnly,
-  'users.invite': staff('deny'),
-  'users.deactivate': staff('deny'),
+  'users.invite': staffAll('deny'),
+  'users.deactivate': staffAll('deny'),
   'users.assign_role': ownerOnly,
-  'directory.view': staff('workspace'),
-  'templates.manage': staff('deny'),
-  'workflows.manage': staff('deny'),
-  'integrations.manage': staff('deny'),
-  'project.sources.link': staff('member'),
-  'metrics.view': staff('member'),
-  'client.view': staff('workspace'),
-  'client.manage': staff('workspace'),
-  'project.create': staff('workspace'),
-  'project.view': staff('member'),
-  'project.update': staff('member'),
-  'project.apply_template': staff('member'),
-  'project.archive': staff('member'),
+  'directory.view': staffAll('workspace'),
+  'templates.manage': grant('workspace', 'deny', 'deny', 'deny'),
+  'workflows.manage': grant('workspace', 'deny', 'deny', 'deny'),
+  'integrations.manage': staffAll('deny'),
+  'project.sources.link': staffAll('member'),
+  'metrics.view': staffAll('member'),
+  'client.view': grant('workspace', 'workspace', 'deny', 'workspace'),
+  'client.manage': grant('deny', 'workspace', 'deny', 'workspace'),
+  'project.create': grant('workspace', 'workspace', 'deny', 'workspace'),
+  'project.view': staffAll('member'),
+  'project.update': staffAll('member'),
+  'project.apply_template': staffAll('member'),
+  'project.archive': grant('workspace', 'workspace', 'deny', 'member'),
   'project.delete': ownerOnly,
-  'project.assign_team': staff('member'),
-  'task.create': staff('member'),
-  'task.view': staff('member', 'assigned'),
-  'task.update': staff('member', 'assigned'),
-  'task.delete': staff('self'),
-  'task.assign': staff('member'),
-  'task.review': staff('setter'),
-  'comment.internal.write': staff('member', 'assigned'),
-  'comment.client.write': staff('member'),
-  'time.log': staff('member', 'assigned'),
-  'time.view': staff('member', 'assigned'),
-  'time.approve': staff('setter'),
-  'finance.fee.view': staff('member'),
-  'finance.cost.view': staff('deny'),
-  'finance.payout.manage': staff('member'),
-  'finance.payout.view': staff('member', 'assigned'),
-  'report.view': staff('member'),
-  'report.draft': staff('member'),
-  'report.review': staff('member'),
-  'report.publish': staff('member'),
-  'brief.manage': staff('member'),
+  'project.assign_team': grant('workspace', 'workspace', 'deny', 'member'),
+  'task.create': staffAll('member'),
+  'task.view': staffAll('member', 'assigned'),
+  'task.update': staffAll('member', 'assigned'),
+  'task.delete': staffAll('self'),
+  'task.assign': staffAll('member'),
+  'task.review': staffAll('setter'),
+  'comment.internal.write': staffAll('member', 'assigned'),
+  'comment.client.write': staffAll('member'),
+  'time.log': staffAll('member', 'assigned'),
+  'time.view': staffAll('member', 'assigned'),
+  'time.approve': staffAll('setter'),
+  'finance.fee.view': grant('workspace', 'workspace', 'deny', 'member'),
+  'finance.cost.view': ownerOnly,
+  'finance.payout.manage': grant('workspace', 'workspace', 'deny', 'member'),
+  'finance.payout.view': staffAll('member', 'assigned'),
+  'report.view': staffAll('member'),
+  'report.draft': staffAll('member'),
+  'report.review': grant('workspace', 'workspace', 'deny', 'member'),
+  'report.publish': grant('deny', 'workspace', 'deny', 'member'),
+  'brief.manage': grant('workspace', 'workspace', 'deny', 'member'),
   'brief.respond': clientOnly,
   'portal.view': clientOnly,
-  'portal.preview': staff('member'),
-  'portal.request.create': staff('member'),
+  'portal.preview': staffAll('member'),
+  'portal.request.create': grant('workspace', 'workspace', 'deny', 'member'),
   'portal.request.respond': clientOnly,
-  'audit.run': staff('member'),
-  'audit.view': staff('member'),
-  'audit.apply': staff('member'),
+  'audit.run': staffAll('member'),
+  'audit.view': staffAll('member'),
+  'audit.apply': staffAll('member'),
 };
 
 export function isAction(value: unknown): value is Action {

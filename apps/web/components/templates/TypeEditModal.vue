@@ -22,9 +22,9 @@ watch(open, v => { if (v && props.type) form.value = { ...props.type } })
   <UiSheet
     v-model="open"
     title="Редактировать тип проекта"
-    :submit-toast="`Тип проекта «${form.name.trim()}» сохранён`"
     :submit-allowed="can('templates.manage')"
     :submit-tip="TIP_MANAGE"
+    manual
     @submit="emit('saved', { ...form, name: form.name.trim() })"
   >
     <UiField label="Название"><UInput v-model="form.name" required /></UiField>

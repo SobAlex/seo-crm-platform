@@ -2,7 +2,7 @@
 // task.html → Сетка 2 (Split): статус и этапы задачи, описание, подзадачи, лента комментариев с редактором;
 // сайдбар — учёт времени, ожидание клиента, атрибуты, история.
 import { shortName } from '~/constants/directory'
-import { COMMENTS_KEY, esc, fmtH, sortKey, stamp, type CommentDraft, type CommentStore, type ReasonOptions, type TaskComment } from '~/types/task'
+import { COMMENTS_KEY, commentDraftToText, esc, fmtH, linkifyText, mapApiCommentRow, sortKey, stamp, type ApiCommentPayload, type CommentDraft, type CommentStore, type ReasonOptions, type TaskComment } from '~/types/task'
 
 definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'pm', 'employee', 'contractor'] })
 useHead({ title: 'Задача — SEO Control' })
@@ -37,10 +37,14 @@ const remoteTitle = ref('')
 const remoteLoaded = ref(false)
 const taskSaving = ref(false)
 const taskAssignees = ref<{ value: string; label: string }[]>([])
+const taskStages = ref<{ value: string; label: string }[]>([])
+const taskCategories = ref<{ value: string; label: string }[]>([])
 const taskEdit = reactive({
   title: '',
   description: '',
   assigneeId: '',
+  categoryId: '',
+  roadmapStageId: '',
   deadline: '',
   estimate: '',
   spent: '',
@@ -121,6 +125,11 @@ function addHistory(text: string, dot = 'bg-zinc-300') {
 /* ---------- Лента ---------- */
 const store = ref<CommentStore>({ items: [], flags: {} })
 const events = ref<TaskComment[]>([])
+const remoteComments = ref<TaskComment[]>([])
+const { highlightedCommentId, focusHashComment } = useCommentHighlight()
+
+const descriptionLinksHtml = computed(() => linkifyText(taskEdit.description || ''))
+const hasDescriptionLinks = computed(() => /<a\s/i.test(descriptionLinksHtml.value))
 
 function loadStore(): CommentStore {
   try { return Object.assign({ items: [], flags: {} }, JSON.parse(localStorage.getItem(COMMENTS_KEY) || 'null')) } catch { return { items: [], flags: {} } }
@@ -129,12 +138,13 @@ function saveStore(): boolean {
   try { localStorage.setItem(COMMENTS_KEY, JSON.stringify(store.value)); return true } catch { return false }
 }
 
-/* Единый поток: seed + сохранённые + сессионные события, строго по возрастанию времени */
-const all = computed(() =>
-  SEED.map(c => (c.id in store.value.flags ? { ...c, report: store.value.flags[c.id] } : c))
-    .concat(store.value.items, events.value)
-    .sort((a, b) => sortKey(a) - sortKey(b) || String(a.id).localeCompare(String(b.id)))
-)
+/* Единый поток: реальные комментарии БД (для реальных задач) или seed + локальное хранилище (для прототипа) */
+const all = computed(() => {
+  const base = remoteLoaded.value
+    ? remoteComments.value
+    : SEED.map(c => (c.id in store.value.flags ? { ...c, report: store.value.flags[c.id] } : c)).concat(store.value.items)
+  return base.concat(events.value).sort((a, b) => sortKey(a) - sortKey(b) || String(a.id).localeCompare(String(b.id)))
+})
 const messages = computed(() => all.value.filter(c => !c.system))
 const inReport = computed(() => messages.value.filter(c => c.report).length)
 
@@ -156,20 +166,44 @@ const canReport = computed(() => can('report.draft'))
 const canWrite = computed(() => can('task.update'))
 const draftHours = ref(0)
 
-function onSend(d: CommentDraft) {
+async function onSend(d: CommentDraft) {
+  const text = (d.html || '').trim() || commentDraftToText(d, d.files.length ? 'Вложение' : d.hours ? 'Списано время' : 'Комментарий')
+  const attachments = d.files
+    .filter(f => f.url)
+    .map(f => ({ name: f.name, url: f.url!, size: f.size, mimeType: f.mimeType }))
+  const id = taskApiId()
+  if (id && remoteLoaded.value) {
+    try {
+      const saved = await $fetch<ApiCommentPayload>(`/api/tasks/${id}/comments`, {
+        method: 'POST',
+        credentials: 'include',
+        body: { text, isInReport: !!d.report, hours: d.hours || undefined, attachments }
+      })
+      remoteComments.value.push(mapApiCommentRow(saved, user.value.name))
+      if (d.hours > 0) {
+        taskEdit.spent = String(Number(taskEdit.spent || 0) + d.hours)
+      }
+      draftHours.value = 0
+      scrollFeed()
+      const extra = d.hours ? ` · списано ${fmtH(d.hours)}` : ''
+      notify((d.report ? 'Комментарий добавлен и включён в отчёт клиенту' : 'Комментарий отправлен команде') + extra, 'success')
+    } catch (error) {
+      notify(apiErrorMessage(error), 'error')
+    }
+    return
+  }
+
   const now = Date.now()
   store.value.items.push({
     id: 'u' + now, ts: now, author: user.value.name, initials: user.value.initials, dark: true, role: roleLabel.value, time: stamp(new Date()),
     html: d.html || `<span class="text-zinc-500">${d.files.length ? 'Вложение' : 'Списано время'}</span>`,
     files: d.files, report: d.report, hours: d.hours || undefined
   })
-  const text = (d.html || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() || (d.hours ? 'Списано время' : 'Комментарий')
-  const id = taskApiId()
   if (id && text) {
     void $fetch(`/api/tasks/${id}/comments`, {
       method: 'POST',
       credentials: 'include',
-      body: { text, isInReport: !!d.report, hours: d.hours || undefined }
+      body: { text, isInReport: !!d.report, hours: d.hours || undefined, attachments }
     }).catch((error) => notify(apiErrorMessage(error), 'error'))
   }
   if (!saveStore()) {
@@ -184,7 +218,7 @@ function onSend(d: CommentDraft) {
 }
 
 function flip(id: string) {
-  const own = store.value.items.find(c => c.id === id) ?? events.value.find(c => c.id === id)
+  const own = remoteComments.value.find(c => c.id === id) ?? store.value.items.find(c => c.id === id) ?? events.value.find(c => c.id === id)
   let now: boolean
   if (own) {
     own.report = !own.report
@@ -332,6 +366,8 @@ async function saveTaskFields() {
         title: taskEdit.title.trim(),
         description: taskEdit.description.trim(),
         assigneeId: taskEdit.assigneeId || undefined,
+        categoryId: taskEdit.categoryId,
+        roadmapStageId: taskEdit.roadmapStageId || undefined,
         deadline: taskEdit.deadline || undefined,
         estimatedHours: taskEdit.estimate ? Number(taskEdit.estimate) : 0,
         spentHours: taskEdit.spent ? Number(taskEdit.spent) : 0,
@@ -351,15 +387,21 @@ async function saveTaskFields() {
 
 onMounted(async () => {
   store.value = loadStore()
-  scrollFeed()
   const id = taskApiId()
-  if (!id || id === 'tsk_gsc') return
+  if (!id || id === 'tsk_gsc') {
+    if (route.hash.startsWith('#comment-')) void focusHashComment()
+    else scrollFeed()
+    return
+  }
   try {
-    const [row, people] = await Promise.all([
+    const [row, people, wfRows] = await Promise.all([
       $fetch<{
         title: string
         description: string | null
         assigneeId: string | null
+        categoryId: string | null
+        roadmapStageId: string | null
+        roadmapStages?: { id: string; title: string }[]
         deadline: string | null
         plannedHours: number
         actualHours: number
@@ -367,14 +409,20 @@ onMounted(async () => {
         reportNote: string | null
         reviewComment: string | null
         lifecycleStatus: string
+        comments?: ApiCommentPayload[]
       }>(`/api/tasks/${id}`, { credentials: 'include' }),
-      $fetch<Array<{ id: string; name: string }>>('/api/members', { credentials: 'include' })
+      $fetch<Array<{ id: string; name: string }>>('/api/members', { credentials: 'include' }),
+      $fetch<Array<{ id: string; name: string }>>('/api/templates/workflows', { credentials: 'include' })
     ])
     taskAssignees.value = people.map(person => ({ value: person.id, label: person.name }))
+    taskStages.value = (row.roadmapStages ?? []).map(s => ({ value: s.id, label: s.title }))
+    taskCategories.value = [{ value: '', label: '— Без процесса —' }, ...wfRows.map(w => ({ value: w.id, label: w.name }))]
     remoteTitle.value = row.title
     taskEdit.title = row.title
     taskEdit.description = row.description || ''
     taskEdit.assigneeId = row.assigneeId || ''
+    taskEdit.categoryId = row.categoryId || ''
+    taskEdit.roadmapStageId = row.roadmapStageId || ''
     taskEdit.deadline = row.deadline ? String(row.deadline).slice(0, 10) : ''
     taskEdit.estimate = row.plannedHours ? String(row.plannedHours) : ''
     taskEdit.spent = row.actualHours ? String(row.actualHours) : ''
@@ -382,7 +430,10 @@ onMounted(async () => {
     taskEdit.reportNote = row.reportNote || ''
     taskEdit.reviewComment = row.reviewComment || ''
     taskEdit.status = STATUS_LABEL[row.lifecycleStatus] || row.lifecycleStatus
+    remoteComments.value = (row.comments ?? []).map(c => mapApiCommentRow(c, user.value.name))
     remoteLoaded.value = true
+    if (route.hash.startsWith('#comment-')) void focusHashComment()
+    else scrollFeed()
   } catch { /* карточка прототипа */ }
 })
 </script>
@@ -413,15 +464,15 @@ onMounted(async () => {
           <UButton color="black" :disabled="!actionOk.accept" class="whitespace-nowrap" @click="act('accept')">Принять</UButton>
         </AccessGate>
       </template>
-      <span v-if="statusNote" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm font-medium whitespace-nowrap" :class="statusNote.cls">
-        <span class="w-1.5 h-1.5 rounded-full" :class="statusNote.dot" />{{ statusNote.text }}
+      <span v-if="statusNote" class="inline-flex items-center px-3 py-1.5 rounded-full text-sm font-medium whitespace-nowrap" :class="statusNote.cls">
+        {{ statusNote.text }}
       </span>
     </template>
 
     <template #top>
       <div>
         <div class="flex flex-wrap items-center gap-3 mb-2">
-          <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium" :class="st.badge"><span class="w-1.5 h-1.5 rounded-full" :class="st.dot" />{{ st.label }}</span>
+          <SharedStatusBadge :label="st.label" :badge-class="st.badge" />
           <NuxtLink to="/tasks?direction=audit" class="text-xs text-zinc-500 hover:text-zinc-900 hover:underline">Аудит · Аудит технический</NuxtLink>
         </div>
         <h2 class="text-2xl lg:text-3xl font-semibold tracking-tight">{{ TITLE }}</h2>
@@ -460,8 +511,13 @@ onMounted(async () => {
       <h3 class="text-sm font-semibold tracking-tight">Задача</h3>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <UiField label="Название" class="sm:col-span-2"><UInput v-model="taskEdit.title" /></UiField>
-        <UiField label="Описание" class="sm:col-span-2"><UTextarea v-model="taskEdit.description" :rows="3" resize /></UiField>
+        <UiField label="Описание" class="sm:col-span-2">
+          <UTextarea v-model="taskEdit.description" :rows="3" resize />
+          <div v-if="hasDescriptionLinks" class="mt-2 rounded-xl bg-zinc-50 border border-zinc-200/80 px-3 py-2 text-xs text-zinc-700 leading-relaxed whitespace-pre-wrap" v-html="descriptionLinksHtml" />
+        </UiField>
         <UiField label="Исполнитель"><USelect v-model="taskEdit.assigneeId" :options="taskAssignees" placeholder="Не назначен" /></UiField>
+        <UiField label="Направление (бизнес-процесс)"><USelect v-model="taskEdit.categoryId" :options="taskCategories" /></UiField>
+        <UiField v-if="taskStages.length" label="Этап дорожной карты"><USelect v-model="taskEdit.roadmapStageId" :options="taskStages" placeholder="Без этапа" /></UiField>
         <UiField label="Статус"><UInput :model-value="taskEdit.status" disabled /></UiField>
         <UiField label="Дедлайн"><UInput v-model="taskEdit.deadline" type="date" /></UiField>
         <UiField label="Плановые часы"><UInput v-model="taskEdit.estimate" type="number" min="0" step="0.25" /></UiField>
@@ -522,12 +578,14 @@ onMounted(async () => {
       </div>
 
       <ul ref="feed" class="max-h-[380px] overflow-y-auto overscroll-contain pr-1 divide-y divide-zinc-100 border-t border-zinc-100 [scrollbar-width:thin]">
-        <TaskFeedMessage v-for="c in all" :key="c.id" :c="c" :can-report="canReport" @flip="flip" />
+        <CommonFeedMessage v-for="c in all" :key="c.id" :c="c" :can-report="canReport" :highlighted="highlightedCommentId === c.id" @flip="flip" />
       </ul>
 
-      <TaskComposer
+      <CommonRichComposer
         :can-write="canWrite"
+        :show-report-toggle="true"
         :can-report="canReport"
+        :show-time="true"
         :can-track="can('time.log')"
         @send="onSend"
         @draft-hours="draftHours = $event"

@@ -25,14 +25,18 @@ const { can } = useRole()
 const notify = useNotify()
 const limitHint = ref('')
 const pending = ref(false)
-const clients = ref<{ id: string; name: string; contact: string; email: string; rate: number }[]>([])
+const clients = ref<{ id: string; name: string; contact: string; email: string }[]>([])
 const types = ref<{ id: string; name: string }[]>([])
 const roadmaps = ref<{ id: string; name: string; type: string }[]>([])
 const members = ref<{ id: string; name: string; role: string }[]>([])
 
+const now = new Date()
+const currentMonthIndex = (now.getFullYear() - 2025) * 12 + now.getMonth()
+const defaultStartMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+
 const blank = () => ({
   title: '', site: '', client: props.prefillClient ?? '', newClient: '', newInn: '', newContact: '', newEmail: '',
-  type: '', roadmap: '', start: '2025-07', budget: '', hours: '60', traffic: '', leads: '', pm: '', seo: '', kpis: [...KPI_DEFAULT]
+  type: '', roadmap: '', start: defaultStartMonth, budget: '', rate: '', hours: '60', traffic: '', leads: '', pm: '', seo: '', kpis: [...KPI_DEFAULT]
 })
 const form = ref(blank())
 
@@ -45,12 +49,12 @@ watch(open, v => { if (v) { form.value = blank(); void loadCatalog() } })
 async function loadCatalog() {
   try {
     const [clientRows, typeRows, mapRows, people] = await Promise.all([
-      $fetch<Array<{ id: string; slug: string; name: string; contactPerson: string; email: string; ratePerHour: number | null }>>('/api/clients', { credentials: 'include' }),
+      $fetch<Array<{ id: string; slug: string; name: string; contactPerson: string; email: string }>>('/api/clients', { credentials: 'include' }),
       $fetch<Array<{ id: string; name: string }>>('/api/templates/types', { credentials: 'include' }),
       $fetch<Array<{ id: string; name: string; type: string }>>('/api/templates/roadmaps', { credentials: 'include' }),
       $fetch<Array<{ id: string; name: string; role: string }>>('/api/members', { credentials: 'include' })
     ])
-    clients.value = clientRows.map(row => ({ id: row.id, name: row.name, contact: row.contactPerson, email: row.email, rate: row.ratePerHour || 0 }))
+    clients.value = clientRows.map(row => ({ id: row.id, name: row.name, contact: row.contactPerson, email: row.email }))
     types.value = typeRows
     roadmaps.value = mapRows
     members.value = people
@@ -68,15 +72,15 @@ async function loadCatalog() {
 const clientOptions = computed(() => [...clients.value.map(c => ({ value: c.id, label: c.name })), { value: '__new', label: '+ Новый клиент...' }])
 const typeOptions = computed(() => types.value.map(t => ({ value: t.id, label: t.name })))
 const roadmapOptions = computed(() => roadmaps.value.filter(r => r.type === form.value.type).map(r => ({ value: r.id, label: r.name })))
-const startOptions = monthOptions(6, 11)
-const pmOptions = computed(() => members.value.filter(p => p.role === 'pm' || p.role === 'mgr_head' || p.role === 'owner').map(p => ({ value: p.id, label: p.name })))
-const seoOptions = computed(() => members.value.filter(p => p.role === 'employee' || p.role === 'seo_head').map(p => ({ value: p.id, label: p.name })))
+const startOptions = monthOptions(Math.max(0, currentMonthIndex - 3), currentMonthIndex + 12)
+const pmOptions = computed(() => members.value.filter(p => p.role === 'pm' || p.role === 'account_manager' || p.role === 'mgr_head' || p.role === 'owner').map(p => ({ value: p.id, label: p.name })))
+const seoOptions = computed(() => members.value.filter(p => p.role === 'employee' || p.role === 'seo_specialist' || p.role === 'seo_head').map(p => ({ value: p.id, label: p.name })))
 
 const clientInfo = computed(() => {
   const c = clients.value.find(x => x.id === form.value.client)
-  return c ? `${c.contact} · ${c.email} · ставка ${c.rate.toLocaleString('ru-RU')} ₽/ч` : 'Ставка и контакты подтянутся из карточки клиента'
+  return c ? `${c.contact}${c.email ? ` · ${c.email}` : ''}` : 'Контакты подтянутся из карточки клиента'
 })
-const roadmapInfo = computed(() => form.value.roadmap ? 'В первый месяц проекта будут созданы задачи выбранной дорожной карты' : 'Показаны шаблоны выбранного типа')
+const roadmapInfo = computed(() => form.value.roadmap ? 'Этапы дорожной карты и месячные планы типа скопируются в проект от даты старта' : 'Показаны шаблоны выбранного типа')
 
 watch(() => form.value.type, () => {
   if (!roadmapOptions.value.some(o => o.value === form.value.roadmap)) form.value.roadmap = roadmapOptions.value[0]?.value ?? ''
@@ -121,6 +125,7 @@ async function submit() {
         projectTypeId: f.type || undefined,
         roadmapTemplateId: f.roadmap || undefined,
         budgetMonthly: f.budget ? Number(f.budget) : undefined,
+        ratePerHour: f.rate ? Number(f.rate) : undefined,
         hoursLimit: f.hours ? Number(f.hours) : undefined,
         targetTraffic: f.traffic ? Number(f.traffic) : 0,
         targetLeads: f.leads ? Number(f.leads) : 0,
@@ -192,6 +197,7 @@ async function submit() {
     <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
       <UiField label="Старт работ"><USelect v-model="form.start" :options="startOptions" /></UiField>
       <UiField v-if="can('finance.fee.view')" label="Чек в месяц, ₽"><UInput v-model="form.budget" type="number" min="0" step="1000" placeholder="120 000" /></UiField>
+      <UiField v-if="can('finance.fee.view')" label="Ставка, ₽/ч"><UInput v-model="form.rate" type="number" min="0" step="100" placeholder="2 500" /></UiField>
       <UiField label="Целевой трафик"><UInput v-model="form.traffic" type="number" min="0" step="100" placeholder="12000" /></UiField>
       <UiField label="Целевые лиды"><UInput v-model="form.leads" type="number" min="0" step="1" placeholder="70" /></UiField>
       <UiField label="Лимит часов"><UInput v-model="form.hours" type="number" min="1" /></UiField>

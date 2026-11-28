@@ -27,9 +27,9 @@ async function submit() {
       credentials: 'include',
       body: { email: email.value.trim() }
     })
-    notify('Отчёт отправлен клиенту', 'success')
     open.value = false
     emit('sent')
+    notify('Отчёт отправлен клиенту', 'success')
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
   } finally {

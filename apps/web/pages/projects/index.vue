@@ -145,7 +145,7 @@ onMounted(async () => {
       top10: null,
       works: { value: String(project.taskCount), pct: '', tone: 'zinc' as const, plan: '' },
       hours: { used: 0, limit: 0, pct: '' },
-      fee: project.monthlyBudget ? project.monthlyBudget.toLocaleString('ru-RU') + ' ₽' : '—'
+      fee: project.monthlyBudget ? fmtMoney(project.monthlyBudget) : '—'
     }))
   } catch {
     rows.value = []
@@ -159,7 +159,7 @@ function onCreated(p: { id: string; title: string; site: string; client: string;
     traffic: null, leads: null, top10: null,
     works: { value: '—', pct: '', tone: 'zinc', plan: '' },
     hours: { used: 0, limit: 0, pct: '' },
-    fee: p.budget ? (+p.budget).toLocaleString('ru-RU') + ' ₽' : '—'
+    fee: p.budget ? fmtMoney(+p.budget) : '—'
   })
 }
 
@@ -264,7 +264,7 @@ const DATE = 'h-9 sm:h-8 flex-1 sm:flex-none min-w-0'
                 <div class="text-xs text-zinc-500 mt-0.5 pl-[18px]">{{ r.site }}</div>
               </td>
               <td data-label="Статус" :class="TD">
-                <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0" :class="r.status.badge"><span class="w-1.5 h-1.5 rounded-full" :class="r.status.dot" />{{ r.status.label }}</span>
+                <SharedStatusBadge :label="r.status.label" :badge-class="r.status.badge" :dot-class="r.status.dot" />
                 <div v-if="r.status.note" class="text-xs text-zinc-500 mt-0.5">{{ r.status.note }}</div>
               </td>
               <template v-for="k in (['traffic', 'leads', 'top10'] as const)" :key="k">

@@ -1,0 +1,59 @@
+import { Body, Controller, Get, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import { AuthPayload } from '../auth/auth.types';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { ChatService } from './chat.service';
+import { CreateChatMessageDto, CreateGroupRoomDto, DirectRoomDto, UpdateGroupRoomDto } from './dto';
+
+@Controller('api/chat')
+@UseGuards(JwtAuthGuard)
+export class ChatController {
+  constructor(private readonly chat: ChatService) {}
+
+  @Get('peers')
+  peers(@Req() req: { user: AuthPayload }) {
+    return this.chat.listPeers(req.user);
+  }
+
+  @Get('unread-count')
+  unreadCount(@Req() req: { user: AuthPayload }) {
+    return this.chat.getUnreadCount(req.user);
+  }
+
+  @Get('rooms')
+  listRooms(@Req() req: { user: AuthPayload }) {
+    return this.chat.listRooms(req.user);
+  }
+
+  @Post('rooms/direct')
+  direct(@Req() req: { user: AuthPayload }, @Body() dto: DirectRoomDto) {
+    return this.chat.openOrCreateDirect(req.user, dto.targetUserId);
+  }
+
+  @Post('rooms/group')
+  createGroup(@Req() req: { user: AuthPayload }, @Body() dto: CreateGroupRoomDto) {
+    return this.chat.createGroup(req.user, dto);
+  }
+
+  @Patch('rooms/:id')
+  updateGroup(
+    @Req() req: { user: AuthPayload },
+    @Param('id') id: string,
+    @Body() dto: UpdateGroupRoomDto,
+  ) {
+    return this.chat.updateGroup(req.user, id, dto);
+  }
+
+  @Get('rooms/:id/messages')
+  getMessages(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
+    return this.chat.getMessages(req.user, id);
+  }
+
+  @Post('rooms/:id/messages')
+  sendMessage(
+    @Req() req: { user: AuthPayload },
+    @Param('id') id: string,
+    @Body() dto: CreateChatMessageDto,
+  ) {
+    return this.chat.sendMessage(req.user, id, dto);
+  }
+}

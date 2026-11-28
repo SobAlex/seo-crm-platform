@@ -1,10 +1,11 @@
 <script setup lang="ts">
 // Окно «Создать месячный план» (#month-modal): без задач план не сохраняется.
-import { TASKS, TIP_MANAGE, count, type PlanDraft } from '~/types/templates'
+import { TASKS, TIP_MANAGE, count, type PlanDraft, type Roadmap } from '~/types/templates'
 
 const props = defineProps<{
   modelValue: boolean
   typeOptions: { value: string; label: string }[]
+  roadmaps: Roadmap[]
   /** Тип, выбранный на вкладке месячных планов. */
   type?: string
 }>()
@@ -15,13 +16,15 @@ const emit = defineEmits<{
 
 const { can } = useRole()
 const notify = useNotify()
-const draft = ref<PlanDraft>({ type: 'ecommerce', name: '', desc: '', items: [] })
+const draft = ref<PlanDraft>({ type: '', name: '', desc: '', items: [] })
 
 const open = computed({
   get: () => props.modelValue,
   set: v => emit('update:modelValue', v)
 })
-watch(open, v => { if (v) draft.value = { type: props.type ?? 'ecommerce', name: '', desc: '', items: [] } })
+watch(open, v => {
+  if (v) draft.value = { type: props.type || props.typeOptions[0]?.value || '', name: '', desc: '', items: [] }
+})
 
 function submit() {
   const d = draft.value
@@ -48,6 +51,6 @@ function submit() {
     manual
     @submit="submit"
   >
-    <TemplatesPlanEditor v-model:draft="draft" :type-options="typeOptions" />
+    <TemplatesPlanEditor v-model:draft="draft" :type-options="typeOptions" :roadmaps="roadmaps" />
   </UiSheet>
 </template>

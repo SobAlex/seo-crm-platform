@@ -1,7 +1,6 @@
 <script setup lang="ts">
 // Мастер «Подключить интеграцию» (registerModal('integration') в assets/modals.js): сервис → авторизация → проекты.
-import { PROJECTS } from '~/constants/directory'
-import { SERVICES, SERVICE_IDS, useCompanyIntegrations, type IntegrationConnected, type ServiceId } from '~/types/settings'
+import { SERVICE_TO_ENUM, SERVICES, SERVICE_IDS, useCompanyIntegrations, type IntegrationConnected, type ServiceId } from '~/types/settings'
 
 const props = withDefaults(defineProps<{
   modelValue: boolean
@@ -26,7 +25,7 @@ const open = computed({
 })
 
 const STEPS = ['Сервис', 'Авторизация', 'Проекты']
-const WZ_PROJECTS = PROJECTS.filter(p => ['holod', 'remont', 'stroytech'].includes(p.id))
+const wizardProjects = ref<{ id: string; name: string; domain: string | null }[]>([])
 
 const svc = ref<ServiceId>('yandex')
 const step = ref(1)
@@ -37,11 +36,12 @@ const token = ref('')
 const keyState = ref<'' | 'ok' | 'bad'>('')
 const bind = ref<string[]>([])
 const oauthOpen = ref(false)
+const saving = ref(false)
 
 const s = computed(() => SERVICES[svc.value])
 const subtitle = computed(() => step.value === 1 ? 'Шаг 1 из 3 · выберите сервис' : `${s.value.name} · шаг ${step.value} из 3`)
 
-watch(open, v => {
+watch(open, async v => {
   if (!v || oauthOpen.value) return
   svc.value = props.service ?? 'yandex'
   step.value = props.service ? 2 : 1
@@ -50,7 +50,10 @@ watch(open, v => {
   keyState.value = ''
   token.value = ''
   domain.value = SERVICES[svc.value].host ?? ''
-  bind.value = WZ_PROJECTS.slice(0, 2).map(p => p.id)
+  try {
+    wizardProjects.value = await $fetch<{ id: string; name: string; domain: string | null }[]>('/api/projects', { credentials: 'include' })
+  } catch { wizardProjects.value = [] }
+  bind.value = wizardProjects.value.slice(0, 2).map(p => p.id)
 })
 
 function pick(id: ServiceId) {
@@ -76,7 +79,7 @@ function checkKey(): boolean {
   return ok
 }
 
-function submit() {
+async function submit() {
   if (step.value === 2 && s.value.auth === 'oauth' && !authed.value) return notify('Сначала войдите через ' + s.value.short)
   if (step.value === 2 && s.value.auth === 'key' && keyState.value !== 'ok') {
     if (token.value.trim().length >= 8) { if (checkKey()) step.value = 3 }
@@ -85,12 +88,31 @@ function submit() {
   }
   if (step.value < 3) { step.value++; return }
   const n = bind.value.length
-  if (!n) return notify('Выберите хотя бы один проект')
-  const account = (s.value.auth === 'oauth' ? authAccount.value || s.value.account : s.value.host) || domain.value.trim()
-  integrations.value = { ...integrations.value, [svc.value]: { status: 'connected', account, projects: n, just: true } }
-  emit('connected', { service: svc.value, account, projects: n })
-  open.value = false
-  notify(s.value.short + ' подключён · ' + n + ' ' + plural(n, ['проект', 'проекта', 'проектов']))
+  const account = (s.value.auth === 'oauth' ? authAccount.value || s.value.account : domain.value.trim() || s.value.host) || ''
+  saving.value = true
+  try {
+    await $fetch(`/api/integrations/${SERVICE_TO_ENUM[svc.value]}`, {
+      method: 'PUT',
+      credentials: 'include',
+      body: {
+        status: 'CONNECTED',
+        config: {
+          account,
+          projectIds: bind.value,
+          projectsCount: n,
+          ...(token.value.trim() ? { apiKeyLast4: token.value.trim().slice(-4) } : {})
+        }
+      }
+    })
+    integrations.value = { ...integrations.value, [svc.value]: { status: 'connected', account, projects: n, just: true } }
+    emit('connected', { service: svc.value, account, projects: n })
+    open.value = false
+    notify(`${s.value.short} подключён${n ? ` · ${n} ${plural(n, ['проект', 'проекта', 'проектов'])}` : ''}`, 'success')
+  } catch (error) {
+    notify(apiErrorMessage(error), 'error')
+  } finally {
+    saving.value = false
+  }
 }
 
 const dotClass = (n: number) => n < step.value ? 'bg-emerald-500 text-white' : n === step.value ? 'bg-accent text-white' : 'bg-zinc-100 text-zinc-500'
@@ -163,12 +185,13 @@ const dotClass = (n: number) => n < step.value ? 'bg-emerald-500 text-white' : n
 
     <div v-else class="space-y-3">
       <p class="text-xs text-zinc-500">Найдены источники данных. Отметьте, к каким проектам их привязать — потом это можно поменять в «Источниках» проекта.</p>
-      <ul class="rounded-2xl border border-zinc-200 divide-y divide-zinc-100">
-        <li v-for="(p, i) in WZ_PROJECTS" :key="p.id" class="px-3 py-2.5 flex items-center gap-3">
+      <ul v-if="wizardProjects.length" class="rounded-2xl border border-zinc-200 divide-y divide-zinc-100">
+        <li v-for="(p, i) in wizardProjects" :key="p.id" class="px-3 py-2.5 flex items-center gap-3">
           <input v-model="bind" type="checkbox" :value="p.id" class="w-4 h-4 rounded accent-accent shrink-0" :aria-label="p.name">
-          <span class="min-w-0 flex-1"><span class="block text-sm font-medium truncate">{{ p.name }}</span><span class="block text-xs text-zinc-500 truncate">{{ s.bind[i] }}</span></span>
+          <span class="min-w-0 flex-1"><span class="block text-sm font-medium truncate">{{ p.name }}</span><span class="block text-xs text-zinc-500 truncate">{{ p.domain || s.bind[i % s.bind.length] }}</span></span>
         </li>
       </ul>
+      <p v-else class="text-xs text-zinc-500">Проектов пока нет — интеграция будет доступна для будущих проектов.</p>
     </div>
 
     <button v-if="step > 1" type="button" class="text-xs text-zinc-500 hover:text-zinc-900 transition" @click="step--">← Назад</button>

@@ -11,6 +11,7 @@ export interface ProjectMetrics {
 export interface FactSaved {
   index: number
   month: string
+  monthKey?: string
   values: Record<MetricKey, number>
 }
 

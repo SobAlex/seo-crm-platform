@@ -26,11 +26,15 @@ const CO = ['А. Петров', 'И. Дронов', 'П. Лебедев', 'М. �
 
 const projects = ref<{ value: string; label: string }[]>([])
 const members = ref<{ value: string; label: string }[]>([])
+const workflows = ref<{ id: string; name: string }[]>([])
+const projectStages = ref<{ value: string; label: string }[]>([])
 const saving = ref(false)
 
 const qWork = typeof route.query.work === 'string' && route.query.work in WORKS ? route.query.work : ''
+const defaultDue = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10)
 const form = reactive({
   project: '',
+  categoryId: '',
   month: 'Июнь 2025',
   roadmap: qWork,
   parent: '',
@@ -44,22 +48,45 @@ const form = reactive({
   payout: 'Фиксированная сумма за задачу',
   amount: '',
   estimate: '',
-  due: '2025-06-18',
+  due: defaultDue,
   status: 'Запланирована',
   report: false,
   reportNote: ''
 })
 
+const workflowOptions = computed(() => [
+  { value: '', label: '— Без процесса —' },
+  ...workflows.value.map(w => ({ value: w.id, label: w.name }))
+])
+
+async function loadProjectStages(projectId: string) {
+  if (!projectId) {
+    projectStages.value = []
+    return
+  }
+  try {
+    const row = await $fetch<{ roadmapStages?: { id: string; title: string }[] }>(`/api/projects/${projectId}`, { credentials: 'include' })
+    projectStages.value = (row.roadmapStages ?? []).map(s => ({ value: s.id, label: s.title }))
+  } catch {
+    projectStages.value = []
+  }
+}
+
+watch(() => form.project, id => { void loadProjectStages(id) })
+
 onMounted(async () => {
   try {
-    const [projectRows, people] = await Promise.all([
+    const [projectRows, people, wfRows] = await Promise.all([
       $fetch<Array<{ id: string; name: string }>>('/api/projects', { credentials: 'include' }),
-      $fetch<Array<{ id: string; name: string; role: string }>>('/api/members', { credentials: 'include' })
+      $fetch<Array<{ id: string; name: string; role: string }>>('/api/members', { credentials: 'include' }),
+      $fetch<Array<{ id: string; name: string }>>('/api/templates/workflows', { credentials: 'include' })
     ])
     projects.value = projectRows.map(row => ({ value: row.id, label: row.name }))
     members.value = people.map(row => ({ value: row.id, label: `${row.name}` }))
+    workflows.value = wfRows
     form.project = projects.value[0]?.value ?? ''
     form.executor = members.value[0]?.value ?? ''
+    if (form.project) void loadProjectStages(form.project)
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
   }
@@ -86,6 +113,8 @@ async function submit() {
         title: form.title.trim(),
         description: form.description.trim(),
         projectId: form.project,
+        categoryId: form.categoryId || undefined,
+        roadmapStageId: form.roadmap || undefined,
         assigneeId: form.executor || undefined,
         deadline: form.due || undefined,
         estimatedHours: form.estimate ? Number(form.estimate) : undefined,
@@ -122,13 +151,16 @@ async function submit() {
               <USelect v-model="form.project" :options="projects" placeholder="Выберите проект" />
             </UiField>
 
-            <UiField label="Месяц" class="md:col-span-2">
-              <USelect v-model="form.month" :options="['Июнь 2025', 'Июль 2025', 'Август 2025']" />
+            <UiField label="Направление (бизнес-процесс)" opt="опционально" class="md:col-span-2">
+              <USelect v-model="form.categoryId" :options="workflowOptions" />
             </UiField>
 
             <UiField label="Пункт дорожной карты" opt="опционально" class="md:col-span-2">
               <select v-model="form.roadmap" name="roadmap_item" :class="FIELD">
                 <option value="">— Внеплановая (свободная задача) —</option>
+                <optgroup v-if="projectStages.length" label="Этапы выбранного проекта">
+                  <option v-for="s in projectStages" :key="s.value" :value="s.value">{{ s.label }}</option>
+                </optgroup>
                 <optgroup v-for="g in ROADMAP" :key="g.group" :label="g.group">
                   <option v-for="o in g.items" :key="o.value" :value="o.value">{{ o.label }}</option>
                 </optgroup>

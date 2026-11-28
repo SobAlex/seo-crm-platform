@@ -1,5 +1,6 @@
 import { Type } from 'class-transformer';
-import { IsBoolean, IsIn, IsNumber, IsOptional, IsString, Min, MinLength, ValidateIf } from 'class-validator';
+import { IsArray, IsBoolean, IsIn, IsNumber, IsOptional, IsString, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
+import { AttachmentDto } from '../files/attachments';
 
 export class TransitionTaskDto {
   @IsIn(['submit', 'accept', 'rework', 'assign'], { message: 'Укажите действие' })
@@ -34,6 +35,18 @@ export class CreateTaskDto {
 
   @IsOptional()
   @IsString()
+  roadmapStageId?: string;
+
+  @IsOptional()
+  @IsString()
+  categoryId?: string;
+
+  @IsOptional()
+  @IsString()
+  workflowStatusId?: string;
+
+  @IsOptional()
+  @IsString()
   deadline?: string;
 
   @IsOptional()
@@ -64,6 +77,18 @@ export class UpdateTaskDto {
   @IsOptional()
   @IsString()
   assigneeId?: string;
+
+  @IsOptional()
+  @IsString()
+  roadmapStageId?: string;
+
+  @IsOptional()
+  @IsString()
+  categoryId?: string;
+
+  @IsOptional()
+  @IsString()
+  workflowStatusId?: string;
 
   @IsOptional()
   @IsString()
@@ -105,9 +130,10 @@ export class ChangeStatusDto {
 }
 
 export class CreateCommentDto {
+  @ValidateIf((dto: CreateCommentDto) => !dto.attachments?.length)
   @IsString()
   @MinLength(1, { message: 'Напишите сообщение' })
-  text!: string;
+  text?: string;
 
   @IsOptional()
   @IsBoolean()
@@ -118,4 +144,10 @@ export class CreateCommentDto {
   @IsNumber()
   @Min(0)
   hours?: number;
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => AttachmentDto)
+  attachments?: AttachmentDto[];
 }

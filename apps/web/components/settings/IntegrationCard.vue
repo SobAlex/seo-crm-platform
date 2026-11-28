@@ -54,7 +54,7 @@ const BTN = 'rounded-full px-3.5'
           <div class="text-xs text-zinc-500 mt-0.5">{{ sub }}</div>
         </div>
       </div>
-      <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium shrink-0" :class="STATE[row.status].cls"><span class="w-1.5 h-1.5 rounded-full" :class="STATE[row.status].dot" />{{ STATE[row.status].label }}</span>
+      <SharedStatusBadge :label="STATE[row.status].label" :badge-class="STATE[row.status].cls" />
     </div>
     <p class="text-xs text-zinc-500">
       <template v-if="row.status === 'connected'">Аккаунт: <span class="text-zinc-900 font-medium">{{ row.account || '—' }}</span> · {{ extra }}</template>

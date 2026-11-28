@@ -28,9 +28,9 @@ watch(open, v => {
   <UiSheet
     v-model="open"
     title="Редактировать дорожную карту"
-    submit-toast="Дорожная карта сохранена"
     :submit-allowed="can('templates.manage')"
     :submit-tip="TIP_MANAGE"
+    manual
     @submit="emit('saved', { ...form, name: form.name.trim(), desc: form.desc.trim() })"
   >
     <UiField label="Тип проекта"><USelect v-model="form.type" :options="typeOptions" /></UiField>

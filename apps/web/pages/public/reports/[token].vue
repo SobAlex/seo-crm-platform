@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { renderSafeMessageHtml } from '~/types/task'
+
 definePageMeta({ layout: 'public' })
 
 interface MetricPair { plan: number; fact: number; pct: number }
@@ -141,7 +143,7 @@ function printReport() {
             </div>
             <div v-if="task.reportNote" class="mt-3 rounded-xl bg-zinc-50 px-3 py-2.5 print:bg-white print:border print:border-zinc-200">
               <p class="text-[11px] font-medium uppercase tracking-wide text-zinc-400">Заметка для клиента</p>
-              <p class="mt-1 text-sm leading-relaxed text-zinc-800">{{ task.reportNote }}</p>
+              <div class="mt-1" :class="RICH" v-html="renderSafeMessageHtml(task.reportNote)" />
             </div>
           </article>
         </div>

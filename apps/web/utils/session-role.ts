@@ -2,7 +2,7 @@ import { isRole, type Role } from '@crm/access'
 
 /** Роль из базы (pm, employee) → роль матрицы прав. */
 export function accessRoleOf(dbRole: string): Role {
-  if (dbRole === 'pm') return 'account_manager'
+  if (dbRole === 'pm' || dbRole === 'project_manager') return 'account_manager'
   if (dbRole === 'employee') return 'seo_specialist'
   if (isRole(dbRole)) return dbRole
   return 'owner'
@@ -31,10 +31,21 @@ export function personInitials(user: { firstName: string; lastName: string }): s
 }
 
 export function apiErrorMessage(error: unknown): string {
-  if (error && typeof error === 'object' && 'data' in error) {
-    const message = (error as { data?: { message?: unknown } }).data?.message
-    if (Array.isArray(message)) return message.map(String).join('. ')
-    if (typeof message === 'string' && message) return message
+  if (error && typeof error === 'object') {
+    if ('data' in error) {
+      const data = (error as { data?: { message?: unknown; statusMessage?: unknown } }).data
+      const message = data?.message ?? data?.statusMessage
+      if (Array.isArray(message)) return message.map(String).join('. ')
+      if (typeof message === 'string' && message) return message
+    }
+    const err = error as { statusMessage?: unknown; message?: unknown; statusCode?: unknown }
+    if (typeof err.statusMessage === 'string' && err.statusMessage) return err.statusMessage
+    if (typeof err.message === 'string' && err.message) {
+      const lower = err.message.toLowerCase()
+      if (!lower.includes('failed to fetch') && !lower.includes('fetch failed') && !lower.includes('networkerror')) {
+        return err.message
+      }
+    }
   }
   return 'Не удалось связаться с сервером'
 }

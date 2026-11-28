@@ -1,41 +1,56 @@
 <script setup lang="ts">
-// Окно «Загрузить шаблон месяца» (#template-modal в project.html): превью задач выбранного шаблона.
+// Окно «Загрузить шаблон месяца»: разворачивает задачи из ProjectMonthlyPlan проекта в БД.
+import { monthOptions } from '~/constants/directory'
+
+interface PlanItem { title: string; hours: number; role?: string }
+interface ProjectPlanOption { id: string; name: string; monthIndex: number; items: PlanItem[] }
+
 const open = defineModel<boolean>({ required: true })
+const props = defineProps<{
+  projectId: string
+  plans: ProjectPlanOption[]
+  defaultMonth?: string
+}>()
+const emit = defineEmits<{ applied: [] }>()
 
 const { can } = useRole()
 const notify = useNotify()
 
-const TEMPLATES: Record<string, { label: string; items: { direction: string; work: string; hours: number }[] }> = {
-  m1: { label: 'Месяц 1 · Запуск магазина', items: [
-    { direction: 'Аудит', work: 'Аудит технический', hours: 8 },
-    { direction: 'Семантика', work: 'Сбор семантики', hours: 10 },
-    { direction: 'Внутренняя', work: 'Перелинковка', hours: 4 },
-    { direction: '— Не привязано —', work: 'Настроить доступы к GSC и Метрике', hours: 4 }
-  ] },
-  m2: { label: 'Месяц 2 · Структура и текст', items: [
-    { direction: 'Внутренняя', work: 'Оптимизация метаданных', hours: 8 },
-    { direction: 'Внутренняя', work: 'Оптимизация текстов', hours: 14 },
-    { direction: 'Внутренняя', work: 'Перелинковка', hours: 4 },
-    { direction: 'Семантика', work: 'Распределение по страницам', hours: 6 }
-  ] },
-  reg: { label: 'Регулярный месяц', items: [
-    { direction: 'Внешняя', work: 'Аутрич и размещения', hours: 10 },
-    { direction: 'Внутренняя', work: 'Обновление контента', hours: 8 },
-    { direction: 'Аудит', work: 'Мониторинг технических ошибок', hours: 3 },
-    { direction: '— Не привязано —', work: 'Отчёт и корректировка стратегии', hours: 4 }
-  ] }
-}
-const templateOptions = Object.entries(TEMPLATES).map(([value, t]) => ({ value, label: t.label }))
-const monthOptions = ['Июнь 2025', 'Июль 2025', 'Август 2025']
+const now = new Date()
+const curIdx = (now.getFullYear() - 2025) * 12 + now.getMonth()
+const monthOpts = monthOptions(Math.max(0, curIdx - 3), curIdx + 12)
+const tpl = ref('')
+const month = ref(props.defaultMonth || monthOpts[0]?.value || '')
+const saving = ref(false)
 
-const tpl = ref('m1')
-const month = ref('Июнь 2025')
-const current = computed(() => TEMPLATES[tpl.value]!)
-const summary = computed(() => `${current.value.items.length} задач · ${current.value.items.reduce((h, i) => h + i.hours, 0)} ч`)
+watch(open, v => {
+  if (!v) return
+  if (!tpl.value || !props.plans.some(p => p.id === tpl.value)) tpl.value = props.plans[0]?.id ?? ''
+  if (props.defaultMonth) month.value = props.defaultMonth
+})
 
-function submit() {
-  open.value = false
-  notify(`Шаблон «${current.value.label}» развёрнут на ${month.value.toLowerCase()} · ${summary.value}`)
+const templateOptions = computed(() => props.plans.map(p => ({ value: p.id, label: `Месяц ${p.monthIndex} · ${p.name}` })))
+const current = computed(() => props.plans.find(p => p.id === tpl.value))
+const items = computed(() => current.value?.items ?? [])
+const summary = computed(() => `${items.value.length} задач · ${items.value.reduce((h, i) => h + (Number(i.hours) || 0), 0)} ч`)
+
+async function submit() {
+  if (!month.value) return
+  saving.value = true
+  try {
+    const res = await $fetch<{ createdCount: number }>(`/api/projects/${props.projectId}/monthly-plans/apply`, {
+      method: 'POST',
+      credentials: 'include',
+      body: { month: month.value, monthlyPlanId: tpl.value || undefined }
+    })
+    open.value = false
+    notify(`Создано задач по плану: ${res.createdCount}`, 'success')
+    emit('applied')
+  } catch (error) {
+    notify(apiErrorMessage(error), 'error')
+  } finally {
+    saving.value = false
+  }
 }
 </script>
 
@@ -43,27 +58,25 @@ function submit() {
   <UiSheet
     v-model="open"
     title="Загрузить шаблон месяца"
-    subtitle="Развернёт задачи из готового набора"
+    subtitle="Развернёт задачи из месячного плана проекта"
     size="lg"
-    submit="Загрузить"
+    manual
   >
     <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-5">
-      <UiField label="Шаблон"><USelect v-model="tpl" :options="templateOptions" /></UiField>
-      <UiField label="На какой месяц"><USelect v-model="month" :options="monthOptions" /></UiField>
+      <UiField label="Шаблон"><USelect v-model="tpl" :options="templateOptions" placeholder="По этапам дорожной карты" /></UiField>
+      <UiField label="На какой месяц"><USelect v-model="month" :options="monthOpts" /></UiField>
     </div>
     <div class="border border-black/5 rounded-xl overflow-hidden mb-4">
       <div class="px-4 py-3 border-b border-zinc-100 flex items-center justify-between bg-zinc-50">
         <span class="text-xs font-medium text-zinc-700">Содержимое шаблона</span>
         <span class="text-xs text-zinc-500 tabular-nums">{{ summary }}</span>
       </div>
-      <ul class="divide-y divide-zinc-100 text-sm">
-        <li v-for="i in current.items" :key="i.work" class="px-4 py-3 flex items-center justify-between gap-4">
+      <p v-if="!items.length" class="px-4 py-6 text-sm text-zinc-500">Задачи будут взяты из этапов дорожной карты на выбранный месяц (если заданы).</p>
+      <ul v-else class="divide-y divide-zinc-100 text-sm">
+        <li v-for="(i, idx) in items" :key="idx" class="px-4 py-3 flex items-center justify-between gap-4">
           <div class="flex items-center gap-3 min-w-0">
             <span class="w-4 h-4 rounded-full border-2 border-blue-600 shrink-0" />
-            <div class="min-w-0">
-              <div class="text-sm font-medium truncate">{{ i.work }}</div>
-              <div class="text-xs text-zinc-500 mt-0.5">{{ i.direction }}</div>
-            </div>
+            <div class="text-sm font-medium truncate">{{ i.title }}</div>
           </div>
           <div class="text-sm text-zinc-500 tabular-nums shrink-0">{{ i.hours }} ч</div>
         </li>
@@ -83,7 +96,7 @@ function submit() {
         </AccessGate>
         <div class="flex gap-2">
           <UButton color="white" class="flex-1 sm:flex-none justify-center" @click="open = false">Отмена</UButton>
-          <UButton class="flex-1 sm:flex-none justify-center" @click="submit">Загрузить</UButton>
+          <UButton class="flex-1 sm:flex-none justify-center" :loading="saving" :disabled="saving" @click="submit">Загрузить</UButton>
         </div>
       </div>
     </template>

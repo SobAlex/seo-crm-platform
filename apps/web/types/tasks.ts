@@ -11,7 +11,11 @@ export interface BoardTask {
   id: number | string
   title: string
   project: string
-  dir: DirId | null
+  dir: string | null
+  dirName?: string | null
+  dirColor?: string | null
+  workflowStatusId?: string | null
+  workflowStatusName?: string | null
   assignee: string
   co: string[]
   creator: string
@@ -75,7 +79,7 @@ export const personInitials = (id: string) => (PEOPLE[id] ?? ['', '?'])[1]
 export const daysTo = (iso: string) => Math.round((Date.parse(iso + 'T00:00:00Z') - TODAY) / 864e5)
 const ddmm = (iso: string) => iso.slice(8, 10) + '.' + iso.slice(5, 7)
 export const isOverdue = (t: BoardTask) => !!t.due && t.status !== 'done' && t.status !== 'waiting' && daysTo(t.due) < 0
-export const stepsOf = (t: BoardTask) => (t.dir ? DIRS[t.dir].steps : null)
+export const stepsOf = (t: BoardTask) => (t.dir && t.dir in DIRS ? DIRS[t.dir as DirId].steps : null)
 
 export interface DueInfo { text: string; sub?: string; tone: DueTone }
 

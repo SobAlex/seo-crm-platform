@@ -1,21 +1,150 @@
 <script setup lang="ts">
-// Вкладка «Бриф»: шаблон вопросов агентства, копируется в бриф нового клиента.
-import { initialBrief, newId } from '~/types/templates'
+// Вкладка «Бриф»: шаблон вопросов агентства в PostgreSQL, копируется в бриф нового клиента.
+import { TIP_MANAGE, newId } from '~/types/templates'
+
+type FieldType = 'TEXT' | 'CHECKBOX' | 'RADIO'
+
+interface BriefQuestionRow {
+  id: string
+  question: string
+  description: string
+  fieldType: FieldType
+  options: { id: string; value: string }[]
+  isRequired: boolean
+}
 
 const { can } = useRole()
 const notify = useNotify()
-const questions = ref(initialBrief())
+const { confirm } = useConfirm()
+
+const FIELD_TYPES = [
+  { value: 'TEXT', label: 'Свободный текст' },
+  { value: 'CHECKBOX', label: 'Несколько вариантов' },
+  { value: 'RADIO', label: 'Один вариант' }
+]
+
+const normalizeFieldType = (value?: string | null): FieldType => {
+  if (value === 'CHECKBOX') return 'CHECKBOX'
+  if (value === 'RADIO' || value === 'SELECT') return 'RADIO'
+  return 'TEXT'
+}
+
+const FIELD_HINTS: Record<FieldType, string> = {
+  TEXT: 'Клиент увидит текстовое поле для свободного ответа',
+  CHECKBOX: 'Клиент увидит чекбоксы и сможет отметить несколько вариантов',
+  RADIO: 'Клиент увидит радиокнопки и сможет выбрать только один вариант'
+}
+
+const questions = ref<BriefQuestionRow[]>([])
+const templateTitle = ref('Шаблон брифа агентства')
+const loading = ref(true)
+const saving = ref(false)
 const list = ref<HTMLElement | null>(null)
+
+async function loadBrief() {
+  loading.value = true
+  try {
+    const res = await $fetch<{
+      id: string
+      title: string
+      questions: { id: string; question: string; description: string; fieldType: string; options: string[]; isRequired: boolean }[]
+    }>('/api/templates/brief', { credentials: 'include' })
+    templateTitle.value = res.title || 'Шаблон брифа агентства'
+    questions.value = res.questions.map(q => ({
+      id: q.id,
+      question: q.question,
+      description: q.description || '',
+      fieldType: normalizeFieldType(q.fieldType),
+      options: (q.options || []).map(value => ({ id: newId('o'), value })),
+      isRequired: Boolean(q.isRequired)
+    }))
+  } catch (error) {
+    notify(apiErrorMessage(error), 'error')
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(loadBrief)
+
+function needsOptions(type: FieldType) {
+  return type !== 'TEXT'
+}
+
+function onTypeChange(q: BriefQuestionRow) {
+  if (needsOptions(q.fieldType) && !q.options.length) {
+    q.options.push({ id: newId('o'), value: '' })
+  }
+}
+
+function addOption(q: BriefQuestionRow) {
+  q.options.push({ id: newId('o'), value: '' })
+}
+
+function removeOption(q: BriefQuestionRow, optId: string) {
+  q.options = q.options.filter(o => o.id !== optId)
+}
 
 function addQuestion() {
   questions.value.push({
     id: newId('q'),
-    text: '',
-    placeholder: 'Текст вопроса',
-    optionsLabel: 'Вариант ответа',
-    options: [{ id: newId('o'), value: '', placeholder: 'Вариант, если нужен выбор' }]
+    question: '',
+    description: '',
+    fieldType: 'TEXT',
+    options: [],
+    isRequired: false
   })
   nextTick(() => list.value?.lastElementChild?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
+}
+
+async function removeQuestion(qId: string) {
+  if (!(await confirm({ title: 'Удалить вопрос из шаблона брифа?' }))) return
+  questions.value = questions.value.filter(q => q.id !== qId)
+}
+
+async function saveBrief() {
+  if (questions.value.some(q => !q.question.trim())) {
+    notify('Укажите формулировку для каждого вопроса', 'error')
+    return
+  }
+  const normalized = questions.value.map(q => ({
+    question: q.question.trim(),
+    description: q.description.trim() || undefined,
+    fieldType: normalizeFieldType(q.fieldType),
+    options: needsOptions(q.fieldType) ? q.options.map(o => o.value.trim()).filter(Boolean) : [],
+    isRequired: q.isRequired
+  }))
+  if (normalized.some(q => q.fieldType !== 'TEXT' && q.options.length === 0)) {
+    notify('Добавьте хотя бы один вариант ответа для вопросов с выбором', 'error')
+    return
+  }
+  saving.value = true
+  try {
+    const saved = await $fetch<{
+      title: string
+      questions: { id: string; question: string; description: string; fieldType: string; options: string[]; isRequired: boolean }[]
+    }>('/api/templates/brief', {
+      method: 'PUT',
+      credentials: 'include',
+      body: {
+        title: templateTitle.value.trim() || 'Шаблон брифа агентства',
+        questions: normalized
+      }
+    })
+    questions.value = saved.questions.map(q => ({
+      id: q.id,
+      question: q.question,
+      description: q.description || '',
+      fieldType: normalizeFieldType(q.fieldType),
+      options: (q.options || []).map(value => ({ id: newId('o'), value })),
+      isRequired: Boolean(q.isRequired)
+    }))
+    notify('Шаблон брифа сохранён', 'success')
+  } catch (error) {
+    notify(apiErrorMessage(error), 'error')
+  } finally {
+    saving.value = false
+  }
 }
 </script>
 
@@ -26,22 +155,45 @@ function addQuestion() {
         <h2 class="text-sm font-semibold tracking-tight text-ink">Шаблон брифа агентства</h2>
         <p class="text-sm text-zinc-500 mt-1 max-w-2xl">Универсальный список вопросов. При создании нового клиента вопросы копируются в его персональный бриф. Редактирование здесь не меняет уже отправленные брифы клиентов.</p>
       </div>
-      <AccessGate :allowed="can('brief.manage')">
-        <UButton size="xs" class="rounded-full px-4 shrink-0" :disabled="!can('brief.manage')" @click="notify('Шаблон брифа сохранён')">Сохранить шаблон</UButton>
+      <AccessGate :allowed="can('brief.manage')" :tip="TIP_MANAGE">
+        <UButton size="xs" class="rounded-full px-4 shrink-0" :loading="saving" :disabled="!can('brief.manage') || loading" @click="saveBrief">Сохранить шаблон</UButton>
       </AccessGate>
     </div>
-    <div ref="list" class="flex flex-col gap-4">
-      <section v-for="(q, n) in questions" :key="q.id" class="bg-white rounded-2xl shadow-card p-4 lg:p-6">
-        <h3 class="text-sm font-semibold tracking-tight mb-5">Вопрос {{ n + 1 }}</h3>
-        <label class="block text-xs font-medium text-zinc-500 mb-2" :for="q.id">Формулировка</label>
-        <UInput :id="q.id" v-model="q.text" size="md" :placeholder="q.placeholder" />
-        <template v-if="q.options.length">
-          <p class="text-xs text-zinc-500 mt-3 mb-2">{{ q.optionsLabel }}</p>
+    <p v-if="loading" class="px-4 py-8 rounded-2xl bg-white shadow-card text-sm text-zinc-500">Загрузка шаблона брифа…</p>
+    <div v-else ref="list" class="flex flex-col gap-4">
+      <section v-for="(q, n) in questions" :key="q.id" class="bg-white rounded-2xl shadow-card p-4 lg:p-6 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-semibold tracking-tight">Вопрос {{ n + 1 }}</h3>
+          <div class="flex items-center gap-3">
+            <label class="inline-flex items-center gap-1.5 text-xs text-zinc-600 cursor-pointer">
+              <UCheckbox v-model="q.isRequired" />
+              <span>Обязательный</span>
+            </label>
+            <USelect v-model="q.fieldType" :options="FIELD_TYPES" size="xs" aria-label="Тип ответа" @update:model-value="onTypeChange(q)" />
+            <TemplatesAct :allowed="can('brief.manage')" :tip="TIP_MANAGE" class="text-xs text-zinc-500 hover:text-red-600 transition" @click="removeQuestion(q.id)">Удалить</TemplatesAct>
+          </div>
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-zinc-500 mb-1.5" :for="q.id">Формулировка</label>
+          <UInput :id="q.id" v-model="q.question" size="md" placeholder="Текст вопроса" />
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-zinc-500 mb-1.5" :for="`${q.id}-desc`">Пояснение</label>
+          <UInput :id="`${q.id}-desc`" v-model="q.description" size="sm" placeholder="Подсказка для клиента (необязательно)" />
+        </div>
+        <template v-if="needsOptions(q.fieldType)">
+          <p class="text-xs text-zinc-500 pt-1">Варианты ответа</p>
           <div class="space-y-2">
-            <UInput v-for="o in q.options" :key="o.id" v-model="o.value" size="md" :placeholder="o.placeholder" :aria-label="q.optionsLabel" />
+            <div v-for="o in q.options" :key="o.id" class="flex items-center gap-2">
+              <UInput v-model="o.value" size="md" class="flex-1 min-w-0" placeholder="Вариант ответа" aria-label="Вариант ответа" />
+              <button type="button" class="text-xs text-zinc-400 hover:text-red-600 transition shrink-0" @click="removeOption(q, o.id)">Удалить</button>
+            </div>
+          </div>
+          <div>
+            <button type="button" class="text-xs font-medium text-zinc-600 hover:text-zinc-900 transition" @click="addOption(q)">+ Добавить вариант</button>
           </div>
         </template>
-        <p v-else class="text-xs text-zinc-500 mt-3">{{ q.optionsLabel }}</p>
+        <p class="text-xs text-zinc-500 pt-1">{{ FIELD_HINTS[q.fieldType] }}</p>
       </section>
     </div>
     <button type="button" class="w-full mt-4 px-4 py-3 rounded-2xl border border-dashed border-zinc-300 text-sm text-zinc-500 hover:text-zinc-900 hover:border-zinc-400 transition" @click="addQuestion">+ Добавить вопрос</button>

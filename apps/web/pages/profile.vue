@@ -42,11 +42,14 @@ watch(role, () => {
 const showSettingsHint = computed(() => role.value !== 'client' && role.value !== 'contractor')
 
 const photoInput = ref<HTMLInputElement | null>(null)
-function onPhoto(e: Event) {
+const { uploadFile: uploadPhotoFile } = useFileUpload({ maxMb: 5, accept: 'image/png,image/jpeg' })
+async function onPhoto(e: Event) {
   const input = e.target as HTMLInputElement
-  if (!input.files?.[0]) return
-  notify('Фото профиля обновлено')
+  const file = input.files?.[0]
   input.value = ''
+  if (!file) return
+  const uploaded = await uploadPhotoFile(file)
+  if (uploaded) notify('Фото профиля обновлено', 'success')
 }
 
 const pwd = ref({ current: '', next: '', repeat: '' })

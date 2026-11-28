@@ -66,9 +66,9 @@ function sendRemarks() {
   >
     <div class="flex flex-wrap items-center gap-2 mb-2">
       <span class="inline-flex px-2 py-0.5 rounded-md text-[11px] font-medium" :class="DIR[item.dir][1]">{{ DIR[item.dir][0] }}</span>
-      <span v-if="state === 'pending'" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-violet-50 text-violet-700"><span class="w-1.5 h-1.5 rounded-full bg-violet-500" />Ждёт вашего решения</span>
-      <span v-else-if="state === 'ok'" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500" />Утверждено</span>
-      <span v-else class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-50 text-amber-700"><span class="w-1.5 h-1.5 rounded-full bg-amber-500" />Замечания отправлены</span>
+      <SharedStatusBadge v-if="state === 'pending'" label="Ждёт вашего решения" tone="violet" class="text-[11px]" />
+      <SharedStatusBadge v-else-if="state === 'ok'" label="Утверждено" tone="emerald" class="text-[11px]" />
+      <SharedStatusBadge v-else label="Замечания отправлены" tone="amber" class="text-[11px]" />
       <span class="ml-auto text-xs text-zinc-500 tabular-nums">с {{ item.since }} · ответить до {{ item.due }}</span>
     </div>
     <h4 class="text-sm font-medium">{{ item.title }}</h4>

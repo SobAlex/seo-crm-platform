@@ -1,0 +1,12 @@
+import { getRouterParam, readBody } from 'h3'
+
+export default defineEventHandler(async (event) => {
+  const id = getRouterParam(event, 'id')
+  const method = event.method
+  const hasBody = method !== 'GET' && method !== 'HEAD'
+  return upstream(`/api/reports/${id}`, {
+    method,
+    body: hasBody ? await readBody(event) : undefined,
+    headers: authCookieHeader(event)
+  })
+})

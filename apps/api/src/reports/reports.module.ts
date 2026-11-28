@@ -4,12 +4,11 @@ import { MailModule } from '../mail/mail.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { PublicReportsController } from './public-reports.controller';
 import { ReportsController } from './reports.controller';
-import { ReportsQueue } from './reports.queue';
 import { ReportsService } from './reports.service';
 
 @Module({
   imports: [AuthModule, MailModule, NotificationsModule],
   controllers: [ReportsController, PublicReportsController],
-  providers: [ReportsService, ReportsQueue],
+  providers: [ReportsService],
 })
 export class ReportsModule {}

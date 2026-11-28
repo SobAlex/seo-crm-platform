@@ -49,8 +49,10 @@ const DOT: Record<string, string> = {
 const menu = ref<'user' | 'notifications' | null>(null)
 const notices = ref<Notice[]>([])
 const unreadCount = ref(0)
+const chatUnreadCount = ref(0)
 const box = ref<HTMLElement | null>(null)
 let pollTimer: ReturnType<typeof setInterval> | null = null
+let chatPollTimer: ReturnType<typeof setInterval> | null = null
 
 function relativeTime(iso: string) {
   const diff = Date.now() - new Date(iso).getTime()
@@ -73,6 +75,19 @@ async function loadNotifications() {
     unreadCount.value = data.unreadCount
   } catch {
     /* колокольчик не должен ронять меню */
+  }
+}
+
+async function loadChatUnread() {
+  if (!auth.user.value || role.value === 'client') {
+    chatUnreadCount.value = 0
+    return
+  }
+  try {
+    const data = await $fetch<{ unreadCount: number }>('/api/chat/unread-count', { credentials: 'include' })
+    chatUnreadCount.value = Number(data.unreadCount) || 0
+  } catch {
+    /* фоновый счётчик чата */
   }
 }
 
@@ -114,21 +129,30 @@ function onKey(e: KeyboardEvent) {
 }
 function onRefresh() {
   void loadNotifications()
+  void loadChatUnread()
+}
+function onChatRefresh() {
+  void loadChatUnread()
 }
 onMounted(() => {
   document.addEventListener('click', onDocClick)
   document.addEventListener('keydown', onKey)
   window.addEventListener('focus', onRefresh)
   window.addEventListener('notifications:refresh', onRefresh)
+  window.addEventListener('chat:refresh', onChatRefresh)
   void loadNotifications()
+  void loadChatUnread()
   pollTimer = setInterval(onRefresh, 60_000)
+  chatPollTimer = setInterval(onChatRefresh, 5_000)
 })
 onBeforeUnmount(() => {
   document.removeEventListener('click', onDocClick)
   document.removeEventListener('keydown', onKey)
   window.removeEventListener('focus', onRefresh)
   window.removeEventListener('notifications:refresh', onRefresh)
+  window.removeEventListener('chat:refresh', onChatRefresh)
   if (pollTimer) clearInterval(pollTimer)
+  if (chatPollTimer) clearInterval(chatPollTimer)
 })
 
 watch(() => route.fullPath, () => {
@@ -186,7 +210,12 @@ const linkCls = 'flex items-center gap-2.5 px-4 py-2 text-xs font-medium text-zi
             class="flex items-center gap-3 px-3 py-2 rounded-xl text-xs transition"
             :class="isActive(item, route.path) ? 'font-semibold bg-black/5 text-zinc-900' : 'text-zinc-600 hover:text-zinc-900 hover:bg-black/5'"
           >
-            <AppIcon :name="item.icon" class="w-[18px] h-[18px] shrink-0" /><span>{{ item.label }}</span>
+            <AppIcon :name="item.icon" class="w-[18px] h-[18px] shrink-0" />
+            <span class="flex-1 truncate">{{ item.label }}</span>
+            <span
+              v-if="item.id === 'chat' && chatUnreadCount > 0"
+              class="ml-auto inline-flex items-center justify-center min-w-[18px] h-[18px] px-1.5 rounded-full bg-accent text-white text-[10px] font-semibold tabular-nums"
+            >{{ chatUnreadCount > 99 ? '99+' : chatUnreadCount }}</span>
           </NuxtLink>
         </nav>
 
@@ -198,7 +227,12 @@ const linkCls = 'flex items-center gap-2.5 px-4 py-2 text-xs font-medium text-zi
             class="flex items-center gap-3 px-3 py-2 rounded-xl text-xs transition"
             :class="isActive(item, route.path) ? 'font-semibold bg-black/5 text-zinc-900' : 'text-zinc-600 hover:text-zinc-900 hover:bg-black/5'"
           >
-            <AppIcon :name="item.icon" class="w-[18px] h-[18px] shrink-0" /><span>{{ item.label }}</span>
+            <AppIcon :name="item.icon" class="w-[18px] h-[18px] shrink-0" />
+            <span class="flex-1 truncate">{{ item.label }}</span>
+            <span
+              v-if="item.id === 'chat' && chatUnreadCount > 0"
+              class="ml-auto inline-flex items-center justify-center min-w-[18px] h-[18px] px-1.5 rounded-full bg-accent text-white text-[10px] font-semibold tabular-nums"
+            >{{ chatUnreadCount > 99 ? '99+' : chatUnreadCount }}</span>
           </NuxtLink>
         </div>
 

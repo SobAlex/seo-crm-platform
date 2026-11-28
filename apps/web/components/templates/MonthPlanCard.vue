@@ -1,8 +1,22 @@
 <script setup lang="ts">
 // Аккордеон месячного плана: задачи с направлением, исполнителем и часами; быстрое добавление задачи из карты.
-import { CONFIRM_ITEM, CONFIRM_TEMPLATE, ROADMAP_WORKS, TASKS, TIP_DELETE, TIP_MANAGE, count, findWork, hoursText, newId, roadmapWorks, rowHours, type MonthPlan, type PlanRow } from '~/types/templates'
+import {
+  CONFIRM_ITEM,
+  CONFIRM_TEMPLATE,
+  TASKS,
+  TIP_DELETE,
+  TIP_MANAGE,
+  buildRoadmapCatalog,
+  count,
+  hoursText,
+  newId,
+  rowHours,
+  type MonthPlan,
+  type PlanRow,
+  type Roadmap
+} from '~/types/templates'
 
-const props = defineProps<{ plan: MonthPlan; typeName: string }>()
+const props = defineProps<{ plan: MonthPlan; typeName: string; roadmaps: Roadmap[] }>()
 const emit = defineEmits<{
   duplicate: []
   edit: []
@@ -25,20 +39,29 @@ async function removeRow(id: string) {
 }
 
 // Быстрое добавление: направление карты → её работа, либо свободная задача.
+const catalog = computed(() => buildRoadmapCatalog(props.roadmaps, props.plan.type))
 const dirOptions = computed(() => [
-  ...(ROADMAP_WORKS[props.plan.type] ?? []).map(([dir], d) => ({ value: String(d + 1), label: `${d + 1} · ${dir}` })),
+  ...catalog.value.map(group => ({ value: String(group.num), label: `${group.num} · ${group.dir}` })),
   { value: 'free', label: '— Свободная задача —' }
 ])
 const dir = ref(dirOptions.value[0]?.value ?? 'free')
-const workOptions = computed(() => roadmapWorks(props.plan.type).filter(w => String(w.dirCode) === dir.value).map(w => ({ value: w.code, label: `${w.code} ${w.title}` })))
+const workOptions = computed(() => {
+  const group = catalog.value.find(g => String(g.num) === dir.value)
+  return (group?.rows ?? []).map(w => ({ value: w.id, label: `${w.code} ${w.title}` }))
+})
 const work = ref(workOptions.value[0]?.value ?? '')
-watch(dir, () => { work.value = workOptions.value[0]?.value ?? '' })
+watch(dirOptions, opts => {
+  if (!opts.some(o => o.value === dir.value)) dir.value = opts[0]?.value ?? 'free'
+})
+watch([dir, workOptions], () => {
+  if (!workOptions.value.some(o => o.value === work.value)) work.value = workOptions.value[0]?.value ?? ''
+})
 const freeTitle = ref('')
 const hours = ref('')
 
 function add() {
   const free = dir.value === 'free'
-  const w = free ? undefined : findWork(props.plan.type, work.value)
+  const w = free ? undefined : catalog.value.flatMap(g => g.rows).find(x => x.id === work.value)
   const title = free ? freeTitle.value.trim() : w?.title ?? ''
   if (!title) {
     notify('Укажите название задачи')
@@ -46,6 +69,7 @@ function add() {
   }
   emit('addRow', {
     id: newId('row'),
+    roadmapTaskTemplateId: w ? w.id : null,
     label: w ? `${w.code} · ${w.dir}` : '— Не привязано —',
     title,
     role: w ? w.role : 'seo',
@@ -53,7 +77,6 @@ function add() {
   })
   freeTitle.value = ''
   hours.value = ''
-  notify('Задача добавлена в план')
 }
 </script>
 

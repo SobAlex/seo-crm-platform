@@ -1,8 +1,8 @@
-import { Body, Controller, Delete, Get, Param, Post, Put, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Req, UseGuards } from '@nestjs/common';
 import { AuthPayload } from '../auth/auth.types';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { ClientsService } from './clients.service';
-import { ClientDto } from './dto';
+import { ClientContactDto, ClientDocumentDto, ClientDto, CreateClientCommentDto } from './dto';
 
 @Controller('api/clients')
 @UseGuards(JwtAuthGuard)
@@ -32,5 +32,50 @@ export class ClientsController {
   @Delete(':id')
   remove(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
     return this.clients.remove(req.user, id);
+  }
+
+  @Post(':id/contacts')
+  addContact(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Body() dto: ClientContactDto) {
+    return this.clients.addContact(req.user, id, dto);
+  }
+
+  @Put(':id/contacts/:contactId')
+  updateContact(
+    @Req() req: { user: AuthPayload },
+    @Param('id') id: string,
+    @Param('contactId') contactId: string,
+    @Body() dto: ClientContactDto,
+  ) {
+    return this.clients.updateContact(req.user, id, contactId, dto);
+  }
+
+  @Patch(':id/contacts/:contactId')
+  patchContact(
+    @Req() req: { user: AuthPayload },
+    @Param('id') id: string,
+    @Param('contactId') contactId: string,
+    @Body() dto: ClientContactDto,
+  ) {
+    return this.clients.updateContact(req.user, id, contactId, dto);
+  }
+
+  @Delete(':id/contacts/:contactId')
+  removeContact(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Param('contactId') contactId: string) {
+    return this.clients.removeContact(req.user, id, contactId);
+  }
+
+  @Post(':id/documents')
+  addDocument(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Body() dto: ClientDocumentDto) {
+    return this.clients.addDocument(req.user, id, dto);
+  }
+
+  @Delete(':id/documents/:docId')
+  removeDocument(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Param('docId') docId: string) {
+    return this.clients.removeDocument(req.user, id, docId);
+  }
+
+  @Post(':id/comments')
+  addComment(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Body() dto: CreateClientCommentDto) {
+    return this.clients.addComment(req.user, id, dto);
   }
 }

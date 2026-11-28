@@ -1,12 +1,41 @@
 <script setup lang="ts">
 // executors.html → Сетка 1 (Registry): вкладки «Список / Загрузка по неделям», фильтр по роли и поиск, отпуска, команда.
 import type { Role } from '@crm/access'
-import { PROJECTS, TEAM } from '~/constants/directory'
+import type { EmployeeModalMember } from '~/components/modals/Employee.vue'
 
 definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'pm', 'employee'] })
 useHead({ title: 'Сотрудники — SEO Control' })
 
 const { can, hasRole } = useRole()
+const notify = useNotify()
+const { confirm } = useConfirm()
+
+interface ApiMember {
+  id: string
+  name: string
+  email: string
+  phone: string | null
+  role: string
+  department: string
+  hourlyRate: number | null
+  monthlyHoursQuota: number
+  projects: { id: string; name: string }[]
+  projectsCount: number
+  activeTasksCount: number
+  doneTasksCount: number
+  spentHours: number
+}
+
+interface ApiVacation {
+  id: string
+  userId: string
+  userName: string
+  coverUserId: string | null
+  coverUserName: string | null
+  startDate: string
+  endDate: string
+  comment: string
+}
 
 interface Member {
   id: string
@@ -21,32 +50,95 @@ interface Member {
   active: number
   load: { hours: number; pct: number; cap: number; over?: boolean; note?: string }
   done: number
+  raw: ApiMember
 }
 
-const AVATAR = 'bg-zinc-900 text-white'
-const members = ref<Member[]>([
-  { id: 'sidorov', initials: 'ИС', avatar: AVATAR, name: 'Иван Сидоров', email: 'ivan@seo.ru', sub: 'Руководитель SEO', badge: { label: 'SEO Head', title: 'Руководитель SEO', cls: 'bg-blue-50 text-blue-700 ring-blue-100' }, dept: 'SEO', projects: 3, active: 2, load: { hours: 116, pct: 72, cap: 160 }, done: 48 },
-  { id: 'vetrova', initials: 'ОВ', avatar: AVATAR, name: 'Ольга Ветрова', email: 'olga@seo.ru', sub: 'Руководитель менеджеров', badge: { label: 'Account Head', title: 'Руководитель менеджеров', cls: 'bg-violet-50 text-violet-700 ring-violet-100' }, dept: 'Аккаунтинг', projects: 2, active: 1, load: { hours: 104, pct: 65, cap: 160 }, done: 32 },
-  { id: 'morozov', initials: 'НМ', avatar: AVATAR, name: 'Никита Морозов', email: 'n.morozov@seo.ru', sub: 'Менеджер проекта', badge: { label: 'PM', title: 'Менеджер проекта', cls: 'bg-amber-50 text-amber-700 ring-amber-100' }, dept: 'Аккаунтинг', projects: 3, active: 2, load: { hours: 62, pct: 78, cap: 80, note: 'отпуск 16–29.06' }, done: 24 },
-  { id: 'petrov', initials: 'АП', avatar: AVATAR, name: 'Алексей Петров', email: 'alex@dev.ru', sub: 'SEO-специалист', badge: { label: 'Специалист', title: 'SEO-специалист', cls: 'bg-emerald-50 text-emerald-700 ring-emerald-100' }, dept: 'SEO', projects: 4, active: 5, load: { hours: 176, pct: 110, cap: 160, over: true, note: 'перегруз +16 ч' }, done: 67 },
-  { id: 'dronov', initials: 'ИД', avatar: AVATAR, name: 'Иван Дронов', email: 'ivan.d@seo.ru', sub: 'SEO-специалист', badge: { label: 'Специалист', title: 'SEO-специалист', cls: 'bg-emerald-50 text-emerald-700 ring-emerald-100' }, dept: 'SEO', projects: 2, active: 3, load: { hours: 108, pct: 68, cap: 160 }, done: 41 },
-  { id: 'kim', initials: 'МК', avatar: 'bg-zinc-200 text-zinc-500', name: 'Мария Ким', email: 'maria@copy.ru', sub: 'Подрядчик', badge: { label: 'Подрядчик', title: 'Подрядчик', cls: 'bg-zinc-100 text-zinc-700 ring-zinc-200' }, dept: '—', projects: 3, active: 4, load: { hours: 56, pct: 70, cap: 80, note: 'подрядчик · 20 ч/нед' }, done: 53 }
-])
+const ROLE_META: Record<string, { label: string; short: string; cls: string }> = {
+  owner: { label: 'Владелец компании', short: 'Owner', cls: 'bg-zinc-900 text-white ring-zinc-800' },
+  seo_head: { label: 'Руководитель SEO', short: 'SEO Head', cls: 'bg-blue-50 text-blue-700 ring-blue-100' },
+  mgr_head: { label: 'Руководитель менеджеров', short: 'Account Head', cls: 'bg-violet-50 text-violet-700 ring-violet-100' },
+  pm: { label: 'Менеджер проекта', short: 'PM', cls: 'bg-amber-50 text-amber-700 ring-amber-100' },
+  account_manager: { label: 'Менеджер проекта', short: 'PM', cls: 'bg-amber-50 text-amber-700 ring-amber-100' },
+  employee: { label: 'SEO-специалист', short: 'Специалист', cls: 'bg-emerald-50 text-emerald-700 ring-emerald-100' },
+  seo_specialist: { label: 'SEO-специалист', short: 'Специалист', cls: 'bg-emerald-50 text-emerald-700 ring-emerald-100' },
+  contractor: { label: 'Подрядчик', short: 'Подрядчик', cls: 'bg-zinc-100 text-zinc-700 ring-zinc-200' },
+  client: { label: 'Клиент', short: 'Клиент', cls: 'bg-cyan-50 text-cyan-700 ring-cyan-100' }
+}
 
-const WEEKS = ['02–08.06', '09–15.06', '16–22.06', '23–29.06']
+const rawMembers = ref<ApiMember[]>([])
+const members = ref<Member[]>([])
+const vacationsList = ref<ApiVacation[]>([])
+const loaded = ref(false)
+
+function toInitials(name: string) {
+  return name.split(/\s+/).map(p => p[0]).join('').slice(0, 2).toUpperCase() || '?'
+}
+
+function fmtDm(iso: string) {
+  const [, m, d] = iso.split('-')
+  return d && m ? `${d}.${m}` : iso
+}
+
+async function loadData() {
+  try {
+    const [mRows, vRows] = await Promise.all([
+      $fetch<ApiMember[]>('/api/members', { credentials: 'include' }),
+      $fetch<ApiVacation[]>('/api/vacations', { credentials: 'include' })
+    ])
+    rawMembers.value = mRows
+    vacationsList.value = vRows
+    members.value = mRows
+      .filter(m => m.role !== 'client')
+      .map(m => {
+        const meta = ROLE_META[m.role] ?? ROLE_META.employee!
+        const cap = m.monthlyHoursQuota || 160
+        const pct = Math.round((m.spentHours / cap) * 100)
+        const vac = vRows.find(v => v.userId === m.id)
+        const note = vac ? `отпуск ${fmtDm(vac.startDate)}–${fmtDm(vac.endDate)}` : m.spentHours > cap ? `перегруз +${m.spentHours - cap} ч` : undefined
+        return {
+          id: m.id,
+          initials: toInitials(m.name),
+          avatar: m.role === 'contractor' ? 'bg-zinc-200 text-zinc-500' : 'bg-zinc-900 text-white',
+          name: m.name,
+          email: m.email,
+          sub: meta.label,
+          badge: { label: meta.short, title: meta.label, cls: meta.cls },
+          dept: m.department || '—',
+          projects: m.projectsCount,
+          active: m.activeTasksCount,
+          load: { hours: m.spentHours, pct, cap, over: m.spentHours > cap, note },
+          done: m.doneTasksCount,
+          raw: m
+        }
+      })
+  } catch (error) {
+    notify(apiErrorMessage(error), 'error')
+  } finally {
+    loaded.value = true
+  }
+}
+
+onMounted(loadData)
+
+const WEEKS = ['Неделя 1', 'Неделя 2', 'Неделя 3', 'Неделя 4']
 const OK = 'bg-emerald-50 text-emerald-700'
 const WARN = 'bg-amber-50 text-amber-700'
 const OVER = 'bg-red-50 text-red-700'
-const OFF = 'bg-zinc-100 text-zinc-500'
-const WEEKLY = [
-  { initials: 'ИС', name: 'Иван Сидоров', sub: 'Руководитель SEO · 40 ч в неделю', weeks: [['22/40', OK], ['30/40', OK], ['36/40', WARN], ['28/40', OK]] },
-  { initials: 'АП', name: 'Алексей Петров', sub: 'SEO-специалист · 40 ч в неделю', weeks: [['42/40', OVER], ['44/40', OVER], ['46/40', OVER], ['44/40', OVER]] },
-  { initials: 'ИД', name: 'Иван Дронов', sub: 'SEO-специалист · 40 ч в неделю', weeks: [['24/40', OK], ['28/40', OK], ['30/40', OK], ['26/40', OK]] },
-  { initials: 'НМ', name: 'Никита Морозов', sub: 'Менеджер проекта · 40 ч в неделю', weeks: [['30/40', OK], ['32/40', OK], ['отпуск', OFF], ['отпуск', OFF]] },
-  { initials: 'МК', name: 'Мария Ким', sub: 'Подрядчик · 20 ч в неделю', weeks: [['12/20', OK], ['16/20', OK], ['20/20', WARN], ['8/20', OK]] }
-] as const
 
-// Тулбар: вкладка, роль, поиск (filterTeam — по тексту строки).
+const visibleWeekly = computed(() => {
+  return visibleMembers.value.map(m => {
+    const weekCap = Math.max(1, Math.round(m.load.cap / 4))
+    const perWeek = Math.round(m.load.hours / 4)
+    const cls = perWeek > weekCap ? OVER : perWeek >= weekCap * 0.9 ? WARN : OK
+    return {
+      initials: m.initials,
+      name: m.name,
+      sub: `${m.sub} · ${weekCap} ч в неделю`,
+      weeks: [0, 1, 2, 3].map(() => [`${perWeek}/${weekCap}`, cls] as const)
+    }
+  })
+})
+
 const tab = ref('list')
 const tabOptions = [{ value: 'list', label: 'Список' }, { value: 'load', label: 'Загрузка по неделям' }]
 const roleFilter = ref('')
@@ -59,55 +151,49 @@ const shown = (text: string) => {
   const needle = q.value.trim().toLowerCase()
   return !(needle && !text.toLowerCase().includes(needle)) && !(roleFilter.value && !text.includes(roleFilter.value))
 }
-const memberText = (m: Member) => [m.name, m.sub, m.badge.label, m.dept, m.projects, m.active, `${m.load.hours} ч ${m.load.pct}% из ${m.load.cap} ч/мес`, m.load.note ?? '', m.done, 'Изменить роль'].join(' ')
+const memberText = (m: Member) => [m.name, m.sub, m.badge.label, m.dept, m.projects, m.active, `${m.load.hours} ч`, m.load.note ?? '', m.done].join(' ')
 const visibleMembers = computed(() => members.value.filter(m => shown(memberText(m))))
-const visibleWeekly = computed(() => WEEKLY.filter(w => shown([w.name, w.sub, ...w.weeks.map(x => x[0])].join(' '))))
 
-// Карточка сотрудника.
 const employeeOpen = ref(false)
-const employeeId = ref<string>()
+const selectedMember = ref<EmployeeModalMember | null>(null)
 function openEmployee(id: string) {
-  employeeId.value = id
+  const found = rawMembers.value.find(m => m.id === id)
+  if (!found) return
+  selectedMember.value = found
   employeeOpen.value = true
 }
 function onRowClick(e: MouseEvent, id: string) {
   if ((e.target as HTMLElement).closest('a, button, input, select')) return
   openEmployee(id)
 }
-const RING: Record<Role, string> = {
-  owner: 'ring-zinc-800', seo_head: 'ring-blue-100', mgr_head: 'ring-violet-100',
-  account_manager: 'ring-amber-100', seo_specialist: 'ring-emerald-100', contractor: 'ring-zinc-200', client: 'ring-cyan-100'
-}
-function onEmployeeSaved(d: { id: string; role: Role; roleLabel: string; roleShort: string; roleTone: string; dept: string }) {
-  const m = members.value.find(x => x.id === d.id)
-  if (!m) return
-  m.badge = { label: d.roleShort || d.roleLabel, title: d.roleLabel, cls: `${d.roleTone || 'bg-zinc-100 text-zinc-700'} ${RING[d.role] || 'ring-zinc-200'}` }
-  m.sub = d.roleLabel
-  m.dept = d.dept
-}
 
-// Отпуска.
-interface VacationRow { employee: string; name: string; text: string; from: string; to: string; substitute: string; fresh?: boolean }
-const vacations = ref<VacationRow[]>([
-  { employee: 'petrov', name: 'Алексей Петров', text: '14–28 июля · проекты «Холод» и «Ремонт+» · замещает Никита Морозов', from: '2025-07-14', to: '2025-07-28', substitute: 'morozov' }
-])
+interface VacationViewRow { id: string; employee: string; name: string; text: string; from: string; to: string; substitute: string; comment: string }
+const vacations = computed<VacationViewRow[]>(() => vacationsList.value.map(v => ({
+  id: v.id,
+  employee: v.userId,
+  name: v.userName,
+  text: `${fmtDm(v.startDate)}–${fmtDm(v.endDate)}${v.coverUserName ? ` · замещает ${v.coverUserName}` : ''}${v.comment ? ` · ${v.comment}` : ''}`,
+  from: v.startDate,
+  to: v.endDate,
+  substitute: v.coverUserId ?? '',
+  comment: v.comment
+})))
+
 const vacationOpen = ref(false)
-const vacationPrefill = ref<{ employee?: string; from?: string; to?: string; substitute?: string }>()
-function openVacation(v?: VacationRow) {
-  vacationPrefill.value = v ? { employee: v.employee, from: v.from, to: v.to, substitute: v.substitute } : undefined
+const vacationPrefill = ref<{ id?: string; employee?: string; from?: string; to?: string; substitute?: string; comment?: string }>()
+function openVacation(v?: VacationViewRow) {
+  vacationPrefill.value = v ? { id: v.id, employee: v.employee, from: v.from, to: v.to, substitute: v.substitute, comment: v.comment } : undefined
   vacationOpen.value = true
 }
-function onVacationSaved(d: { employee: (typeof TEAM)[number]; substitute: (typeof TEAM)[number]; from: string; to: string; projects: string[] }) {
-  const names = d.projects
-    .map(id => PROJECTS.find(p => p.id === id)?.name)
-    .filter((n): n is string => !!n)
-    .map(n => n.replace(/^.*?(«.*»)$/, '$1'))
-  const text = `${d.from}–${d.to}${names.length ? ' · проекты ' + names.join(', ') : ''} · замещает ${d.substitute.name}`
-  const iso = (s: string) => `2025-${s.split('.')[1]}-${s.split('.')[0]}`
-  const row = vacations.value.find(r => r.name === d.employee.name)
-  const next = { employee: d.employee.id, name: d.employee.name, text, from: iso(d.from), to: iso(d.to), substitute: d.substitute.id, fresh: true }
-  if (row) Object.assign(row, next)
-  else vacations.value.push(next)
+async function removeVacation(v: VacationViewRow) {
+  if (!(await confirm({ title: `Отменить отпуск для ${v.name}?` }))) return
+  try {
+    await $fetch(`/api/vacations/${v.id}`, { method: 'DELETE', credentials: 'include' })
+    notify('Запись об отпуске удалена', 'success')
+    await loadData()
+  } catch (error) {
+    notify(apiErrorMessage(error), 'error')
+  }
 }
 
 const inviteOpen = ref(false)
@@ -149,11 +235,11 @@ const ROLE_TIP = 'Смена ролей доступна только владе
         <button type="button" class="h-9 px-4 rounded-full bg-white border border-zinc-200 text-xs font-medium hover:bg-zinc-50 transition shrink-0" @click="openVacation()">Оформить отпуск</button>
       </div>
       <div class="w-full space-y-2.5">
+        <p v-if="loaded && !vacations.length" class="text-xs text-zinc-500">Запланированных отпусков пока нет.</p>
         <div
           v-for="v in vacations"
-          :key="v.employee"
+          :key="v.id"
           class="w-full bg-zinc-50 border border-zinc-100 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
-          :class="v.fresh && 'ring-2 ring-accent/20'"
         >
           <div>
             <div class="text-sm font-medium">{{ v.name }}</div>
@@ -161,7 +247,8 @@ const ROLE_TIP = 'Смена ролей доступна только владе
           </div>
           <div class="flex flex-wrap gap-2">
             <button v-if="hasRole(['owner', 'seo_head', 'mgr_head'])" type="button" class="px-3.5 py-1.5 rounded-full bg-white border border-zinc-200 text-sm font-medium hover:bg-zinc-50 transition" @click="openVacation(v)">Изменить</button>
-            <UButton v-if="hasRole(['employee'])" @click="openVacation(v)">Кому передать</UButton>
+            <button v-if="hasRole(['owner', 'seo_head', 'mgr_head'])" type="button" class="px-3.5 py-1.5 rounded-full bg-white border border-red-200 text-sm font-medium text-red-600 hover:bg-red-50 transition" @click="removeVacation(v)">Удалить</button>
+            <UButton v-if="hasRole(['seo_specialist', 'contractor'])" @click="openVacation(v)">Кому передать</UButton>
           </div>
         </div>
       </div>
@@ -243,8 +330,8 @@ const ROLE_TIP = 'Смена ролей доступна только владе
       </section>
     </div>
 
-    <ModalsEmployee v-model="employeeOpen" :employee="employeeId" @saved="onEmployeeSaved" />
-    <ModalsInvite v-model="inviteOpen" />
-    <ModalsVacation v-model="vacationOpen" :prefill="vacationPrefill" @saved="onVacationSaved" />
+    <ModalsEmployee v-model="employeeOpen" :member="selectedMember" @saved="loadData" />
+    <ModalsInvite v-model="inviteOpen" @invited="loadData" />
+    <ModalsVacation v-model="vacationOpen" :prefill="vacationPrefill" @saved="loadData" />
   </PageRegistry>
 </template>

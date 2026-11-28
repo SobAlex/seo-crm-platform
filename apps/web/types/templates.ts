@@ -20,6 +20,8 @@ export interface RoadmapWork {
 export interface RoadmapDirection {
   id: string
   name: string
+  monthIndex?: number
+  sortOrder?: number
   works: RoadmapWork[]
 }
 
@@ -38,6 +40,7 @@ export interface Roadmap {
 
 export interface PlanRow {
   id: string
+  roadmapTaskTemplateId?: string | null
   /** Подпись направления слева («1.1 · Аудит», «— Не привязано —»). */
   label: string
   title: string
@@ -63,6 +66,7 @@ export interface MonthPlan {
 
 /** Задача в редакторе месячного плана (модалки создания и редактирования). */
 export interface PlanItem {
+  roadmapTaskTemplateId?: string | null
   code?: string
   dir?: string
   title: string
@@ -81,6 +85,8 @@ export interface BriefQuestion {
   id: string
   text: string
   placeholder?: string
+  fieldType?: 'TEXT' | 'SELECT' | 'CHECKBOX' | 'RADIO'
+  isRequired?: boolean
   /** Подпись над вариантами; без вариантов — пояснение «Клиент ответит свободным текстом». */
   optionsLabel: string
   options: { id: string; value: string; placeholder?: string }[]
@@ -287,11 +293,70 @@ export function initialPlans(): MonthPlan[] {
   }))
 }
 
-/** Строки карточки плана → задачи редактора (по названию находим работу карты). */
-export function planToItems(plan: MonthPlan): PlanItem[] {
+export interface LiveRoadmapWork {
+  id: string
+  code: string
+  dir: string
+  dirId: string
+  dirCode: number
+  title: string
+  role: WorkRole
+  hours: number
+}
+
+export interface LiveRoadmapDirectionGroup {
+  dirId: string
+  dir: string
+  num: number
+  rows: LiveRoadmapWork[]
+}
+
+/** Собирает каталог направлений и работ из дорожных карт выбранного типа проекта. */
+export function buildRoadmapCatalog(roadmaps: Roadmap[], typeId: string): LiveRoadmapDirectionGroup[] {
+  const dirs = roadmaps.filter(r => r.type === typeId).flatMap(r => r.directions)
+  return dirs.map((direction, d) => ({
+    dirId: direction.id,
+    dir: direction.name,
+    num: d + 1,
+    rows: direction.works.map((work, w) => ({
+      id: work.id,
+      code: `${d + 1}.${w + 1}`,
+      dir: direction.name,
+      dirId: direction.id,
+      dirCode: d + 1,
+      title: work.title,
+      role: work.role,
+      hours: work.hours
+    }))
+  }))
+}
+
+export function findLiveRoadmapWork(roadmaps: Roadmap[], typeId: string, idOrCode: string): LiveRoadmapWork | undefined {
+  const all = buildRoadmapCatalog(roadmaps, typeId).flatMap(g => g.rows)
+  return all.find(w => w.id === idOrCode || w.code === idOrCode)
+}
+
+/** Строки карточки плана → задачи редактора (по roadmapTaskTemplateId или названию находим работу карты). */
+export function planToItems(plan: MonthPlan, roadmaps: Roadmap[] = []): PlanItem[] {
+  const live = roadmaps.length ? buildRoadmapCatalog(roadmaps, plan.type).flatMap(g => g.rows) : []
   return plan.rows.map(r => {
+    const matched = r.roadmapTaskTemplateId
+      ? live.find(w => w.id === r.roadmapTaskTemplateId)
+      : live.find(w => w.title === r.title)
+    if (matched) {
+      return {
+        roadmapTaskTemplateId: matched.id,
+        code: matched.code,
+        dir: matched.dir,
+        title: r.title,
+        role: r.role,
+        hours: r.hours
+      }
+    }
     const w = roadmapWorks(plan.type).find(x => x.title === r.title)
-    return w ? { code: w.code, dir: w.dir, title: w.title, role: w.role, hours: r.hours } : { title: r.title, role: r.role, hours: r.hours }
+    return w
+      ? { roadmapTaskTemplateId: r.roadmapTaskTemplateId ?? null, code: w.code, dir: w.dir, title: w.title, role: w.role, hours: r.hours }
+      : { roadmapTaskTemplateId: r.roadmapTaskTemplateId ?? null, title: r.title, role: r.role, hours: r.hours }
   })
 }
 
@@ -299,7 +364,8 @@ export function planToItems(plan: MonthPlan): PlanItem[] {
 export function itemsToRows(items: PlanItem[], prefix: string): PlanRow[] {
   return items.map((it, i) => ({
     id: `${prefix}-${i}`,
-    label: it.code ? `${it.code} · ${it.dir}` : '— Не привязано —',
+    roadmapTaskTemplateId: it.roadmapTaskTemplateId ?? null,
+    label: it.code ? `${it.code} · ${it.dir}` : it.dir ? it.dir : '— Не привязано —',
     title: it.title,
     role: it.role,
     hours: it.hours

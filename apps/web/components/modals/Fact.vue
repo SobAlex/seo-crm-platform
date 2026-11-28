@@ -1,13 +1,14 @@
 <script setup lang="ts">
 // Окно «Внести факт за месяц» (registerModal('fact') в assets/modals.js).
 // План и уже внесённые значения страница передаёт в metrics (SEOApp.metrics прототипа).
-import { PROJECTS, monthOptions } from '~/constants/directory'
+import { monthOptions } from '~/constants/directory'
 import type { FactSaved, MetricKey, ProjectMetrics } from '~/types/project'
 
 const props = defineProps<{
   modelValue: boolean
   metrics?: ProjectMetrics
   project?: string
+  projectName?: string
 }>()
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
@@ -18,8 +19,10 @@ const { can } = useRole()
 const notify = useNotify()
 
 const KEYS: MetricKey[] = ['traffic', 'leads', 'top10']
-const projectOptions = PROJECTS.map(p => ({ value: p.id, label: p.name }))
-const monthOpts = monthOptions(0, 5)
+const now = new Date()
+const curIdx = (now.getFullYear() - 2025) * 12 + now.getMonth()
+const monthOpts = monthOptions(Math.max(0, curIdx - 12), curIdx + 2)
+const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
 const sourceOptions = [
   { value: 'manual', label: 'Ручной ввод данных' },
   { value: 'metrika', label: 'Сверка с Яндекс.Метрикой' },
@@ -27,7 +30,7 @@ const sourceOptions = [
 ]
 
 const form = ref({
-  project: props.project ?? 'holod', month: '2025-06', traffic: '', leads: '', top10: '',
+  project: props.project ?? '', month: defaultMonth, traffic: '', leads: '', top10: '',
   source: 'manual', comment: '', toReport: true
 })
 const index = computed(() => Math.max(0, monthOpts.findIndex(o => o.value === form.value.month)))
@@ -69,8 +72,8 @@ function submit() {
     notify('Проверьте выделенные поля')
     return
   }
-  const month = monthOpts[index.value]!.label
-  emit('saved', { index: index.value, values, month })
+  const month = monthOpts[index.value]?.label ?? form.value.month
+  emit('saved', { index: index.value, values, month, monthKey: form.value.month })
   open.value = false
   notify(`Факт за ${month.toLowerCase()} сохранён · трафик ${values.traffic.toLocaleString('ru-RU')}, лиды ${values.leads}, ТОП-10 ${fmtNum(values.top10, '%')}`)
 }
@@ -89,7 +92,7 @@ function submit() {
   >
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
       <UiField label="Проект">
-        <USelect v-model="form.project" :options="projectOptions" :disabled="!!metrics" :class="metrics && 'bg-zinc-50'" />
+        <UInput :model-value="projectName || form.project || 'Текущий проект'" disabled />
       </UiField>
       <UiField label="Месяц" req><USelect v-model="form.month" :options="monthOpts" required /></UiField>
     </div>

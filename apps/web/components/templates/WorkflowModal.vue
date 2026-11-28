@@ -42,14 +42,12 @@ function add() {
 }
 
 function submit() {
-  const statuses = rows.value.map(r => r.label)
+  const statuses = rows.value.map(r => r.label.trim()).filter(Boolean)
   if (statuses.length < 2) {
     notify('В процессе нужно минимум два статуса')
     return
   }
   emit('saved', statuses)
-  open.value = false
-  notify(`Бизнес-процесс «${props.name}» сохранён · ${count(statuses.length, ['статус', 'статуса', 'статусов'])}`)
 }
 </script>
 
@@ -65,7 +63,7 @@ function submit() {
     <p class="text-xs text-zinc-500">Статусы — шаги процесса. На общей доске задач они становятся колонками. Сотрудник колонки не меняет, он двигает задачи.</p>
     <ul class="rounded-xl border border-zinc-200 divide-y divide-zinc-100">
       <li v-for="(r, i) in rows" :key="r.id" class="flex items-center gap-2 px-3 py-2">
-        <span class="text-sm flex-1 min-w-0 truncate">{{ r.label }}</span>
+        <UInput v-model="r.label" size="xs" class="flex-1 min-w-0" aria-label="Название статуса" />
         <button type="button" class="text-xs text-zinc-500 hover:text-zinc-900 transition" @click="move(i, -1)">Вверх</button>
         <button type="button" class="text-xs text-zinc-500 hover:text-zinc-900 transition" @click="move(i, 1)">Вниз</button>
         <TemplatesAct :allowed="can('workflows.manage')" :tip="TIP_MANAGE" class="text-xs text-zinc-500 hover:text-red-600 transition" @click="remove(r.id)">Удалить</TemplatesAct>

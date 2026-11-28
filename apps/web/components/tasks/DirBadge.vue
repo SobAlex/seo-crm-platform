@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// dirBadge() из tasks.html: направление и локальный этап задачи.
+// dirBadge() из tasks.html: направление (WorkflowCategory) и локальный этап задачи.
 import { DIRS, type BoardTask, type DirId } from '~/types/tasks'
 
 const props = defineProps<{ task: BoardTask }>()
@@ -13,13 +13,42 @@ const CLS: Record<DirId, { badge: string; dot: string }> = {
   dev: { badge: 'bg-slate-50 text-slate-700 ring-slate-200/60', dot: 'bg-slate-500' }
 }
 
-const dir = computed(() => (props.task.dir ? DIRS[props.task.dir] : null))
+const NAMED_HEX: Record<string, string> = {
+  sky: '#0ea5e9',
+  indigo: '#6366f1',
+  violet: '#8b5cf6',
+  emerald: '#10b981',
+  teal: '#14b8a6',
+  amber: '#f59e0b',
+  orange: '#f97316',
+  pink: '#ec4899',
+  rose: '#f43f5e',
+  blue: '#3b82f6',
+  cyan: '#06b6d4',
+  slate: '#64748b',
+  zinc: '#71717a'
+}
+
+function dotColor(raw?: string | null) {
+  if (!raw) return '#64748b'
+  return raw.startsWith('#') ? raw : (NAMED_HEX[raw] ?? '#64748b')
+}
+
+const legacyDir = computed(() => (props.task.dir && props.task.dir in DIRS ? (props.task.dir as DirId) : null))
+const dir = computed(() => (legacyDir.value ? DIRS[legacyDir.value] : null))
 const stage = computed(() => (dir.value && props.task.stage != null ? dir.value.steps[props.task.stage] : 'не начата'))
 </script>
 
 <template>
-  <span v-if="!dir || !task.dir" class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[11px] font-medium bg-zinc-100 text-zinc-500 whitespace-nowrap">Без направления</span>
-  <span v-else class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-md text-[11px] font-medium ring-1 ring-inset whitespace-nowrap" :class="CLS[task.dir].badge">
-    <span class="w-1.5 h-1.5 rounded-full" :class="CLS[task.dir].dot" />{{ dir.short }} · {{ stage }}
+  <span
+    v-if="task.dirName"
+    class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-md text-[11px] font-medium bg-zinc-100 text-zinc-700 ring-1 ring-inset ring-zinc-200/70 whitespace-nowrap"
+  >
+    <span class="w-1.5 h-1.5 rounded-full shrink-0" :style="{ backgroundColor: dotColor(task.dirColor) }" />
+    {{ task.dirName }}{{ task.workflowStatusName ? ` · ${task.workflowStatusName}` : '' }}
+  </span>
+  <span v-else-if="!dir || !legacyDir" class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[11px] font-medium bg-zinc-100 text-zinc-500 whitespace-nowrap">Без направления</span>
+  <span v-else class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-md text-[11px] font-medium ring-1 ring-inset whitespace-nowrap" :class="CLS[legacyDir].badge">
+    <span class="w-1.5 h-1.5 rounded-full" :class="CLS[legacyDir].dot" />{{ dir.short }} · {{ stage }}
   </span>
 </template>

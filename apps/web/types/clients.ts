@@ -1,25 +1,36 @@
 import type { CLIENTS } from '~/constants/directory'
 
+/** Краткая сводка персонального брифа клиента из БД. */
+export interface ClientBriefSummary {
+  id: string | null
+  status: 'DRAFT' | 'SENT' | 'COMPLETED' | null
+  state: 'filled' | 'sent' | 'draft' | 'none'
+  publicToken: string | null
+  date?: string
+  fullDate?: string
+  completedAt?: string | null
+}
+
 /** Клиент справочника (App.data.CLIENTS прототипа). */
-export type DirectoryClient = (typeof CLIENTS)[number]
+export type DirectoryClient = Omit<(typeof CLIENTS)[number], 'brief' | 'rate'> & {
+  rate?: number
+  brief?: ClientBriefSummary | string
+}
 
 /** Поля окна «Новый клиент» / «Редактировать клиента» (clientBody в assets/modals.js). */
 export interface ClientForm {
   name: string
   inn: string
   city: string
-  rate: string
   contact: string
   post: string
   email: string
   phone: string
-  website: string
-  brief: string
   /** data:URL выбранного логотипа. */
   logo: string
 }
 
-export interface ClientUpdated extends Omit<ClientForm, 'brief'> {}
+export interface ClientUpdated extends ClientForm {}
 
 /** Монограмма компании без ООО/ИП (monoFromName прототипа). */
 export function clientMono(name: string, fallback = 'КЛ'): string {

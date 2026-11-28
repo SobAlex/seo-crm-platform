@@ -1,9 +1,22 @@
 <script setup lang="ts">
 // Редактор задач месячного плана ([data-plan-editor]): работы из дорожной карты типа и свободные задачи.
-import { ROADMAP_WORKS, ROLE_OPTIONS, TASKS, count, findWork, hoursText, type PlanDraft, type WorkRole } from '~/types/templates'
+import {
+  ROLE_OPTIONS,
+  TASKS,
+  buildRoadmapCatalog,
+  count,
+  hoursText,
+  type LiveRoadmapWork,
+  type PlanDraft,
+  type Roadmap,
+  type WorkRole
+} from '~/types/templates'
 
 const draft = defineModel<PlanDraft>('draft', { required: true })
-const props = defineProps<{ typeOptions: { value: string; label: string }[] }>()
+const props = defineProps<{
+  typeOptions: { value: string; label: string }[]
+  roadmaps: Roadmap[]
+}>()
 
 const notify = useNotify()
 const panel = ref<'picker' | 'free' | null>(null)
@@ -21,39 +34,44 @@ watch(() => draft.value, () => {
 
 const typeName = computed(() => props.typeOptions.find(o => o.value === draft.value.type)?.label ?? '')
 const total = computed(() => `${count(draft.value.items.length, TASKS)} · ${hoursText(draft.value.items.reduce((s, it) => s + (it.hours || 0), 0))} ч`)
-const inPlan = computed(() => new Set(draft.value.items.filter(i => i.code).map(i => i.code!)))
+const itemKey = (it: { roadmapTaskTemplateId?: string | null; code?: string }) => it.roadmapTaskTemplateId || it.code || ''
+const inPlan = computed(() => new Set(draft.value.items.map(itemKey).filter(Boolean)))
 const picked = computed(() => inPlan.value.size ? `В плане из карты: ${inPlan.value.size}` : 'Отметьте работы — они появятся в плане')
 
+const catalog = computed(() => buildRoadmapCatalog(props.roadmaps, draft.value.type))
 const tree = computed(() => {
   const q = search.value.trim().toLowerCase()
-  return (ROADMAP_WORKS[draft.value.type] ?? []).map(([dir, works], d) => ({
-    dir,
-    num: d + 1,
-    rows: works
-      .map(([title, role], w) => ({ code: `${d + 1}.${w + 1}`, title, role }))
-      .filter(r => !q || `${r.code} ${r.title} ${dir}`.toLowerCase().includes(q))
+  return catalog.value.map(group => ({
+    dir: group.dir,
+    num: group.num,
+    rows: group.rows.filter(r => !q || `${r.code} ${r.title} ${group.dir}`.toLowerCase().includes(q))
   })).filter(g => g.rows.length)
 })
 
 function sortItems() {
-  draft.value.items.sort((a, b) => (a.code ? 0 : 1) - (b.code ? 0 : 1) || (a.code ?? '').localeCompare(b.code ?? '', 'ru', { numeric: true }))
+  draft.value.items.sort((a, b) => (itemKey(a) ? 0 : 1) - (itemKey(b) ? 0 : 1) || (a.code ?? '').localeCompare(b.code ?? '', 'ru', { numeric: true }))
 }
-function addByCode(code: string): boolean {
-  if (inPlan.value.has(code)) return false
-  const w = findWork(draft.value.type, code)
-  if (!w) return false
-  draft.value.items.push({ code: w.code, dir: w.dir, title: w.title, role: w.role, hours: w.hours })
+function addWork(w: LiveRoadmapWork): boolean {
+  if (inPlan.value.has(w.id) || inPlan.value.has(w.code)) return false
+  draft.value.items.push({
+    roadmapTaskTemplateId: w.id,
+    code: w.code,
+    dir: w.dir,
+    title: w.title,
+    role: w.role,
+    hours: w.hours
+  })
   return true
 }
-function toggleCode(code: string, on: boolean) {
-  if (on) addByCode(code)
-  else draft.value.items = draft.value.items.filter(i => i.code !== code)
+function toggleWork(w: LiveRoadmapWork, on: boolean) {
+  if (on) addWork(w)
+  else draft.value.items = draft.value.items.filter(i => i.roadmapTaskTemplateId !== w.id && i.code !== w.code)
   sortItems()
 }
 function pickAll(num: number) {
   const g = tree.value.find(x => x.num === num)
   let added = 0
-  g?.rows.forEach(r => { if (addByCode(r.code)) added++ })
+  g?.rows.forEach(r => { if (addWork(r)) added++ })
   sortItems()
   if (added) notify(`В план добавлено: ${count(added, ['работа', 'работы', 'работ'])}`)
 }
@@ -76,14 +94,14 @@ function addFree() {
     notify('Укажите название задачи')
     return
   }
-  draft.value.items.push({ title, role: free.value.role, hours: parseFloat(free.value.hours) || 0 })
+  draft.value.items.push({ roadmapTaskTemplateId: null, title, role: free.value.role, hours: parseFloat(free.value.hours) || 0 })
   free.value.title = ''
 }
 
 function onType(v: string) {
-  const dropped = draft.value.items.filter(i => i.code).length
+  const dropped = draft.value.items.filter(i => itemKey(i)).length
   draft.value.type = v
-  draft.value.items = draft.value.items.filter(i => !i.code)
+  draft.value.items = draft.value.items.filter(i => !itemKey(i))
   if (dropped) notify('Другая дорожная карта: работы прежней карты убраны из плана')
 }
 </script>
@@ -136,15 +154,17 @@ function onType(v: string) {
             <span class="text-xs font-semibold text-zinc-800">{{ g.dir }}</span>
             <button type="button" class="text-[11px] text-zinc-500 hover:text-zinc-900 transition" @click="pickAll(g.num)">Выбрать все</button>
           </div>
-          <label v-for="r in g.rows" :key="r.code" class="flex items-center gap-3 px-3 py-2 text-sm cursor-pointer hover:bg-zinc-50" :class="inPlan.has(r.code) && 'bg-accent/5'">
-            <input type="checkbox" :checked="inPlan.has(r.code)" class="w-4 h-4 rounded border-zinc-300 accent-accent" @change="toggleCode(r.code, ($event.target as HTMLInputElement).checked)">
+          <label v-for="r in g.rows" :key="r.id" class="flex items-center gap-3 px-3 py-2 text-sm cursor-pointer hover:bg-zinc-50" :class="inPlan.has(r.id) && 'bg-accent/5'">
+            <input type="checkbox" :checked="inPlan.has(r.id) || inPlan.has(r.code)" class="w-4 h-4 rounded border-zinc-300 accent-accent" @change="toggleWork(r, ($event.target as HTMLInputElement).checked)">
             <span class="w-8 shrink-0 text-xs font-medium tabular-nums text-zinc-500">{{ r.code }}</span>
             <span class="flex-1 min-w-0 truncate">{{ r.title }}</span>
-            <span v-if="inPlan.has(r.code)" class="text-[11px] shrink-0 text-accent">в плане</span>
+            <span v-if="inPlan.has(r.id) || inPlan.has(r.code)" class="text-[11px] shrink-0 text-accent">в плане</span>
             <TemplatesRoleTag v-else :role="r.role" />
           </label>
         </div>
-        <div v-if="!tree.length" class="px-3 py-6 text-center text-sm text-zinc-500">Ничего не найдено. Можно добавить свободную задачу.</div>
+        <div v-if="!tree.length" class="px-3 py-6 text-center text-sm text-zinc-500">
+          {{ catalog.length ? 'Ничего не найдено. Можно добавить свободную задачу.' : 'Для этого типа проекта пока нет работ в дорожной карте. Можно добавить свободную задачу.' }}
+        </div>
       </div>
       <div class="px-3 py-2 border-t border-zinc-100 bg-zinc-50 flex items-center justify-between gap-2">
         <span class="text-xs text-zinc-500 tabular-nums">{{ picked }}</span>

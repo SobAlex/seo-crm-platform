@@ -10,8 +10,16 @@ export const ROLES = [
 
 export type Role = (typeof ROLES)[number];
 
-/** Набор прав. Несколько должностей делят один профиль. */
-export const PROFILES = ['owner', 'head', 'employee', 'contractor', 'client'] as const;
+/** Набор прав. Каждая должность имеет собственный профиль. */
+export const PROFILES = [
+  'owner',
+  'seo_head',
+  'mgr_head',
+  'seo_specialist',
+  'account_manager',
+  'contractor',
+  'client',
+] as const;
 
 export type Profile = (typeof PROFILES)[number];
 
@@ -32,10 +40,10 @@ export interface RoleInfo {
 
 export const ROLE_INFO: Readonly<Record<Role, RoleInfo>> = {
   owner: { key: 'owner', name: 'Владелец компании', profile: 'owner', home: 'home' },
-  seo_head: { key: 'seo_head', name: 'Руководитель SEO', profile: 'head', home: 'home', projectRelation: 'seo_lead' },
-  mgr_head: { key: 'mgr_head', name: 'Руководитель менеджеров', profile: 'head', home: 'home' },
-  seo_specialist: { key: 'seo_specialist', name: 'SEO-специалист', profile: 'employee', home: 'home', projectRelation: 'optimizer' },
-  account_manager: { key: 'account_manager', name: 'Менеджер по клиентам', profile: 'employee', home: 'home', projectRelation: 'account_manager' },
+  seo_head: { key: 'seo_head', name: 'Руководитель SEO', profile: 'seo_head', home: 'home', projectRelation: 'seo_lead' },
+  mgr_head: { key: 'mgr_head', name: 'Руководитель менеджеров', profile: 'mgr_head', home: 'home' },
+  seo_specialist: { key: 'seo_specialist', name: 'SEO-специалист', profile: 'seo_specialist', home: 'home', projectRelation: 'optimizer' },
+  account_manager: { key: 'account_manager', name: 'Менеджер по клиентам', profile: 'account_manager', home: 'home', projectRelation: 'account_manager' },
   contractor: { key: 'contractor', name: 'Подрядчик', profile: 'contractor', home: 'tasks' },
   client: { key: 'client', name: 'Клиент', profile: 'client', home: 'portal' },
 };
@@ -50,8 +58,10 @@ export function profileOf(role: Role): Profile {
 
 const GRANTABLE: Readonly<Record<Profile, readonly Role[]>> = {
   owner: ['seo_head', 'mgr_head', 'seo_specialist', 'account_manager', 'contractor', 'client'],
-  head: ['seo_specialist', 'account_manager', 'contractor', 'client'],
-  employee: [],
+  seo_head: ['seo_specialist', 'contractor'],
+  mgr_head: ['account_manager', 'client'],
+  seo_specialist: [],
+  account_manager: [],
   contractor: [],
   client: [],
 };

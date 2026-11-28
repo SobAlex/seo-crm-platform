@@ -8,6 +8,7 @@ const TO_DB: Record<string, Role> = {
   seo_specialist: Role.employee,
   employee: Role.employee,
   account_manager: Role.pm,
+  project_manager: Role.pm,
   pm: Role.pm,
   contractor: Role.contractor,
   client: Role.client,

@@ -12,7 +12,7 @@ const { can } = useRole()
 const notify = useNotify()
 
 const blank = (): ClientForm => ({
-  name: '', inn: '', city: '', rate: '', contact: '', post: '', email: '', phone: '', website: '', brief: 'base', logo: ''
+  name: '', inn: '', city: '', contact: '', post: '', email: '', phone: '', logo: ''
 })
 const form = ref<ClientForm>(blank())
 const status = ref('ACTIVE')
@@ -33,26 +33,23 @@ async function load() {
       name: string
       inn: string | null
       city: string | null
-      website: string | null
-      ratePerHour: number | null
       contactPerson: string
       contactPosition: string
       email: string
       phone: string
       status: string
+      contacts?: Array<{ id: string; name: string; position: string | null; email: string | null; phone: string | null; isPrimary: boolean }>
     }>(`/api/clients/${route.params.id}`, { credentials: 'include' })
+    const primary = row.contacts?.find(c => c.isPrimary) ?? row.contacts?.[0]
     status.value = row.status || 'ACTIVE'
     form.value = {
       name: row.name,
       inn: row.inn || '',
       city: row.city || '',
-      rate: row.ratePerHour != null ? String(row.ratePerHour) : '',
-      contact: row.contactPerson || '',
-      post: row.contactPosition || '',
-      email: row.email || '',
-      phone: row.phone || '',
-      website: row.website || '',
-      brief: 'base',
+      contact: primary?.name ?? row.contactPerson ?? '',
+      post: primary?.position ?? row.contactPosition ?? '',
+      email: primary?.email ?? row.email ?? '',
+      phone: primary?.phone ?? row.phone ?? '',
       logo: ''
     }
   } catch (error) {
@@ -69,20 +66,17 @@ async function submit() {
       method: 'PUT',
       credentials: 'include',
       body: {
-        name: f.name.trim(),
-        contactPerson: f.contact.trim(),
-        email: f.email.trim(),
-        phone: f.phone.trim(),
-        inn: f.inn.trim(),
-        city: f.city.trim(),
-        contactPosition: f.post.trim(),
-        ratePerHour: f.rate.trim(),
-        website: f.website.trim(),
+        name: String(f.name ?? '').trim(),
+        contactPerson: String(f.contact ?? '').trim(),
+        email: String(f.email ?? '').trim(),
+        phone: String(f.phone ?? '').trim(),
+        inn: String(f.inn ?? '').trim(),
+        city: String(f.city ?? '').trim(),
+        contactPosition: String(f.post ?? '').trim(),
         status: status.value
       }
     })
-    const { brief: _brief, ...rest } = f
-    emit('updated', { ...rest })
+    emit('updated', { ...f })
     open.value = false
     notify('Карточка клиента сохранена', 'success')
   } catch (error) {
@@ -106,5 +100,8 @@ async function submit() {
     @submit="submit"
   >
     <ClientsFields ref="fields" v-model="form" :logo-id="String(route.params.id || '')" />
+    <UiField label="Статус клиента">
+      <USelect v-model="status" :options="[{ value: 'ACTIVE', label: 'Активный' }, { value: 'LEAD', label: 'Лид' }, { value: 'PAUSED', label: 'На паузе' }]" />
+    </UiField>
   </UiSheet>
 </template>

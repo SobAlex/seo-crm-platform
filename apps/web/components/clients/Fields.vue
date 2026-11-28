@@ -1,6 +1,5 @@
 <script setup lang="ts">
 // Тело окон «Новый клиент» / «Редактировать клиента» (clientBody + clientLogoField в assets/modals.js).
-import { BRIEFS } from '~/constants/directory'
 import { clientMono, type ClientForm } from '~/types/clients'
 
 const props = defineProps<{
@@ -11,17 +10,14 @@ const form = defineModel<ClientForm>({ required: true })
 
 const { can } = useRole()
 const notify = useNotify()
-const cityList = useId()
 
-const CITIES = ['Москва', 'Санкт-Петербург', 'Екатеринбург', 'Новосибирск', 'Казань', 'Краснодар', 'Нижний Новгород']
-const briefOptions = BRIEFS.map(b => ({ value: b.id, label: b.name }))
 const INVALID = '!border-red-400 ring-4 ring-red-100'
 const INN_RE = /^(\d{10}|\d{12})$/
 
 const stored = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
 const innBad = ref(false)
-const rateBad = ref(false)
+const cityBad = ref(false)
 const logoSrc = computed(() => form.value.logo || stored.value)
 
 const mono = computed(() => clientMono(form.value.name || 'Холод Групп'))
@@ -48,12 +44,13 @@ function onLogo() {
   reader.readAsDataURL(file)
 }
 
-/** Проверки, которых нет в UiSheet: data-digits="10,12" у ИНН и min="500" у ставки. */
+/** Проверки, которых нет в UiSheet: data-digits="10,12" у ИНН и длина города (2–100). */
 function check(): boolean {
+  const cityLen = form.value.city.trim().length
   innBad.value = !INN_RE.test(form.value.inn.trim())
-  rateBad.value = can('finance.fee.view') && +form.value.rate < 500
-  if (innBad.value || rateBad.value) {
-    notify('Проверьте выделенные поля')
+  cityBad.value = cityLen < 2 || cityLen > 100
+  if (innBad.value || cityBad.value) {
+    notify(cityBad.value ? 'Укажите город (от 2 до 100 символов)' : 'Проверьте выделенные поля')
     return false
   }
   return true
@@ -61,7 +58,7 @@ function check(): boolean {
 defineExpose({ check })
 
 watch(() => form.value.inn, () => { innBad.value = false })
-watch(() => form.value.rate, () => { rateBad.value = false })
+watch(() => form.value.city, () => { cityBad.value = false })
 </script>
 
 <template>
@@ -84,26 +81,26 @@ watch(() => form.value.rate, () => { rateBad.value = false })
       <UInput v-model="form.inn" required inputmode="numeric" placeholder="10 или 12 цифр" :aria-invalid="innBad || undefined" :input-class="innBad ? INVALID : ''" />
     </UiField>
   </div>
-  <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-    <UiField label="Город" req>
-      <UInput v-model="form.city" required :list="cityList" placeholder="Москва" />
-      <datalist :id="cityList"><option v-for="c in CITIES" :key="c" :value="c" /></datalist>
-    </UiField>
-    <UiField v-if="can('finance.fee.view')" label="Часовая ставка, ₽/ч" req hint="Используется для расчёта чека и маржи">
-      <UInput v-model="form.rate" type="number" required min="500" step="100" placeholder="2 500" :aria-invalid="rateBad || undefined" :input-class="rateBad ? INVALID : ''" />
-    </UiField>
-  </div>
+  <UiField label="Город" req>
+    <UInput
+      v-model="form.city"
+      required
+      minlength="2"
+      maxlength="100"
+      placeholder="Например, Москва"
+      :aria-invalid="cityBad || undefined"
+      :input-class="cityBad ? INVALID : ''"
+    />
+  </UiField>
   <div class="pt-1 text-xs font-medium text-zinc-900">Контактное лицо</div>
   <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
     <UiField label="Имя и фамилия" req><UInput v-model="form.contact" required placeholder="Сергей Волков" /></UiField>
     <UiField label="Должность" opt="опционально"><UInput v-model="form.post" placeholder="Директор по маркетингу" /></UiField>
   </div>
   <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-    <UiField label="Email" req><UInput v-model="form.email" type="email" required placeholder="name@company.ru" /></UiField>
+    <UiField label="Email" req hint="На этот адрес будут отправляться отчёты, ссылка на бриф и доступ в портал">
+      <UInput v-model="form.email" type="email" required placeholder="name@company.ru" />
+    </UiField>
     <UiField label="Телефон" opt="опционально"><UInput v-model="form.phone" type="tel" placeholder="+7 900 000-00-00" /></UiField>
   </div>
-  <UiField label="Сайт" opt="опционально"><UInput v-model="form.website" inputmode="url" placeholder="company.ru" /></UiField>
-  <UiField label="Шаблон брифа" hint="Этот бриф клиент получит по ссылке или в портале">
-    <USelect v-model="form.brief" :options="briefOptions" />
-  </UiField>
 </template>

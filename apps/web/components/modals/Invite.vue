@@ -54,7 +54,6 @@ watch(() => form.value.role, r => {
 
 const pending = ref(false)
 const limitHint = ref('')
-const toast = useToast()
 
 async function submit() {
   const f = form.value
@@ -73,12 +72,7 @@ async function submit() {
         lastName: f.lastName.trim()
       }
     })
-    toast.add({
-      title: `Приглашение отправлено на ${email}`,
-      color: 'emerald',
-      icon: 'i-heroicons-check-circle-20-solid',
-      timeout: 5000
-    })
+    notify('Приглашение отправлено', 'success')
     emit('invited', {
       email,
       name: [f.firstName.trim(), f.lastName.trim()].filter(Boolean).join(' '),

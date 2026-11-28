@@ -186,7 +186,7 @@ const ROW = 'hover:bg-zinc-50/50 transition grid grid-cols-2 gap-x-4 gap-y-3 p-4
             <tr v-for="t in queueRows" :key="t.id" :class="ROW">
               <HomeTaskCells v-bind="cellProps(t)" />
               <td data-label="Статус" :class="TD">
-                <div class="flex flex-wrap items-center gap-x-2 gap-y-1"><span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-amber-50 text-amber-700 whitespace-nowrap shrink-0"><span class="w-1.5 h-1.5 rounded-full bg-amber-500" />На проверке</span><span class="text-xs text-zinc-500 tabular-nums">{{ t.days }} дн.</span></div>
+                <div class="flex flex-wrap items-center gap-x-2 gap-y-1"><SharedStatusBadge label="На проверке" tone="amber" /><span class="text-xs text-zinc-500 tabular-nums">{{ t.days }} дн.</span></div>
               </td>
               <td data-label="Срок" :class="[TD, 'md:text-right whitespace-nowrap tabular-nums text-zinc-500']">{{ t.due }}</td>
               <td data-label="" class="md:px-4 lg:px-6 md:py-3 lg:py-4 col-span-2 md:col-span-1 md:text-right">
@@ -223,11 +223,11 @@ const ROW = 'hover:bg-zinc-50/50 transition grid grid-cols-2 gap-x-4 gap-y-3 p-4
               <HomeTaskCells v-bind="cellProps(t)" />
               <td data-label="Причина" :class="TD">
                 <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <span v-if="t.reason === 'overdue'" class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-red-50 text-red-700 ring-1 ring-red-100 whitespace-nowrap shrink-0"><span class="w-1.5 h-1.5 rounded-full bg-red-500" />{{ t.noun || 'Просрочена' }} на {{ days(t.days) }}</span>
+                  <SharedStatusBadge v-if="t.reason === 'overdue'" :label="`${t.noun || 'Просрочена'} на ${days(t.days)}`" tone="red" class="ring-1 ring-red-100" />
                   <template v-else-if="t.reason === 'waiting'">
-                    <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-amber-50 text-amber-700 ring-1 ring-amber-100 whitespace-nowrap shrink-0"><span class="w-1.5 h-1.5 rounded-full bg-amber-500" />Ждёт клиента</span><span class="text-xs text-zinc-500 tabular-nums">{{ days(t.days) }}</span>
+                    <SharedStatusBadge label="Ждёт клиента" tone="amber" class="ring-1 ring-amber-100" /><span class="text-xs text-zinc-500 tabular-nums">{{ days(t.days) }}</span>
                   </template>
-                  <span v-else class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-amber-50 text-amber-700 ring-1 ring-amber-100 whitespace-nowrap shrink-0"><span class="w-1.5 h-1.5 rounded-full bg-amber-500" />Возвращена на доработку</span>
+                  <SharedStatusBadge v-else label="Возвращена на доработку" tone="amber" class="ring-1 ring-amber-100" />
                 </div>
               </td>
               <td data-label="Срок" class="md:px-4 lg:px-6 md:py-3 lg:py-4 text-sm min-w-0 before:block before:text-[11px] before:text-zinc-500 before:mb-0.5 before:content-[attr(data-label)] md:before:hidden md:text-right whitespace-nowrap tabular-nums" :class="t.reason === 'overdue' ? 'text-red-600 font-medium' : 'text-zinc-500'">{{ t.due || '—' }}</td>

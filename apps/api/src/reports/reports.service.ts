@@ -6,10 +6,10 @@ import {
 } from '@nestjs/common';
 import { NotificationType, Prisma, ReportStatus, TaskLifecycleStatus } from '@prisma/client';
 import { AuthPayload } from '../auth/auth.types';
+import { MailQueueService } from '../mail/mail.queue';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { projectSlug } from '../projects/slugs';
-import { ReportsQueue } from './reports.queue';
 
 const COMPOSE_ROLES = new Set(['owner', 'seo_head', 'mgr_head', 'pm', 'employee']);
 const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
@@ -126,7 +126,7 @@ function shortName(user: { firstName: string; lastName: string }): string {
 }
 
 function reportUrl(token: string): string {
-  const origin = (process.env.WEB_ORIGIN || 'http://localhost:3000').replace(/\/$/, '');
+  const origin = (process.env.FRONTEND_URL || process.env.WEB_ORIGIN || 'http://localhost:3000').replace(/\/$/, '');
   return `${origin}/public/reports/${token}`;
 }
 
@@ -134,7 +134,7 @@ function reportUrl(token: string): string {
 export class ReportsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly queue: ReportsQueue,
+    private readonly mailQueue: MailQueueService,
     private readonly notifications: NotificationsService,
   ) {}
 
@@ -202,7 +202,13 @@ export class ReportsService {
       include: {
         project: {
           include: {
-            client: { select: { name: true, contactEmail: true } },
+            client: {
+              select: {
+                name: true,
+                contactEmail: true,
+                contacts: { orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }], take: 1, select: { email: true } },
+              },
+            },
             members: { include: { user: { select: { firstName: true, lastName: true } } } },
           },
         },
@@ -211,6 +217,7 @@ export class ReportsService {
 
     return rows.map((row) => {
       const manager = row.project.members.find((member) => member.projectRole === 'PM') ?? row.project.members[0];
+      const clientEmail = row.project.client?.contacts[0]?.email || row.project.client?.contactEmail || '';
       return {
         id: row.id,
         projectId: row.projectId,
@@ -218,7 +225,7 @@ export class ReportsService {
         projectName: row.project.name,
         domain: row.project.domain,
         clientName: row.project.client?.name ?? '',
-        clientEmail: row.project.client?.contactEmail ?? '',
+        clientEmail,
         month: row.month,
         title: row.title,
         status: row.status,
@@ -229,6 +236,124 @@ export class ReportsService {
         authorName: manager ? shortName(manager.user) : 'Агентство',
       };
     });
+  }
+
+  async getReport(actor: AuthPayload, reportId: string) {
+    const report = await this.prisma.report.findFirst({
+      where: { companyId: actor.companyId, OR: [{ id: reportId }, { month: reportId }] },
+      include: {
+        company: { select: { name: true, logo: true } },
+        project: {
+          include: {
+            client: {
+              select: {
+                id: true,
+                name: true,
+                contactEmail: true,
+                logo: true,
+                contacts: { orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }], take: 1, select: { email: true } },
+              },
+            },
+            tasks: {
+              orderBy: { createdAt: 'asc' },
+              select: { id: true, title: true, reportNote: true, actualHours: true, plannedHours: true, isInReport: true, lifecycleStatus: true },
+            },
+          },
+        },
+        includedTasks: { select: { taskId: true } },
+      },
+    });
+    if (!report) throw new NotFoundException('Отчёт не найден');
+    const includedIds = new Set(report.includedTasks.map((it) => it.taskId));
+    return {
+      id: report.id,
+      projectId: report.projectId,
+      projectSlug: projectSlug(report.projectId),
+      projectName: report.project.name,
+      domain: report.project.domain,
+      targetKpis: Array.isArray(report.project.targetKpis) ? report.project.targetKpis : ['traffic', 'leads'],
+      companyName: report.company.name,
+      clientName: report.project.client?.name ?? '',
+      clientEmail: report.project.client?.contacts[0]?.email || report.project.client?.contactEmail || '',
+      month: report.month,
+      title: report.title,
+      status: report.status,
+      publicToken: report.publicToken,
+      summaryText: report.summaryText ?? '',
+      sentAt: report.sentAt,
+      approvedAt: report.approvedAt,
+      sentToEmail: report.sentToEmail,
+      snapshot: readSnapshot(report.snapshot, report.month),
+      includedTaskIds: [...includedIds],
+      availableTasks: report.project.tasks.map((t) => ({
+        id: t.id,
+        title: t.title,
+        reportNote: t.reportNote ?? '',
+        spentHours: asNumber(t.actualHours) || asNumber(t.plannedHours),
+        status: t.lifecycleStatus,
+        isInReport: t.isInReport,
+        included: includedIds.has(t.id),
+      })),
+    };
+  }
+
+  async updateReport(
+    actor: AuthPayload,
+    reportId: string,
+    dto: { title?: string; summaryText?: string; taskIds?: string[] },
+  ) {
+    this.assertCompose(actor);
+    const report = await this.owned(actor.companyId, reportId);
+    const snapshot = readSnapshot(report.snapshot, report.month);
+
+    if (dto.taskIds) {
+      const selected = await this.prisma.task.findMany({
+        where: { id: { in: dto.taskIds }, projectId: report.projectId },
+        include: { timeLogs: true, statusHistory: { where: { newStatus: TaskLifecycleStatus.DONE }, orderBy: { createdAt: 'desc' }, take: 1 } },
+        orderBy: { createdAt: 'asc' },
+      });
+      snapshot.tasks = selected.map((task) => {
+        const logged = task.timeLogs.reduce((sum, row) => sum + asNumber(row.hours), 0);
+        const spent = asNumber(task.actualHours) || logged;
+        const doneAt = task.statusHistory[0]?.createdAt ?? null;
+        return {
+          id: task.id,
+          title: task.title,
+          reportNote: task.reportNote,
+          spentHours: round1(spent),
+          completedAt: task.lifecycleStatus === TaskLifecycleStatus.DONE && doneAt ? doneAt.toISOString() : null,
+        };
+      });
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      if (dto.taskIds) {
+        await tx.reportTask.deleteMany({ where: { reportId: report.id } });
+        if (snapshot.tasks.length) {
+          await tx.reportTask.createMany({
+            data: snapshot.tasks.map((t) => ({ reportId: report.id, taskId: t.id })),
+            skipDuplicates: true,
+          });
+        }
+      }
+      await tx.report.update({
+        where: { id: report.id },
+        data: {
+          ...(dto.title?.trim() ? { title: dto.title.trim() } : {}),
+          ...(dto.summaryText !== undefined ? { summaryText: dto.summaryText.trim() || null } : {}),
+          ...(dto.taskIds ? { snapshot: snapshot as unknown as Prisma.InputJsonValue } : {}),
+        },
+      });
+    });
+
+    return this.getReport(actor, report.id);
+  }
+
+  async deleteReport(actor: AuthPayload, reportId: string) {
+    this.assertCompose(actor);
+    const report = await this.owned(actor.companyId, reportId);
+    await this.prisma.report.delete({ where: { id: report.id } });
+    return { id: report.id };
   }
 
   async updateStatus(actor: AuthPayload, reportId: string, status: ReportStatus) {
@@ -248,15 +373,32 @@ export class ReportsService {
     return this.present(report.id);
   }
 
-  async sendReport(actor: AuthPayload, reportId: string, email: string) {
+  async sendReport(actor: AuthPayload, reportId: string, email?: string) {
     this.assertCompose(actor);
     const report = await this.prisma.report.findFirst({
       where: { id: reportId, companyId: actor.companyId },
-      include: { company: { select: { name: true } } },
+      include: {
+        company: { select: { name: true } },
+        project: {
+          include: {
+            client: {
+              select: {
+                contactEmail: true,
+                contacts: { orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }], take: 1, select: { email: true } },
+              },
+            },
+          },
+        },
+      },
     });
     if (!report) throw new NotFoundException('Отчёт не найден');
 
-    const to = email.trim().toLowerCase();
+    const resolved = email?.trim() || report.project.client?.contacts[0]?.email || report.project.client?.contactEmail || '';
+    const to = resolved.trim().toLowerCase();
+    if (!to) {
+      throw new BadRequestException('Укажите email получателя или добавьте контакт клиента');
+    }
+
     const updated = await this.prisma.report.update({
       where: { id: report.id },
       data: {
@@ -266,9 +408,10 @@ export class ReportsService {
       },
     });
 
-    this.queue.enqueue({
-      email: to,
-      url: reportUrl(updated.publicToken),
+    this.mailQueue.enqueueMail({
+      kind: 'report',
+      to,
+      reportUrl: reportUrl(updated.publicToken),
       title: updated.title,
       companyName: report.company.name,
     });
@@ -279,6 +422,7 @@ export class ReportsService {
       sentAt: updated.sentAt,
       sentToEmail: updated.sentToEmail,
       publicToken: updated.publicToken,
+      message: 'Отчёт отправлен клиенту',
     };
   }
 
@@ -370,11 +514,28 @@ export class ReportsService {
   }
 
   private async present(id: string) {
-    const report = await this.prisma.report.findUnique({ where: { id } });
+    const report = await this.prisma.report.findUnique({
+      where: { id },
+      include: {
+        project: {
+          include: {
+            client: {
+              select: {
+                name: true,
+                contactEmail: true,
+                contacts: { orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }], take: 1, select: { email: true } },
+              },
+            },
+          },
+        },
+      },
+    });
     if (!report) throw new NotFoundException('Отчёт не найден');
     return {
       id: report.id,
       projectId: report.projectId,
+      clientName: report.project.client?.name ?? '',
+      clientEmail: report.project.client?.contacts[0]?.email || report.project.client?.contactEmail || '',
       month: report.month,
       title: report.title,
       status: report.status,

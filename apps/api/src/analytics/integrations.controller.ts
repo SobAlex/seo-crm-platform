@@ -1,0 +1,81 @@
+import { BadRequestException, Body, Controller, Get, Param, Put, Req, UseGuards } from '@nestjs/common';
+import { IntegrationService, IntegrationStatus, Prisma } from '@prisma/client';
+import { IsIn, IsObject, IsOptional } from 'class-validator';
+import { AuthPayload } from '../auth/auth.types';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { assertCan } from '../access';
+import { PrismaService } from '../prisma/prisma.service';
+
+export class UpdateIntegrationDto {
+  @IsIn(['CONNECTED', 'DISCONNECTED', 'ERROR'])
+  status!: IntegrationStatus;
+
+  @IsOptional()
+  @IsObject()
+  config?: Record<string, unknown>;
+}
+
+const VALID_SERVICES = new Set<IntegrationService>([
+  IntegrationService.YANDEX_METRIKA,
+  IntegrationService.YANDEX_WEBMASTER,
+  IntegrationService.GOOGLE_ANALYTICS,
+  IntegrationService.GOOGLE_SEARCH_CONSOLE,
+  IntegrationService.CALLIBRI,
+  IntegrationService.AMOCRM,
+]);
+
+@Controller('api/integrations')
+@UseGuards(JwtAuthGuard)
+export class IntegrationsController {
+  constructor(private readonly prisma: PrismaService) {}
+
+  @Get()
+  async list(@Req() req: { user: AuthPayload }) {
+    assertCan(req.user, 'directory.view');
+    const rows = await this.prisma.companyIntegration.findMany({
+      where: { companyId: req.user.companyId },
+    });
+    return rows.map((row) => ({
+      id: row.id,
+      service: row.serviceType,
+      status: row.status,
+      config: row.config ?? {},
+      lastSyncedAt: row.lastSyncedAt,
+    }));
+  }
+
+  @Put(':service')
+  async upsert(
+    @Req() req: { user: AuthPayload },
+    @Param('service') service: string,
+    @Body() dto: UpdateIntegrationDto,
+  ) {
+    assertCan(req.user, 'integrations.manage');
+    if (!VALID_SERVICES.has(service as IntegrationService)) {
+      throw new BadRequestException('Неизвестный сервис интеграции');
+    }
+    const serviceType = service as IntegrationService;
+    const saved = await this.prisma.companyIntegration.upsert({
+      where: { companyId_serviceType: { companyId: req.user.companyId, serviceType } },
+      create: {
+        companyId: req.user.companyId,
+        serviceType,
+        status: dto.status,
+        config: (dto.config ?? {}) as Prisma.InputJsonValue,
+        lastSyncedAt: dto.status === IntegrationStatus.CONNECTED ? new Date() : null,
+      },
+      update: {
+        status: dto.status,
+        ...(dto.config !== undefined ? { config: dto.config as Prisma.InputJsonValue } : {}),
+        ...(dto.status === IntegrationStatus.CONNECTED ? { lastSyncedAt: new Date() } : {}),
+      },
+    });
+    return {
+      id: saved.id,
+      service: saved.serviceType,
+      status: saved.status,
+      config: saved.config ?? {},
+      lastSyncedAt: saved.lastSyncedAt,
+    };
+  }
+}

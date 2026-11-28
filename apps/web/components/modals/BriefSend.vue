@@ -1,16 +1,11 @@
 <script setup lang="ts">
-// Окно «Отправить бриф» (registerModal('brief-send') в assets/modals.js): публичная ссылка на опросник.
-import { BRIEFS, CLIENTS } from '~/constants/directory'
-import type { BriefSent, DirectoryClient } from '~/types/clients'
+// Окно «Отправить бриф»: реальная публичная ссылка /brief-form/[publicToken] из БД.
+import type { BriefSent, ClientBriefSummary } from '~/types/clients'
 
 const props = defineProps<{
   modelValue: boolean
-  /** data-prefill-client: клиент выбран заранее. */
+  /** Клиент выбран заранее. */
   prefillClient?: string
-  /** Шаблон брифа сразу после создания клиента. */
-  prefillBrief?: string
-  /** Клиенты, созданные на странице и ещё не попавшие в справочник. */
-  extraClients?: DirectoryClient[]
 }>()
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
@@ -26,45 +21,105 @@ const open = computed({
   set: v => emit('update:modelValue', v)
 })
 
-const clients = computed(() => [...CLIENTS, ...(props.extraClients ?? [])])
-const find = (id: string) => clients.value.find(c => c.id === id)
-const clientOptions = computed(() => clients.value.map(c => ({ value: c.id, label: c.name })))
-const briefOptions = BRIEFS.map(b => ({ value: b.id, label: b.name }))
-const ttlOptions = [
-  { value: '7', label: '7 дней' },
-  { value: '14', label: '14 дней' },
-  { value: '30', label: '30 дней' },
-  { value: '0', label: 'Без срока' }
-]
-
-const form = ref({ client: 'holod', brief: 'ecommerce', ttl: '14' })
-
-watch(open, v => {
-  if (!v) return
-  const client = props.prefillClient ?? 'holod'
-  form.value = { client, brief: props.prefillBrief || find(client)?.brief || 'ecommerce', ttl: '14' }
-})
-watch(() => form.value.client, (id, prev) => {
-  if (!prev || !open.value) return
-  const c = find(id)
-  if (c?.brief) form.value.brief = c.brief
-})
-
-const path = computed(() => {
-  const c = find(form.value.client) ?? CLIENTS[0]!
-  const q = new URLSearchParams({ client: c.id, brief: form.value.brief, t: (c.inn || '').slice(-4) + 'k9' })
-  if (form.value.ttl && form.value.ttl !== '0') q.set('ttl', form.value.ttl)
-  return `/brief-form?${q.toString()}`
-})
-const link = computed(() => origin + path.value)
-
-async function copy() {
-  try { await navigator.clipboard?.writeText(link.value) } catch { /* ignore */ }
-  notify('Ссылка на бриф скопирована')
+interface ApiClientBriefOption {
+  id: string
+  slug: string
+  name: string
+  brief: ClientBriefSummary
 }
 
-function submit() {
-  emit('sent', { client: form.value.client, label: find(form.value.client)?.name ?? '', mode: 'link' })
+const clients = ref<ApiClientBriefOption[]>([])
+const loading = ref(false)
+const creating = ref(false)
+const selectedClientId = ref('')
+const activeBrief = ref<ClientBriefSummary | null>(null)
+
+const clientOptions = computed(() => clients.value.map(c => ({ value: c.id, label: c.name })))
+const selectedClient = computed(() => clients.value.find(c => c.id === selectedClientId.value))
+
+const path = computed(() => activeBrief.value?.publicToken ? `/brief-form/${activeBrief.value.publicToken}` : '')
+const link = computed(() => (path.value ? origin + path.value : ''))
+
+async function loadClients() {
+  loading.value = true
+  try {
+    const rows = await $fetch<ApiClientBriefOption[]>('/api/clients', { credentials: 'include' })
+    clients.value = rows
+    const match = props.prefillClient
+      ? rows.find(c => c.id === props.prefillClient || c.slug === props.prefillClient)
+      : rows[0]
+    selectedClientId.value = match?.id ?? rows[0]?.id ?? ''
+    activeBrief.value = match?.brief ?? rows[0]?.brief ?? null
+    if (selectedClientId.value && !activeBrief.value?.publicToken) {
+      await ensureBriefForSelected()
+    }
+  } catch (error) {
+    notify(apiErrorMessage(error), 'error')
+  } finally {
+    loading.value = false
+  }
+}
+
+async function ensureBriefForSelected() {
+  if (!selectedClientId.value || !can('client.manage')) return
+  creating.value = true
+  try {
+    const created = await $fetch<{ id: string; status: 'DRAFT' | 'SENT' | 'COMPLETED'; publicToken: string }>(`/api/briefs/client/${selectedClientId.value}`, {
+      method: 'POST',
+      credentials: 'include'
+    })
+    activeBrief.value = {
+      id: created.id,
+      status: created.status,
+      state: created.status === 'COMPLETED' ? 'filled' : 'sent',
+      publicToken: created.publicToken
+    }
+    const item = clients.value.find(c => c.id === selectedClientId.value)
+    if (item) item.brief = activeBrief.value
+  } catch (error) {
+    notify(apiErrorMessage(error), 'error')
+  } finally {
+    creating.value = false
+  }
+}
+
+watch(open, (v) => {
+  if (v) void loadClients()
+})
+
+watch(selectedClientId, (id) => {
+  if (!open.value || !id) return
+  const found = clients.value.find(c => c.id === id)
+  activeBrief.value = found?.brief ?? null
+  if (!activeBrief.value?.publicToken) {
+    void ensureBriefForSelected()
+  }
+})
+
+async function copy() {
+  if (!link.value) return
+  try { await navigator.clipboard?.writeText(link.value) } catch { /* ignore */ }
+  if (activeBrief.value?.id && activeBrief.value.status === 'DRAFT') {
+    try {
+      await $fetch(`/api/briefs/${activeBrief.value.id}/send`, { method: 'POST', credentials: 'include' })
+      activeBrief.value.status = 'SENT'
+      activeBrief.value.state = 'sent'
+    } catch { /* ignore */ }
+  }
+  notify('Ссылка на бриф скопирована', 'success')
+}
+
+async function submit() {
+  if (activeBrief.value?.id && activeBrief.value.status === 'DRAFT') {
+    try {
+      await $fetch(`/api/briefs/${activeBrief.value.id}/send`, { method: 'POST', credentials: 'include' })
+    } catch { /* ignore */ }
+  }
+  emit('sent', {
+    client: selectedClient.value?.slug || selectedClient.value?.id || '',
+    label: selectedClient.value?.name ?? '',
+    mode: 'link'
+  })
 }
 </script>
 
@@ -72,28 +127,27 @@ function submit() {
   <UiSheet
     v-model="open"
     title="Отправить бриф"
-    subtitle="Защищённая публичная ссылка на форму — без учётной записи"
+    subtitle="Персональная публичная ссылка на анкету клиента"
     submit="Готово"
-    submit-toast="Ссылка на бриф сохранена в карточке клиента"
-    :submit-allowed="can('client.manage')"
+    :submit-allowed="can('client.manage') && Boolean(link)"
     submit-tip="Управление клиентами доступно менеджерам и руководству"
     @submit="submit"
   >
-    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-      <UiField label="Клиент" req><USelect v-model="form.client" :options="clientOptions" required /></UiField>
-      <UiField label="Шаблон брифа"><USelect v-model="form.brief" :options="briefOptions" /></UiField>
-    </div>
-    <UiField label="Ссылка на бриф" hint="Клиент заполнит бриф без регистрации. Ответы появятся в карточке клиента.">
+    <UiField label="Клиент" req>
+      <USelect v-model="selectedClientId" :options="clientOptions" :disabled="loading" required />
+    </UiField>
+    <UiField v-if="link" label="Ссылка на бриф" hint="Клиент заполнит бриф без входа в CRM. Ответы автоматически сохранятся в карточке клиента.">
       <div class="flex gap-2">
         <UInput :model-value="link" name="link" readonly class="flex-1 min-w-0" input-class="bg-zinc-50 text-zinc-600 font-mono text-xs" />
-        <UButton color="black" class="rounded-full px-4 text-sm" @click="copy">Скопировать ссылку</UButton>
+        <UButton color="black" class="rounded-full px-4 text-sm shrink-0" @click="copy">Скопировать ссылку</UButton>
       </div>
     </UiField>
-    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-      <UiField label="Ссылка действует"><USelect v-model="form.ttl" :options="ttlOptions" /></UiField>
-      <div class="flex items-end">
-        <UButton :to="path" target="_blank" rel="noopener" color="white" block class="rounded-full text-sm">Открыть форму брифа ↗</UButton>
-      </div>
+    <div v-else-if="loading || creating" class="text-xs text-zinc-500 py-2">Подготовка ссылки на анкету…</div>
+    <div v-else class="rounded-xl bg-zinc-50 border border-zinc-200 px-3.5 py-2.5 text-xs text-zinc-500">
+      Не удалось создать бриф: проверьте, добавлены ли вопросы в разделе «Шаблоны → Бриф».
+    </div>
+    <div v-if="path" class="pt-1">
+      <UButton :to="path" target="_blank" rel="noopener" color="white" block class="rounded-full text-sm">Открыть форму брифа ↗</UButton>
     </div>
   </UiSheet>
 </template>

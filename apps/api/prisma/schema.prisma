@@ -68,6 +68,7 @@ enum IntegrationService {
   GOOGLE_ANALYTICS
   GOOGLE_SEARCH_CONSOLE
   CALLIBRI
+  AMOCRM
 }
 
 enum IntegrationStatus {
@@ -114,6 +115,12 @@ enum NotificationType {
   REPORT_READY
 }
 
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
 // --- 1. Организация и пользователи ---
 
 model Company {
@@ -139,6 +146,9 @@ model Company {
   subscription       Subscription?
   reports            Report[]
   notifications      Notification[]
+  approvals          ClientApproval[]
+  activityLogs       ActivityLog[]
+  chatRooms          ChatRoom[]
 
   @@index([inn])
 }
@@ -152,20 +162,29 @@ model User {
   phone        String?
   avatar       String?
   telegram     String?
+  isSuperAdmin Boolean  @default(false)
   createdAt    DateTime @default(now())
 
-  memberships      CompanyMember[]
-  vacations        EmployeeVacation[]      @relation("VacationSubject")
-  covering         EmployeeVacation[]      @relation("VacationCover")
-  portalClients    Client[]                @relation("ClientPortalUser")
-  projectMembers   ProjectMember[]
-  createdTasks     Task[]                  @relation("TaskCreator")
-  assignedTasks    Task[]                  @relation("TaskPrimaryAssignee")
-  taskAssignments  TaskAssignee[]
-  comments         TaskComment[]
-  timeLogs         TaskTimeLog[]
-  statusChanges    TaskStatusHistory[]
-  notifications    Notification[]
+  memberships        CompanyMember[]
+  vacations          EmployeeVacation[]      @relation("VacationSubject")
+  covering           EmployeeVacation[]      @relation("VacationCover")
+  portalClients      Client[]                @relation("ClientPortalUser")
+  projectMembers     ProjectMember[]
+  createdTasks       Task[]                  @relation("TaskCreator")
+  assignedTasks      Task[]                  @relation("TaskPrimaryAssignee")
+  taskAssignments    TaskAssignee[]
+  comments           TaskComment[]
+  timeLogs           TaskTimeLog[]
+  statusChanges      TaskStatusHistory[]
+  notifications      Notification[]
+  requestedApprovals ClientApproval[]        @relation("ApprovalRequester")
+  respondedApprovals ClientApproval[]        @relation("ApprovalResponder")
+  activityLogs       ActivityLog[]           @relation("ActivityActor")
+  uploadedDocuments  ClientDocument[]
+  clientComments     ClientComment[]
+  createdChatRooms   ChatRoom[]              @relation("ChatRoomCreator")
+  chatMemberships    ChatMember[]
+  chatMessages       ChatMessage[]           @relation("ChatMessageSender")
 }
 
 model CompanyMember {
@@ -173,6 +192,7 @@ model CompanyMember {
   companyId         String
   userId            String
   role              Role
+  department        String?
   hourlyRate        Decimal? @db.Decimal(10, 2)
   monthlyHoursQuota Int?
   isActive          Boolean  @default(true)
@@ -278,6 +298,7 @@ model RoadmapTemplate {
 
   projectType ProjectType            @relation(fields: [projectTypeId], references: [id], onDelete: Cascade)
   stages      RoadmapStageTemplate[]
+  projects    Project[]
 
   @@index([projectTypeId])
 }
@@ -311,13 +332,15 @@ model RoadmapTaskTemplate {
 }
 
 model MonthlyPlanTemplate {
-  id            String @id @default(cuid())
+  id            String  @id @default(cuid())
   projectTypeId String
   name          String
-  sortOrder     Int    @default(0)
+  description   String?
+  sortOrder     Int     @default(0)
 
-  projectType ProjectType              @relation(fields: [projectTypeId], references: [id], onDelete: Cascade)
-  tasks       MonthlyPlanTaskTemplate[]
+  projectType         ProjectType               @relation(fields: [projectTypeId], references: [id], onDelete: Cascade)
+  tasks               MonthlyPlanTaskTemplate[]
+  projectMonthlyPlans ProjectMonthlyPlan[]
 
   @@index([projectTypeId, sortOrder])
 }
@@ -328,11 +351,13 @@ model MonthlyPlanTaskTemplate {
   roadmapTaskTemplateId String?
   title                 String
   defaultHours          Decimal @db.Decimal(8, 2)
+  assigneeRole          String?
+  sortOrder             Int     @default(0)
 
   plan                MonthlyPlanTemplate  @relation(fields: [planId], references: [id], onDelete: Cascade)
   roadmapTaskTemplate RoadmapTaskTemplate? @relation(fields: [roadmapTaskTemplateId], references: [id], onDelete: SetNull)
 
-  @@index([planId])
+  @@index([planId, sortOrder])
   @@index([roadmapTaskTemplateId])
 }
 
@@ -384,13 +409,64 @@ model Client {
   logo            String?
   createdAt       DateTime     @default(now())
 
-  company    Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  portalUser User?         @relation("ClientPortalUser", fields: [portalUserId], references: [id], onDelete: SetNull)
+  company    Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  portalUser User?            @relation("ClientPortalUser", fields: [portalUserId], references: [id], onDelete: SetNull)
+  contacts   ClientContact[]
   briefs     ClientBrief[]
   projects   Project[]
+  documents  ClientDocument[]
+  comments   ClientComment[]
 
   @@index([companyId, status])
   @@index([inn])
+}
+
+model ClientComment {
+  id          String   @id @default(cuid())
+  clientId    String
+  authorId    String?
+  text        String   @db.Text
+  attachments Json?
+  createdAt   DateTime @default(now())
+
+  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  author User?  @relation(fields: [authorId], references: [id], onDelete: SetNull)
+
+  @@index([clientId, createdAt])
+  @@index([authorId])
+}
+
+model ClientDocument {
+  id           String   @id @default(cuid())
+  clientId     String
+  uploadedById String?
+  title        String
+  originalName String
+  url          String
+  size         Int
+  mimeType     String
+  createdAt    DateTime @default(now())
+
+  client     Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  uploadedBy User?  @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
+
+  @@index([clientId, createdAt])
+}
+
+model ClientContact {
+  id        String   @id @default(cuid())
+  clientId  String
+  name      String
+  position  String?
+  phone     String?
+  email     String?
+  telegram  String?
+  isPrimary Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([clientId])
 }
 
 model ClientBrief {
@@ -402,8 +478,9 @@ model ClientBrief {
   createdAt       DateTime    @default(now())
   completedAt     DateTime?
 
-  client        Client         @relation(fields: [clientId], references: [id], onDelete: Cascade)
-  briefTemplate BriefTemplate? @relation(fields: [briefTemplateId], references: [id], onDelete: SetNull)
+  client        Client                @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  briefTemplate BriefTemplate?        @relation(fields: [briefTemplateId], references: [id], onDelete: SetNull)
+  questions     ClientBriefQuestion[]
   answers       BriefAnswer[]
 
   @@index([clientId])
@@ -411,18 +488,37 @@ model ClientBrief {
   @@index([status])
 }
 
+model ClientBriefQuestion {
+  id          String         @id @default(cuid())
+  briefId     String
+  question    String
+  description String?
+  fieldType   BriefFieldType
+  options     Json?
+  sortOrder   Int            @default(0)
+  isRequired  Boolean        @default(false)
+
+  brief   ClientBrief   @relation(fields: [briefId], references: [id], onDelete: Cascade)
+  answers BriefAnswer[]
+
+  @@index([briefId, sortOrder])
+}
+
 model BriefAnswer {
   id                 String  @id @default(cuid())
   briefId            String
   questionTemplateId String?
+  clientQuestionId   String?
   answerText         String? @db.Text
   selectedOptions    Json?
 
   brief            ClientBrief            @relation(fields: [briefId], references: [id], onDelete: Cascade)
   questionTemplate BriefQuestionTemplate? @relation(fields: [questionTemplateId], references: [id], onDelete: SetNull)
+  clientQuestion   ClientBriefQuestion?   @relation(fields: [clientQuestionId], references: [id], onDelete: Cascade)
 
   @@index([briefId])
   @@index([questionTemplateId])
+  @@index([clientQuestionId])
 }
 
 // --- 4. Проекты и метрики ---
@@ -432,31 +528,79 @@ model Project {
   companyId         String
   clientId          String?
   projectTypeId     String?
+  roadmapTemplateId String?
   name              String
   domain            String?
   status            ProjectStatus @default(ACTIVE)
   startDate         DateTime?     @db.Date
   monthlyBudget     Decimal?      @db.Decimal(12, 2)
+  hourlyRate        Decimal?      @db.Decimal(10, 2)
   monthlyHoursLimit Decimal?      @db.Decimal(8, 2)
   /// Выбранные KPI: ["traffic", "leads", "top10"].
   targetKpis        Json          @default("[]")
   createdAt         DateTime      @default(now())
 
-  company     Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  client      Client?             @relation(fields: [clientId], references: [id], onDelete: SetNull)
-  projectType ProjectType?        @relation(fields: [projectTypeId], references: [id], onDelete: SetNull)
-  members     ProjectMember[]
-  metricPlans ProjectMetricPlan[]
-  metricFacts ProjectMetricFact[]
-  tasks       Task[]
-  reports     Report[]
-  source      ProjectSource?
-  queries     SearchQuery[]
+  company         Company               @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  client          Client?               @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  projectType     ProjectType?          @relation(fields: [projectTypeId], references: [id], onDelete: SetNull)
+  roadmapTemplate RoadmapTemplate?      @relation(fields: [roadmapTemplateId], references: [id], onDelete: SetNull)
+  members         ProjectMember[]
+  roadmapStages   ProjectRoadmapStage[]
+  monthlyPlans    ProjectMonthlyPlan[]
+  metricPlans     ProjectMetricPlan[]
+  metricFacts     ProjectMetricFact[]
+  tasks           Task[]
+  reports         Report[]
+  source          ProjectSource?
+  queries         SearchQuery[]
+  approvals       ClientApproval[]
+  activityLogs    ActivityLog[]
 
   @@index([companyId, status])
   @@index([clientId])
   @@index([projectTypeId])
+  @@index([roadmapTemplateId])
   @@index([domain])
+}
+
+model ProjectRoadmapStage {
+  id                String   @id @default(cuid())
+  projectId         String
+  roadmapTemplateId String?
+  stageTemplateId   String?
+  title             String
+  monthIndex        Int
+  periodMonth       DateTime @db.Date
+  sortOrder         Int      @default(0)
+  items             Json     @default("[]")
+  createdAt         DateTime @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  tasks   Task[]
+
+  @@index([projectId, monthIndex, sortOrder])
+  @@index([projectId, periodMonth])
+}
+
+model ProjectMonthlyPlan {
+  id                    String   @id @default(cuid())
+  projectId             String
+  monthlyPlanTemplateId String?
+  name                  String
+  description           String?
+  monthIndex            Int
+  periodMonth           DateTime @db.Date
+  sortOrder             Int      @default(0)
+  items                 Json     @default("[]")
+  createdAt             DateTime @default(now())
+
+  project             Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  monthlyPlanTemplate MonthlyPlanTemplate? @relation(fields: [monthlyPlanTemplateId], references: [id], onDelete: SetNull)
+  tasks               Task[]
+
+  @@index([projectId, monthIndex, sortOrder])
+  @@index([projectId, periodMonth])
+  @@index([monthlyPlanTemplateId])
 }
 
 model ProjectMember {
@@ -591,6 +735,8 @@ model SearchQueryPosition {
 model Task {
   id               String              @id @default(cuid())
   projectId        String
+  roadmapStageId   String?
+  monthlyPlanId    String?
   categoryId       String?
   workflowStatusId String?
   creatorId        String?
@@ -609,20 +755,26 @@ model Task {
   createdAt        DateTime            @default(now())
   updatedAt        DateTime            @updatedAt
 
-  project        Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  category       WorkflowCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
-  workflowStatus WorkflowStatus? @relation(fields: [workflowStatusId], references: [id], onDelete: SetNull)
-  creator        User?           @relation("TaskCreator", fields: [creatorId], references: [id], onDelete: SetNull)
-  assignee       User?           @relation("TaskPrimaryAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
-  parentTask     Task?           @relation("TaskSubtasks", fields: [parentTaskId], references: [id], onDelete: SetNull)
-  subtasks       Task[]          @relation("TaskSubtasks")
+  project        Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  roadmapStage   ProjectRoadmapStage? @relation(fields: [roadmapStageId], references: [id], onDelete: SetNull)
+  monthlyPlan    ProjectMonthlyPlan?  @relation(fields: [monthlyPlanId], references: [id], onDelete: SetNull)
+  category       WorkflowCategory?    @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  workflowStatus WorkflowStatus?      @relation(fields: [workflowStatusId], references: [id], onDelete: SetNull)
+  creator        User?                @relation("TaskCreator", fields: [creatorId], references: [id], onDelete: SetNull)
+  assignee       User?                @relation("TaskPrimaryAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  parentTask     Task?                @relation("TaskSubtasks", fields: [parentTaskId], references: [id], onDelete: SetNull)
+  subtasks       Task[]               @relation("TaskSubtasks")
   assignees      TaskAssignee[]
   comments       TaskComment[]
   timeLogs       TaskTimeLog[]
   statusHistory  TaskStatusHistory[]
   reportLinks    ReportTask[]
+  approvals      ClientApproval[]
+  activityLogs   ActivityLog[]
 
   @@index([projectId, lifecycleStatus])
+  @@index([roadmapStageId])
+  @@index([monthlyPlanId])
   @@index([assigneeId])
   @@index([creatorId])
   @@index([categoryId])
@@ -756,4 +908,111 @@ model Notification {
   @@index([type])
   @@index([companyId, userId, isRead])
   @@index([userId, createdAt])
+}
+
+model ClientApproval {
+  id            String         @id @default(cuid())
+  companyId     String
+  projectId     String
+  taskId        String?
+  requestedById String?
+  respondedById String?
+  title         String
+  description   String?        @db.Text
+  status        ApprovalStatus @default(PENDING)
+  clientComment String?        @db.Text
+  dueDate       DateTime?
+  respondedAt   DateTime?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  company     Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  project     Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  task        Task?   @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  requestedBy User?   @relation("ApprovalRequester", fields: [requestedById], references: [id], onDelete: SetNull)
+  respondedBy User?   @relation("ApprovalResponder", fields: [respondedById], references: [id], onDelete: SetNull)
+
+  @@index([companyId, status])
+  @@index([projectId, status])
+  @@index([taskId])
+}
+
+model ActivityLog {
+  id        String   @id @default(cuid())
+  companyId String
+  projectId String?
+  taskId    String?
+  actorId   String?
+  action    String
+  entity    String
+  entityId  String?
+  summary   String
+  metadata  Json?
+  createdAt DateTime @default(now())
+
+  company Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  project Project? @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  task    Task?    @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  actor   User?    @relation("ActivityActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, createdAt])
+  @@index([projectId, createdAt])
+  @@index([taskId, createdAt])
+  @@index([actorId])
+}
+
+enum ChatRoomType {
+  DIRECT
+  GROUP
+}
+
+enum ChatMemberRole {
+  ADMIN
+  MEMBER
+}
+
+model ChatRoom {
+  id          String       @id @default(cuid())
+  companyId   String
+  type        ChatRoomType @default(DIRECT)
+  title       String?
+  createdById String?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  company   Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  createdBy User?         @relation("ChatRoomCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  members   ChatMember[]
+  messages  ChatMessage[]
+
+  @@index([companyId, updatedAt])
+}
+
+model ChatMember {
+  id         String         @id @default(cuid())
+  roomId     String
+  userId     String
+  role       ChatMemberRole @default(MEMBER)
+  lastReadAt DateTime       @default(now())
+
+  room ChatRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  user User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([roomId, userId])
+  @@index([userId])
+}
+
+model ChatMessage {
+  id          String   @id @default(cuid())
+  roomId      String
+  senderId    String?
+  text        String   @db.Text
+  attachments Json?
+  createdAt   DateTime @default(now())
+
+  room   ChatRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  sender User?    @relation("ChatMessageSender", fields: [senderId], references: [id], onDelete: SetNull)
+
+  @@index([roomId, createdAt])
+  @@index([senderId])
 }

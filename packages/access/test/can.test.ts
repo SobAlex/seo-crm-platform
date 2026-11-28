@@ -88,10 +88,30 @@ describe('owner', () => {
 });
 
 describe('руководители', () => {
-  it('всё, кроме профиля компании, тарифа, смены ролей и удаления', () => {
+  it('seo_head управляет шаблонами и процессами, но не создаёт клиентов и не публикует отчёты', () => {
+    expect(can('seo_head', 'templates.manage')).toBe(true);
+    expect(can('seo_head', 'workflows.manage')).toBe(true);
+    expect(can('seo_head', 'integrations.manage')).toBe(true);
+    expect(can('seo_head', 'client.view')).toBe(true);
+    expect(can('seo_head', 'client.manage')).toBe(false);
+    expect(can('seo_head', 'report.publish')).toBe(false);
+    expect(canGrantRole('seo_head', 'seo_specialist')).toBe(true);
+    expect(canGrantRole('seo_head', 'account_manager')).toBe(false);
+  });
+
+  it('mgr_head управляет клиентами и публикацией отчётов, но не шаблонами и процессами', () => {
+    expect(can('mgr_head', 'client.manage')).toBe(true);
+    expect(can('mgr_head', 'report.publish')).toBe(true);
+    expect(can('mgr_head', 'integrations.manage')).toBe(true);
+    expect(can('mgr_head', 'templates.manage')).toBe(false);
+    expect(can('mgr_head', 'workflows.manage')).toBe(false);
+    expect(canGrantRole('mgr_head', 'account_manager')).toBe(true);
+    expect(canGrantRole('mgr_head', 'seo_specialist')).toBe(false);
+  });
+
+  it('обоим закрыты профиль компании, биллинг, смена ролей и удаление проекта', () => {
     for (const role of ['seo_head', 'mgr_head'] as Role[]) {
-      expect(can(role, 'templates.manage')).toBe(true);
-      expect(can(role, 'integrations.manage')).toBe(true);
+      expect(can(role, 'company.profile.manage')).toBe(false);
       expect(can(role, 'company.billing.manage')).toBe(false);
       expect(can(role, 'users.assign_role')).toBe(false);
       expect(can(role, 'project.delete')).toBe(false);
@@ -99,7 +119,7 @@ describe('руководители', () => {
   });
 });
 
-describe('employee', () => {
+describe('employee (seo_specialist и account_manager)', () => {
   const employees: Role[] = ['seo_specialist', 'account_manager'];
 
   it('проекты только из своей команды', () => {
@@ -111,14 +131,28 @@ describe('employee', () => {
     }
   });
 
-  it('создаёт клиентов и проекты в компании', () => {
-    expect(can('seo_specialist', 'client.manage', {})).toBe(true);
+  it('account_manager создаёт проекты, управляет клиентами и видит чеки', () => {
+    expect(can('account_manager', 'client.view', {})).toBe(true);
+    expect(can('account_manager', 'client.manage', {})).toBe(true);
     expect(can('account_manager', 'project.create', {})).toBe(true);
+    expect(can('account_manager', 'finance.fee.view', { isMember: true })).toBe(true);
+    expect(can('account_manager', 'report.publish', { isMember: true })).toBe(true);
+  });
+
+  it('seo_specialist не видит каталог клиентов, чеки, не создаёт проекты и не публикует отчёты', () => {
+    expect(can('seo_specialist', 'client.view')).toBe(false);
+    expect(can('seo_specialist', 'client.manage')).toBe(false);
+    expect(can('seo_specialist', 'project.create')).toBe(false);
+    expect(can('seo_specialist', 'finance.fee.view')).toBe(false);
+    expect(can('seo_specialist', 'report.draft', { isMember: true })).toBe(true);
+    expect(can('seo_specialist', 'report.publish')).toBe(false);
   });
 
   it('без шаблонов, интеграций, ставок и приглашений', () => {
-    for (const action of ['templates.manage', 'integrations.manage', 'finance.cost.view', 'users.invite', 'company.profile.manage'] as Action[]) {
-      expect(can('seo_specialist', action)).toBe(false);
+    for (const role of employees) {
+      for (const action of ['templates.manage', 'integrations.manage', 'finance.cost.view', 'users.invite', 'company.profile.manage'] as Action[]) {
+        expect(can(role, action)).toBe(false);
+      }
     }
   });
 
@@ -139,8 +173,9 @@ describe('employee', () => {
   });
 
   it('автор не принимает свой отчёт', () => {
-    expect(can('seo_specialist', 'report.review', { isMember: true })).toBe(true);
-    expect(can('seo_specialist', 'report.review', { isMember: true, isAuthor: true })).toBe(false);
+    expect(can('account_manager', 'report.review', { isMember: true })).toBe(true);
+    expect(can('account_manager', 'report.review', { isMember: true, isAuthor: true })).toBe(false);
+    expect(can('seo_specialist', 'report.review', { isMember: true })).toBe(false);
   });
 
   it('не выдаёт роли', () => {

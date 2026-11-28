@@ -99,10 +99,7 @@ function monthLabel(key: string) {
 }
 
 function shortDate(iso: string | null) {
-  if (!iso) return ''
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return ''
-  return `${String(date.getDate()).padStart(2, '0')}.${String(date.getMonth() + 1).padStart(2, '0')}`
+  return fmtShortDate(iso)
 }
 
 function uiStatus(status: string): Status {
@@ -296,7 +293,7 @@ const PILL = 'rounded-full h-8 px-3 text-xs font-medium'
                 <div class="text-xs text-zinc-400 mt-0.5">составил: {{ r.by }}</div>
               </td>
               <td data-label="Статус отчёта" :class="TD">
-                <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium whitespace-nowrap" :class="BADGE[r.status][0]"><span class="w-1.5 h-1.5 rounded-full" :class="BADGE[r.status][1]" />{{ BADGE[r.status][2] }}</span>
+                <SharedStatusBadge :label="BADGE[r.status][2]" :badge-class="BADGE[r.status][0]" />
                 <div v-if="r.status === 'sent'" class="text-xs text-zinc-500 mt-0.5">отправлен {{ r.sent || '—' }}<template v-if="r.sentTo"> · {{ r.sentTo }}</template></div>
                 <div v-else-if="r.note" class="text-xs mt-0.5" :class="r.late ? 'text-red-600' : 'text-zinc-500'">{{ r.note }}</div>
               </td>

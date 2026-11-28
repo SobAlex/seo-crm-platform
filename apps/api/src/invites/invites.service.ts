@@ -11,7 +11,7 @@ import { AuthPayload, AuthSession } from '../auth/auth.types';
 import { AuthService } from '../auth/auth.service';
 import { BillingService } from '../billing/billing.service';
 import { LEAD_ROLES, roleLabel, toDbRole } from '../auth/role-map';
-import { MailService } from '../mail/mail.service';
+import { MailQueueService } from '../mail/mail.queue';
 import { PrismaService } from '../prisma/prisma.service';
 import { RegisterByInviteDto } from '../auth/dto';
 import { CreateInviteDto } from './dto';
@@ -23,7 +23,7 @@ export class InvitesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly auth: AuthService,
-    private readonly mail: MailService,
+    private readonly mailQueue: MailQueueService,
     private readonly billing: BillingService,
   ) {}
 
@@ -65,14 +65,19 @@ export class InvitesService {
       this.prisma.user.findUnique({ where: { id: actor.sub } }),
       this.prisma.company.findUnique({ where: { id: actor.companyId } }),
     ]);
-    const link = `${process.env.WEB_ORIGIN || 'http://localhost:3000'}/register?token=${token}`;
+    const origin = (process.env.FRONTEND_URL || process.env.WEB_ORIGIN || 'http://localhost:3000').replace(/\/$/, '');
+    const link = `${origin}/register?token=${token}`;
     const recipientName = [firstName, lastName].filter(Boolean).join(' ');
-    await this.mail.sendInvite(email, {
-      inviteUrl: link,
-      inviterName: actorUser ? `${actorUser.firstName} ${actorUser.lastName}`.trim() : 'Коллега',
-      companyName: company?.name ?? '',
-      roleName: roleLabel(role),
-      recipientName,
+    this.mailQueue.enqueueMail({
+      kind: 'invite',
+      to: email,
+      data: {
+        inviteUrl: link,
+        inviterName: actorUser ? `${actorUser.firstName} ${actorUser.lastName}`.trim() : 'Коллега',
+        companyName: company?.name ?? '',
+        roleName: roleLabel(role),
+        recipientName,
+      },
     });
 
     return {
@@ -127,6 +132,25 @@ export class InvitesService {
           where: { id: invite.id },
           data: { status: InvitationStatus.ACCEPTED },
         });
+        if (invite.role === Role.client) {
+          const matchedClient = await tx.client.findFirst({
+            where: {
+              companyId: invite.companyId,
+              portalUserId: null,
+              OR: [
+                { contactEmail: { equals: email, mode: 'insensitive' } },
+                { contacts: { some: { email: { equals: email, mode: 'insensitive' } } } },
+              ],
+            },
+            select: { id: true },
+          });
+          if (matchedClient) {
+            await tx.client.update({
+              where: { id: matchedClient.id },
+              data: { portalUserId: created.id },
+            });
+          }
+        }
         return created;
       });
       return this.auth.sessionFor(user.id, invite.companyId);

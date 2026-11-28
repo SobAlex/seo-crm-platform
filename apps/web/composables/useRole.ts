@@ -42,8 +42,9 @@ const LEGACY_ROLE: Record<string, Role[]> = {
   owner: ['owner'],
   seo_head: ['seo_head'],
   mgr_head: ['mgr_head'],
-  pm: ['account_manager', 'seo_specialist'],
-  employee: ['seo_specialist', 'account_manager'],
+  pm: ['account_manager'],
+  project_manager: ['account_manager'],
+  employee: ['seo_specialist'],
   contractor: ['contractor'],
   client: ['client']
 }

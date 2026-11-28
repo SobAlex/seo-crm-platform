@@ -266,7 +266,7 @@ async function seedLibrary(): Promise<void> {
         briefTemplateId: 'bt_ecom',
         question: 'На какой CMS работает магазин?',
         description: 'От CMS зависит, кто закрывает технические правки.',
-        fieldType: BriefFieldType.SELECT,
+        fieldType: BriefFieldType.RADIO,
         options: ['1С-Битрикс', 'WooCommerce', 'OpenCart', 'Самописная'],
         sortOrder: 2,
         isRequired: true
@@ -394,12 +394,25 @@ async function seedClients(): Promise<void> {
     ]
   })
 
+  await prisma.clientBriefQuestion.createMany({
+    data: [
+      { id: 'cbq_holod_site', briefId: 'cbr_holod', question: 'Адрес сайта', description: 'Основной домен, который продвигаем. Если магазин на поддомене — укажите его.', fieldType: BriefFieldType.TEXT, sortOrder: 1, isRequired: true },
+      { id: 'cbq_holod_cms', briefId: 'cbr_holod', question: 'На какой CMS работает магазин?', description: 'От CMS зависит, кто закрывает технические правки.', fieldType: BriefFieldType.RADIO, options: ['1С-Битрикс', 'WooCommerce', 'OpenCart', 'Самописная'], sortOrder: 2, isRequired: true },
+      { id: 'cbq_holod_regions', briefId: 'cbr_holod', question: 'Регионы продвижения', description: 'Можно выбрать несколько.', fieldType: BriefFieldType.CHECKBOX, options: ['Москва', 'Санкт-Петербург', 'Города-миллионники', 'Вся Россия'], sortOrder: 3, isRequired: false },
+      { id: 'cbq_holod_priority', briefId: 'cbr_holod', question: 'Что важнее в первые три месяца?', description: 'От этого зависит, какие KPI вынесем в отчёт.', fieldType: BriefFieldType.RADIO, options: ['Поисковый трафик', 'Заявки и звонки', 'Видимость в ТОП-10'], sortOrder: 4, isRequired: true },
+      { id: 'cbq_medlife_site', briefId: 'cbr_medlife', question: 'Адрес сайта', description: 'Основной домен, который продвигаем. Если магазин на поддомене — укажите его.', fieldType: BriefFieldType.TEXT, sortOrder: 1, isRequired: true },
+      { id: 'cbq_medlife_cms', briefId: 'cbr_medlife', question: 'На какой CMS работает магазин?', description: 'От CMS зависит, кто закрывает технические правки.', fieldType: BriefFieldType.RADIO, options: ['1С-Битрикс', 'WooCommerce', 'OpenCart', 'Самописная'], sortOrder: 2, isRequired: true },
+      { id: 'cbq_medlife_regions', briefId: 'cbr_medlife', question: 'Регионы продвижения', description: 'Можно выбрать несколько.', fieldType: BriefFieldType.CHECKBOX, options: ['Москва', 'Санкт-Петербург', 'Города-миллионники', 'Вся Россия'], sortOrder: 3, isRequired: false },
+      { id: 'cbq_medlife_priority', briefId: 'cbr_medlife', question: 'Что важнее в первые три месяца?', description: 'От этого зависит, какие KPI вынесем в отчёт.', fieldType: BriefFieldType.RADIO, options: ['Поисковый трафик', 'Заявки и звонки', 'Видимость в ТОП-10'], sortOrder: 4, isRequired: true }
+    ]
+  })
+
   await prisma.briefAnswer.createMany({
     data: [
-      { id: 'ban_holod_site', briefId: 'cbr_holod', questionTemplateId: 'bq_site', answerText: 'https://holod-shop.ru' },
-      { id: 'ban_holod_cms', briefId: 'cbr_holod', questionTemplateId: 'bq_cms', answerText: '1С-Битрикс', selectedOptions: ['1С-Битрикс'] },
-      { id: 'ban_holod_regions', briefId: 'cbr_holod', questionTemplateId: 'bq_regions', answerText: 'Москва, вся Россия', selectedOptions: ['Москва', 'Вся Россия'] },
-      { id: 'ban_holod_priority', briefId: 'cbr_holod', questionTemplateId: 'bq_priority', answerText: 'Заявки и звонки', selectedOptions: ['Заявки и звонки'] }
+      { id: 'ban_holod_site', briefId: 'cbr_holod', questionTemplateId: 'bq_site', clientQuestionId: 'cbq_holod_site', answerText: 'https://holod-shop.ru' },
+      { id: 'ban_holod_cms', briefId: 'cbr_holod', questionTemplateId: 'bq_cms', clientQuestionId: 'cbq_holod_cms', answerText: '1С-Битрикс', selectedOptions: ['1С-Битрикс'] },
+      { id: 'ban_holod_regions', briefId: 'cbr_holod', questionTemplateId: 'bq_regions', clientQuestionId: 'cbq_holod_regions', answerText: 'Москва, вся Россия', selectedOptions: ['Москва', 'Вся Россия'] },
+      { id: 'ban_holod_priority', briefId: 'cbr_holod', questionTemplateId: 'bq_priority', clientQuestionId: 'cbq_holod_priority', answerText: 'Заявки и звонки', selectedOptions: ['Заявки и звонки'] }
     ]
   })
 }

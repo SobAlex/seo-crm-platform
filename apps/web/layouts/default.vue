@@ -2,12 +2,14 @@
 // Каркас приложения: сайдбар w-64, мобильная шапка и нижняя навигация, контент.
 // definePageMeta({ roles: [...] }) на странице — как data-roles у data-app-chrome прототипа: чужой роли «Нет доступа».
 const router = useRouter()
+const auth = useAuth()
 const { role, roleLabel, hasRole } = useRole()
 
 const denied = computed(() => {
   const allowed = router.currentRoute.value.meta.roles as string[] | undefined
   return !!allowed && !hasRole(allowed)
 })
+const showChatWidget = computed(() => Boolean(auth.user.value) && role.value !== 'client')
 </script>
 
 <template>
@@ -29,6 +31,7 @@ const denied = computed(() => {
       </main>
     </div>
 
+    <ChatFloatingChatWidget v-if="showChatWidget" />
     <UiConfirmHost />
   </div>
 </template>

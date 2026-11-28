@@ -1,7 +1,7 @@
-import { Body, Controller, Get, Param, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { AuthPayload } from '../auth/auth.types';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
-import { GenerateReportDto, SendReportDto, UpdateReportStatusDto } from './dto';
+import { GenerateReportDto, SendReportDto, UpdateReportDto, UpdateReportStatusDto } from './dto';
 import { ReportsService } from './reports.service';
 
 @Controller('api/reports')
@@ -18,9 +18,24 @@ export class ReportsController {
     return this.reports.getCompanyReports(req.user.companyId, { month, status });
   }
 
+  @Get(':id')
+  get(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
+    return this.reports.getReport(req.user, id);
+  }
+
   @Post('generate')
   generate(@Req() req: { user: AuthPayload }, @Body() dto: GenerateReportDto) {
     return this.reports.generateReport(req.user, dto.projectId, dto.month, dto.summaryText);
+  }
+
+  @Put(':id')
+  update(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Body() dto: UpdateReportDto) {
+    return this.reports.updateReport(req.user, id, dto);
+  }
+
+  @Patch(':id')
+  patch(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Body() dto: UpdateReportDto) {
+    return this.reports.updateReport(req.user, id, dto);
   }
 
   @Put(':id/status')
@@ -31,5 +46,10 @@ export class ReportsController {
   @Post(':id/send')
   send(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Body() dto: SendReportDto) {
     return this.reports.sendReport(req.user, id, dto.email);
+  }
+
+  @Delete(':id')
+  remove(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
+    return this.reports.deleteReport(req.user, id);
   }
 }

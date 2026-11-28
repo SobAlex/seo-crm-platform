@@ -1,11 +1,44 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { BriefFieldType, Prisma } from '@prisma/client';
 import { AuthPayload } from '../auth/auth.types';
 import { assertCan } from '../access';
 import { PrismaService } from '../prisma/prisma.service';
-import { RoadmapDto, StageDto, TypeDto, WorkDto } from './dto';
+import {
+  CreateWorkflowDto,
+  MonthlyPlanDto,
+  MonthlyPlanItemDto,
+  RoadmapDto,
+  SaveBriefDto,
+  StageDto,
+  TypeDto,
+  UpdateStageDto,
+  UpdateWorkDto,
+  WorkDto,
+  WorkflowDto,
+} from './dto';
 
 const COLORS = ['violet', 'emerald', 'blue', 'amber', 'cyan', 'rose'] as const;
+
+const DEFAULT_WORKFLOWS: Array<{ name: string; color: string; statuses: string[] }> = [
+  { name: 'Аудит', color: 'sky', statuses: ['Выгрузка', 'Сбор ошибок', 'Рекомендации', 'Внедрение', 'Проверка'] },
+  { name: 'Семантика', color: 'indigo', statuses: ['Парсинг', 'Чистка', 'Кластеризация', 'Собран'] },
+  { name: 'Внутренняя оптимизация', color: 'teal', statuses: ['Мета-теги', 'Внедрение', 'Проверка', 'Выполнено'] },
+  { name: 'Внешняя оптимизация', color: 'orange', statuses: ['Подбор доноров', 'Закупка', 'Контроль', 'Размещено'] },
+  { name: 'Контент', color: 'pink', statuses: ['ТЗ копирайтеру', 'Написание', 'Редактура', 'Публикация', 'Принято'] },
+  { name: 'Программирование', color: 'slate', statuses: ['Постановка', 'Разработка', 'Тест на стейдже', 'Релиз'] },
+];
+
+const DEFAULT_BRIEF_QUESTIONS: Array<{
+  question: string;
+  description: string;
+  fieldType: BriefFieldType;
+  options: string[];
+}> = [
+  { question: 'Основные конкуренты (3–5 доменов)', description: 'Поможет быстрее оценить рынок на старте', fieldType: BriefFieldType.TEXT, options: [] },
+  { question: 'Приоритетные категории и услуги', description: 'Что важно продвигать в первую очередь', fieldType: BriefFieldType.TEXT, options: [] },
+  { question: 'Регионы продвижения', description: 'Можно выбрать несколько вариантов', fieldType: BriefFieldType.CHECKBOX, options: ['Москва и МО', 'Санкт-Петербург', 'Вся Россия'] },
+  { question: 'Есть ли доступ к Яндекс Метрике и Вебмастеру', description: 'Вариант ответа', fieldType: BriefFieldType.RADIO, options: ['Да, передадим на старте', 'Нужна помощь с доступом'] },
+];
 
 function marker(value?: string | null): (typeof COLORS)[number] {
   return COLORS.includes(value as (typeof COLORS)[number]) ? (value as (typeof COLORS)[number]) : 'violet';
@@ -24,7 +57,7 @@ export class TemplatesService {
     const rows = await this.prisma.projectType.findMany({
       where: { companyId: actor.companyId },
       orderBy: { name: 'asc' },
-      include: { _count: { select: { roadmaps: true, projects: true } } },
+      include: { _count: { select: { roadmaps: true, projects: true, monthlyPlans: true } } },
     });
     return rows.map((row) => ({
       id: row.id,
@@ -32,6 +65,7 @@ export class TemplatesService {
       description: row.description ?? '',
       color: marker(row.color),
       roadmaps: row._count.roadmaps,
+      plans: row._count.monthlyPlans,
       projects: row._count.projects,
     }));
   }
@@ -95,6 +129,7 @@ export class TemplatesService {
         id: stage.id,
         name: stage.title,
         monthIndex: stage.monthIndex,
+        sortOrder: stage.sortOrder,
         works: stage.tasks.map((work) => ({
           id: work.id,
           title: work.title,
@@ -168,6 +203,8 @@ export class TemplatesService {
       directions: copy.stages.map((stage) => ({
         id: stage.id,
         name: stage.title,
+        monthIndex: stage.monthIndex,
+        sortOrder: stage.sortOrder,
         works: stage.tasks.map((work) => ({
           id: work.id,
           title: work.title,
@@ -185,15 +222,46 @@ export class TemplatesService {
       where: { templateId: roadmapId },
       _max: { sortOrder: true, monthIndex: true },
     });
+    const nextOrder = dto.sortOrder ?? (last._max.sortOrder ?? 0) + 1;
     const stage = await this.prisma.roadmapStageTemplate.create({
       data: {
         templateId: roadmapId,
         title: dto.title.trim(),
         monthIndex: dto.monthIndex ?? (last._max.monthIndex ?? 0) + 1,
-        sortOrder: (last._max.sortOrder ?? 0) + 1,
+        sortOrder: nextOrder,
       },
     });
-    return { id: stage.id, name: stage.title, monthIndex: stage.monthIndex, works: [] };
+    return { id: stage.id, name: stage.title, monthIndex: stage.monthIndex, sortOrder: stage.sortOrder, works: [] };
+  }
+
+  async updateStage(actor: AuthPayload, id: string, dto: UpdateStageDto) {
+    assertCan(actor, 'templates.manage');
+    const current = await this.prisma.roadmapStageTemplate.findFirst({
+      where: { id, template: { projectType: { companyId: actor.companyId } } },
+      include: { tasks: { orderBy: { sortOrder: 'asc' } } },
+    });
+    if (!current) throw new NotFoundException('Направление не найдено');
+    const updated = await this.prisma.roadmapStageTemplate.update({
+      where: { id },
+      data: {
+        ...(dto.title !== undefined ? { title: dto.title.trim() } : {}),
+        ...(dto.monthIndex !== undefined ? { monthIndex: dto.monthIndex } : {}),
+        ...(dto.sortOrder !== undefined ? { sortOrder: dto.sortOrder } : {}),
+      },
+      include: { tasks: { orderBy: { sortOrder: 'asc' } } },
+    });
+    return {
+      id: updated.id,
+      name: updated.title,
+      monthIndex: updated.monthIndex,
+      sortOrder: updated.sortOrder,
+      works: updated.tasks.map((work) => ({
+        id: work.id,
+        title: work.title,
+        hours: hours(work.defaultHours),
+        role: work.assigneeRole ?? 'seo',
+      })),
+    };
   }
 
   async deleteStage(actor: AuthPayload, id: string) {
@@ -225,6 +293,39 @@ export class TemplatesService {
     return { id: work.id, title: work.title, hours: hours(work.defaultHours), role: work.assigneeRole ?? 'seo' };
   }
 
+  async updateWork(actor: AuthPayload, id: string, dto: UpdateWorkDto) {
+    assertCan(actor, 'templates.manage');
+    const current = await this.prisma.roadmapTaskTemplate.findFirst({
+      where: { id, stage: { template: { projectType: { companyId: actor.companyId } } } },
+      include: { stage: { select: { templateId: true } } },
+    });
+    if (!current) throw new NotFoundException('Работа не найдена');
+    let nextStageId = current.stageId;
+    if (dto.stageId && dto.stageId !== current.stageId) {
+      const targetStage = await this.prisma.roadmapStageTemplate.findFirst({
+        where: { id: dto.stageId, templateId: current.stage.templateId },
+      });
+      if (!targetStage) throw new NotFoundException('Целевое направление не найдено в этой карте');
+      nextStageId = targetStage.id;
+    }
+    const work = await this.prisma.roadmapTaskTemplate.update({
+      where: { id },
+      data: {
+        stageId: nextStageId,
+        ...(dto.title !== undefined ? { title: dto.title.trim() } : {}),
+        ...(dto.hours !== undefined ? { defaultHours: dto.hours } : {}),
+        ...(dto.role !== undefined ? { assigneeRole: dto.role } : {}),
+      },
+    });
+    return {
+      id: work.id,
+      stageId: work.stageId,
+      title: work.title,
+      hours: hours(work.defaultHours),
+      role: work.assigneeRole ?? 'seo',
+    };
+  }
+
   async deleteWork(actor: AuthPayload, id: string) {
     assertCan(actor, 'templates.manage');
     const work = await this.prisma.roadmapTaskTemplate.findFirst({
@@ -233,6 +334,240 @@ export class TemplatesService {
     if (!work) throw new NotFoundException('Работа не найдена');
     await this.prisma.roadmapTaskTemplate.delete({ where: { id } });
     return { id };
+  }
+
+  async plans(actor: AuthPayload) {
+    assertCan(actor, 'directory.view');
+    const rows = await this.prisma.monthlyPlanTemplate.findMany({
+      where: { projectType: { companyId: actor.companyId } },
+      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+      include: {
+        tasks: {
+          orderBy: { sortOrder: 'asc' },
+          include: { roadmapTaskTemplate: { include: { stage: { select: { title: true } } } } },
+        },
+      },
+    });
+    const monthByType = new Map<string, number>();
+    return rows.map((row) => {
+      const month = (monthByType.get(row.projectTypeId) ?? 0) + 1;
+      monthByType.set(row.projectTypeId, month);
+      return this.presentPlan(row, month);
+    });
+  }
+
+  async createPlan(actor: AuthPayload, dto: MonthlyPlanDto) {
+    assertCan(actor, 'templates.manage');
+    await this.ownedType(actor.companyId, dto.projectTypeId);
+    if (!dto.items.length) throw new BadRequestException('Добавьте в план хотя бы одну задачу');
+    const validIds = await this.validatePlanItems(actor.companyId, dto.projectTypeId, dto.items);
+    const last = await this.prisma.monthlyPlanTemplate.aggregate({
+      where: { projectTypeId: dto.projectTypeId },
+      _max: { sortOrder: true },
+    });
+    const created = await this.prisma.monthlyPlanTemplate.create({
+      data: {
+        projectTypeId: dto.projectTypeId,
+        name: dto.name.trim(),
+        description: dto.description?.trim() || null,
+        sortOrder: (last._max.sortOrder ?? 0) + 1,
+        tasks: {
+          create: dto.items.map((item, idx) => ({
+            roadmapTaskTemplateId: item.roadmapTaskTemplateId && validIds.has(item.roadmapTaskTemplateId)
+              ? item.roadmapTaskTemplateId
+              : null,
+            title: item.title.trim(),
+            defaultHours: item.hours ?? 0,
+            assigneeRole: item.role ?? 'seo',
+            sortOrder: idx + 1,
+          })),
+        },
+      },
+      include: {
+        tasks: {
+          orderBy: { sortOrder: 'asc' },
+          include: { roadmapTaskTemplate: { include: { stage: { select: { title: true } } } } },
+        },
+      },
+    });
+    const countInType = await this.prisma.monthlyPlanTemplate.count({ where: { projectTypeId: dto.projectTypeId } });
+    return this.presentPlan(created, countInType);
+  }
+
+  async updatePlan(actor: AuthPayload, id: string, dto: MonthlyPlanDto) {
+    assertCan(actor, 'templates.manage');
+    await this.ownedPlan(actor.companyId, id);
+    await this.ownedType(actor.companyId, dto.projectTypeId);
+    if (!dto.items.length) throw new BadRequestException('Добавьте в план хотя бы одну задачу');
+    const validIds = await this.validatePlanItems(actor.companyId, dto.projectTypeId, dto.items);
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await tx.monthlyPlanTaskTemplate.deleteMany({ where: { planId: id } });
+      return tx.monthlyPlanTemplate.update({
+        where: { id },
+        data: {
+          projectTypeId: dto.projectTypeId,
+          name: dto.name.trim(),
+          description: dto.description?.trim() || null,
+          tasks: {
+            create: dto.items.map((item, idx) => ({
+              roadmapTaskTemplateId: item.roadmapTaskTemplateId && validIds.has(item.roadmapTaskTemplateId)
+                ? item.roadmapTaskTemplateId
+                : null,
+              title: item.title.trim(),
+              defaultHours: item.hours ?? 0,
+              assigneeRole: item.role ?? 'seo',
+              sortOrder: idx + 1,
+            })),
+          },
+        },
+        include: {
+          tasks: {
+            orderBy: { sortOrder: 'asc' },
+            include: { roadmapTaskTemplate: { include: { stage: { select: { title: true } } } } },
+          },
+        },
+      });
+    });
+    return this.presentPlan(updated);
+  }
+
+  async duplicatePlan(actor: AuthPayload, id: string) {
+    assertCan(actor, 'templates.manage');
+    const source = await this.prisma.monthlyPlanTemplate.findFirst({
+      where: { id, projectType: { companyId: actor.companyId } },
+      include: { tasks: { orderBy: { sortOrder: 'asc' } } },
+    });
+    if (!source) throw new NotFoundException('Месячный план не найден');
+    const last = await this.prisma.monthlyPlanTemplate.aggregate({
+      where: { projectTypeId: source.projectTypeId },
+      _max: { sortOrder: true },
+    });
+    const copy = await this.prisma.monthlyPlanTemplate.create({
+      data: {
+        projectTypeId: source.projectTypeId,
+        name: `${source.name} (копия)`,
+        description: source.description,
+        sortOrder: (last._max.sortOrder ?? 0) + 1,
+        tasks: {
+          create: source.tasks.map((task, idx) => ({
+            roadmapTaskTemplateId: task.roadmapTaskTemplateId,
+            title: task.title,
+            defaultHours: task.defaultHours,
+            assigneeRole: task.assigneeRole,
+            sortOrder: idx + 1,
+          })),
+        },
+      },
+      include: {
+        tasks: {
+          orderBy: { sortOrder: 'asc' },
+          include: { roadmapTaskTemplate: { include: { stage: { select: { title: true } } } } },
+        },
+      },
+    });
+    const countInType = await this.prisma.monthlyPlanTemplate.count({ where: { projectTypeId: source.projectTypeId } });
+    return this.presentPlan(copy, countInType);
+  }
+
+  async deletePlan(actor: AuthPayload, id: string) {
+    assertCan(actor, 'templates.manage');
+    await this.ownedPlan(actor.companyId, id);
+    await this.prisma.monthlyPlanTemplate.delete({ where: { id } });
+    return { id };
+  }
+
+  async addPlanItem(actor: AuthPayload, planId: string, dto: MonthlyPlanItemDto) {
+    assertCan(actor, 'templates.manage');
+    const plan = await this.ownedPlan(actor.companyId, planId);
+    const validIds = await this.validatePlanItems(actor.companyId, plan.projectTypeId, [dto]);
+    const last = await this.prisma.monthlyPlanTaskTemplate.aggregate({ where: { planId }, _max: { sortOrder: true } });
+    const row = await this.prisma.monthlyPlanTaskTemplate.create({
+      data: {
+        planId,
+        roadmapTaskTemplateId: dto.roadmapTaskTemplateId && validIds.has(dto.roadmapTaskTemplateId)
+          ? dto.roadmapTaskTemplateId
+          : null,
+        title: dto.title.trim(),
+        defaultHours: dto.hours ?? 0,
+        assigneeRole: dto.role ?? 'seo',
+        sortOrder: (last._max.sortOrder ?? 0) + 1,
+      },
+      include: { roadmapTaskTemplate: { include: { stage: { select: { title: true } } } } },
+    });
+    return {
+      id: row.id,
+      roadmapTaskTemplateId: row.roadmapTaskTemplateId,
+      dir: row.roadmapTaskTemplate?.stage.title ?? null,
+      title: row.title,
+      role: row.assigneeRole ?? 'seo',
+      hours: hours(row.defaultHours),
+    };
+  }
+
+  async deletePlanItem(actor: AuthPayload, id: string) {
+    assertCan(actor, 'templates.manage');
+    const item = await this.prisma.monthlyPlanTaskTemplate.findFirst({
+      where: { id, plan: { projectType: { companyId: actor.companyId } } },
+    });
+    if (!item) throw new NotFoundException('Задача плана не найдена');
+    await this.prisma.monthlyPlanTaskTemplate.delete({ where: { id } });
+    return { id };
+  }
+
+  private presentPlan(
+    row: {
+      id: string;
+      projectTypeId: string;
+      name: string;
+      description: string | null;
+      sortOrder: number;
+      tasks: {
+        id: string;
+        roadmapTaskTemplateId: string | null;
+        title: string;
+        defaultHours: Prisma.Decimal;
+        assigneeRole: string | null;
+        roadmapTaskTemplate?: { stage: { title: string } } | null;
+      }[];
+    },
+    month?: number,
+  ) {
+    return {
+      id: row.id,
+      type: row.projectTypeId,
+      name: row.name,
+      desc: row.description ?? '',
+      month: month ?? row.sortOrder,
+      rows: row.tasks.map((task) => ({
+        id: task.id,
+        roadmapTaskTemplateId: task.roadmapTaskTemplateId,
+        dir: task.roadmapTaskTemplate?.stage.title ?? null,
+        title: task.title,
+        role: task.assigneeRole ?? 'seo',
+        hours: hours(task.defaultHours),
+      })),
+    };
+  }
+
+  private async validatePlanItems(companyId: string, projectTypeId: string, items: MonthlyPlanItemDto[]) {
+    const ids = items.map((item) => item.roadmapTaskTemplateId).filter((id): id is string => !!id);
+    if (!ids.length) return new Set<string>();
+    const found = await this.prisma.roadmapTaskTemplate.findMany({
+      where: { id: { in: ids }, stage: { template: { projectTypeId, projectType: { companyId } } } },
+      select: { id: true },
+    });
+    if (found.length !== new Set(ids).size) {
+      throw new BadRequestException('Выбранная работа не относится к дорожной карте этого типа проекта');
+    }
+    return new Set(found.map((item) => item.id));
+  }
+
+  private async ownedPlan(companyId: string, id: string) {
+    const row = await this.prisma.monthlyPlanTemplate.findFirst({
+      where: { id, projectType: { companyId } },
+    });
+    if (!row) throw new NotFoundException('Месячный план не найден');
+    return row;
   }
 
   private async ownedType(companyId: string, id: string) {
@@ -247,5 +582,252 @@ export class TemplatesService {
     });
     if (!row) throw new NotFoundException('Дорожная карта не найдена');
     return row;
+  }
+
+  async workflows(actor: AuthPayload) {
+    assertCan(actor, 'directory.view');
+    let rows = await this.prisma.workflowCategory.findMany({
+      where: { companyId: actor.companyId },
+      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+      include: { statuses: { orderBy: { sortOrder: 'asc' } } },
+    });
+    if (!rows.length) {
+      await this.prisma.$transaction(async (tx) => {
+        for (let i = 0; i < DEFAULT_WORKFLOWS.length; i++) {
+          const item = DEFAULT_WORKFLOWS[i]!;
+          await tx.workflowCategory.create({
+            data: {
+              companyId: actor.companyId,
+              name: item.name,
+              color: item.color,
+              sortOrder: i,
+              statuses: {
+                create: item.statuses.map((name, idx) => ({
+                  name,
+                  sortOrder: idx,
+                  isInitial: idx === 0,
+                  isDone: idx === item.statuses.length - 1,
+                })),
+              },
+            },
+          });
+        }
+      });
+      rows = await this.prisma.workflowCategory.findMany({
+        where: { companyId: actor.companyId },
+        orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+        include: { statuses: { orderBy: { sortOrder: 'asc' } } },
+      });
+    }
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      title: row.name,
+      color: row.color,
+      sortOrder: row.sortOrder,
+      statuses: row.statuses.map((s) => s.name),
+      statusItems: row.statuses.map((s) => ({
+        id: s.id,
+        name: s.name,
+        sortOrder: s.sortOrder,
+        isInitial: s.isInitial,
+        isDone: s.isDone,
+      })),
+    }));
+  }
+
+  async createWorkflow(actor: AuthPayload, dto: CreateWorkflowDto) {
+    assertCan(actor, 'workflows.manage');
+    const name = (dto.title ?? dto.name)?.trim();
+    if (!name) throw new BadRequestException('Укажите название процесса');
+    const statuses = dto.statuses?.map((s) => s.trim()).filter(Boolean) ?? ['В работе', 'Готово'];
+    if (statuses.length < 2) throw new BadRequestException('В процессе нужно минимум два статуса');
+    const last = await this.prisma.workflowCategory.aggregate({
+      where: { companyId: actor.companyId },
+      _max: { sortOrder: true },
+    });
+    const created = await this.prisma.workflowCategory.create({
+      data: {
+        companyId: actor.companyId,
+        name,
+        color: dto.color?.trim() || '#0ea5e9',
+        sortOrder: dto.sortOrder ?? (last._max.sortOrder ?? -1) + 1,
+        statuses: {
+          create: statuses.map((statusName, idx) => ({
+            name: statusName,
+            sortOrder: idx,
+            isInitial: idx === 0,
+            isDone: idx === statuses.length - 1,
+          })),
+        },
+      },
+      include: { statuses: { orderBy: { sortOrder: 'asc' } } },
+    });
+    return {
+      id: created.id,
+      name: created.name,
+      title: created.name,
+      color: created.color,
+      sortOrder: created.sortOrder,
+      statuses: created.statuses.map((s) => s.name),
+    };
+  }
+
+  async updateWorkflow(actor: AuthPayload, id: string, dto: WorkflowDto) {
+    assertCan(actor, 'workflows.manage');
+    const current = await this.prisma.workflowCategory.findFirst({
+      where: { companyId: actor.companyId, OR: [{ id }, { name: id }] },
+    });
+    if (!current) throw new NotFoundException('Бизнес-процесс не найден');
+
+    const nextName = (dto.title ?? dto.name)?.trim();
+    const cleaned = dto.statuses ? dto.statuses.map((s) => s.trim()).filter(Boolean) : undefined;
+    if (cleaned && cleaned.length < 2) {
+      throw new BadRequestException('В процессе нужно минимум два статуса');
+    }
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      if (cleaned) {
+        await tx.task.updateMany({ where: { categoryId: current.id }, data: { workflowStatusId: null } });
+        await tx.workflowStatus.deleteMany({ where: { categoryId: current.id } });
+      }
+      return tx.workflowCategory.update({
+        where: { id: current.id },
+        data: {
+          ...(nextName ? { name: nextName } : {}),
+          ...(dto.color !== undefined ? { color: dto.color.trim() || current.color } : {}),
+          ...(dto.sortOrder !== undefined ? { sortOrder: dto.sortOrder } : {}),
+          ...(cleaned
+            ? {
+                statuses: {
+                  create: cleaned.map((statusName, idx) => ({
+                    name: statusName,
+                    sortOrder: idx,
+                    isInitial: idx === 0,
+                    isDone: idx === cleaned.length - 1,
+                  })),
+                },
+              }
+            : {}),
+        },
+        include: { statuses: { orderBy: { sortOrder: 'asc' } } },
+      });
+    });
+    return {
+      id: updated.id,
+      name: updated.name,
+      title: updated.name,
+      color: updated.color,
+      sortOrder: updated.sortOrder,
+      statuses: updated.statuses.map((s) => s.name),
+    };
+  }
+
+  async deleteWorkflow(actor: AuthPayload, id: string) {
+    assertCan(actor, 'workflows.manage');
+    const current = await this.prisma.workflowCategory.findFirst({
+      where: { companyId: actor.companyId, id },
+    });
+    if (!current) throw new NotFoundException('Бизнес-процесс не найден');
+    await this.prisma.$transaction(async (tx) => {
+      await tx.task.updateMany({
+        where: { categoryId: current.id },
+        data: { categoryId: null, workflowStatusId: null },
+      });
+      await tx.workflowCategory.delete({ where: { id: current.id } });
+    });
+    return { id: current.id };
+  }
+
+  async brief(actor: AuthPayload) {
+    assertCan(actor, 'directory.view');
+    let row = await this.prisma.briefTemplate.findFirst({
+      where: { companyId: actor.companyId },
+      orderBy: { createdAt: 'asc' },
+      include: { questions: { orderBy: { sortOrder: 'asc' } } },
+    });
+    if (!row) {
+      row = await this.prisma.briefTemplate.create({
+        data: {
+          companyId: actor.companyId,
+          title: 'Шаблон брифа агентства',
+          questions: {
+            create: DEFAULT_BRIEF_QUESTIONS.map((item, idx) => ({
+              question: item.question,
+              description: item.description,
+              fieldType: item.fieldType,
+              options: item.options,
+              sortOrder: idx,
+              isRequired: false,
+            })),
+          },
+        },
+        include: { questions: { orderBy: { sortOrder: 'asc' } } },
+      });
+    }
+    return this.presentBrief(row);
+  }
+
+  async saveBrief(actor: AuthPayload, dto: SaveBriefDto) {
+    assertCan(actor, 'brief.manage');
+    let current = await this.prisma.briefTemplate.findFirst({
+      where: { companyId: actor.companyId },
+      orderBy: { createdAt: 'asc' },
+    });
+    if (!current) {
+      current = await this.prisma.briefTemplate.create({
+        data: { companyId: actor.companyId, title: dto.title?.trim() || 'Шаблон брифа агентства' },
+      });
+    }
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await tx.briefQuestionTemplate.deleteMany({ where: { briefTemplateId: current!.id } });
+      return tx.briefTemplate.update({
+        where: { id: current!.id },
+        data: {
+          ...(dto.title?.trim() ? { title: dto.title.trim() } : {}),
+          questions: {
+            create: dto.questions.map((item, idx) => ({
+              question: item.question.trim(),
+              description: item.description?.trim() || null,
+              fieldType: item.fieldType,
+              options: item.options?.map((o) => o.trim()).filter(Boolean) ?? [],
+              sortOrder: idx,
+              isRequired: Boolean(item.isRequired),
+            })),
+          },
+        },
+        include: { questions: { orderBy: { sortOrder: 'asc' } } },
+      });
+    });
+    return this.presentBrief(updated);
+  }
+
+  private presentBrief(row: {
+    id: string;
+    title: string;
+    questions: Array<{
+      id: string;
+      question: string;
+      description: string | null;
+      fieldType: BriefFieldType;
+      options: Prisma.JsonValue | null;
+      isRequired: boolean;
+    }>;
+  }) {
+    return {
+      id: row.id,
+      title: row.title,
+      questions: row.questions.map((q) => {
+        const opts = Array.isArray(q.options) ? q.options.filter((item): item is string => typeof item === 'string') : [];
+        return {
+          id: q.id,
+          question: q.question,
+          description: q.description ?? '',
+          fieldType: q.fieldType === BriefFieldType.SELECT ? BriefFieldType.RADIO : q.fieldType,
+          options: opts,
+          isRequired: q.isRequired,
+        };
+      }),
+    };
   }
 }

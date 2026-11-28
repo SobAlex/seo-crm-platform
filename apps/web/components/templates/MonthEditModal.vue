@@ -1,10 +1,11 @@
 <script setup lang="ts">
 // Окно «Редактировать месячный план» (#month-edit-modal): задачи плана подгружаются из карточки.
-import { TASKS, TIP_MANAGE, count, type PlanDraft } from '~/types/templates'
+import { TASKS, TIP_MANAGE, count, type PlanDraft, type Roadmap } from '~/types/templates'
 
 const props = defineProps<{
   modelValue: boolean
   typeOptions: { value: string; label: string }[]
+  roadmaps: Roadmap[]
   plan: PlanDraft | null
 }>()
 const emit = defineEmits<{
@@ -31,10 +32,7 @@ function submit() {
     return
   }
   const name = d.name.trim() || 'Месячный план'
-  const typeName = props.typeOptions.find(o => o.value === d.type)?.label ?? ''
   emit('saved', { ...d, name, items: d.items.map(i => ({ ...i })) })
-  open.value = false
-  notify(`План сохранён: ${name} · ${typeName} · ${count(d.items.length, TASKS)}`)
 }
 </script>
 
@@ -48,6 +46,6 @@ function submit() {
     manual
     @submit="submit"
   >
-    <TemplatesPlanEditor v-model:draft="draft" :type-options="typeOptions" />
+    <TemplatesPlanEditor v-model:draft="draft" :type-options="typeOptions" :roadmaps="roadmaps" />
   </UiSheet>
 </template>

@@ -1,13 +1,15 @@
 <script setup lang="ts">
 // client.html → Сетка 2 (Split): шапка клиента и сводка сверху, проекты / история / комментарии слева, бриф / контакты / документы справа.
-import { shortName } from '~/constants/directory'
-import { clientMono, type ClientUpdated } from '~/types/clients'
+import { clientMono, type ClientBriefSummary, type ClientUpdated } from '~/types/clients'
+import { commentDraftToText, mapApiCommentRow, type ApiCommentPayload, type CommentDraft, type TaskComment } from '~/types/task'
 
-definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'pm', 'employee'] })
+definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'pm'] })
 useHead({ title: 'Клиент — SEO Control' })
 
 const { can, user } = useRole()
 const notify = useNotify()
+const { confirm } = useConfirm()
+const { highlightedCommentId, focusHashComment } = useCommentHighlight()
 
 const route = useRoute()
 const crumbName = ref('Клиент')
@@ -21,35 +23,127 @@ const PROJECT_TIP = 'Создание проектов доступно мене
 const INVITE_TIP = 'Приглашать в портал может владелец или руководитель отдела'
 
 const client = ref({
+  id: '',
   name: '',
-  meta: '',
-  rate: ''
+  meta: ''
 })
 const logo = ref('')
 const mono = computed(() => clientMono(client.value.name || 'Клиент', 'КЛ'))
 const projects = ref<{ id: string; name: string; site: string; status: { label: string; badge: string; dot: string }; fee: string }[]>([])
-onMounted(async () => {
+
+interface ClientContactRow { id: string; name: string; position: string; email: string; phone: string; isPrimary: boolean }
+const contacts = ref<ClientContactRow[]>([])
+const contactModalOpen = ref(false)
+const contactEditingId = ref<string | null>(null)
+const contactForm = ref({ name: '', position: '', email: '', phone: '' })
+const contactSaving = ref(false)
+
+function openAddContact() {
+  contactEditingId.value = null
+  contactForm.value = { name: '', position: '', email: '', phone: '' }
+  contactModalOpen.value = true
+}
+function openEditContact(c: ClientContactRow) {
+  contactEditingId.value = c.id
+  contactForm.value = { name: c.name, position: c.position, email: c.email, phone: c.phone }
+  contactModalOpen.value = true
+}
+async function saveContact() {
+  if (!contactForm.value.name.trim()) {
+    notify('Укажите имя контакта', 'error')
+    return
+  }
+  contactSaving.value = true
+  try {
+    const id = String(route.params.id)
+    const body = {
+      name: contactForm.value.name.trim(),
+      position: contactForm.value.position.trim() || undefined,
+      email: contactForm.value.email.trim() || undefined,
+      phone: contactForm.value.phone.trim() || undefined
+    }
+    if (contactEditingId.value) {
+      const saved = await $fetch<{ id: string; name: string; position: string | null; email: string | null; phone: string | null; isPrimary: boolean }>(
+        `/api/clients/${id}/contacts/${contactEditingId.value}`,
+        { method: 'PUT', credentials: 'include', body }
+      )
+      const idx = contacts.value.findIndex(x => x.id === saved.id)
+      const next: ClientContactRow = { id: saved.id, name: saved.name, position: saved.position || '', email: saved.email || '', phone: saved.phone || '', isPrimary: saved.isPrimary }
+      if (idx >= 0) contacts.value[idx] = next
+      notify('Контакт обновлён', 'success')
+    } else {
+      const saved = await $fetch<{ id: string; name: string; position: string | null; email: string | null; phone: string | null; isPrimary: boolean }>(
+        `/api/clients/${id}/contacts`,
+        { method: 'POST', credentials: 'include', body }
+      )
+      contacts.value.push({ id: saved.id, name: saved.name, position: saved.position || '', email: saved.email || '', phone: saved.phone || '', isPrimary: saved.isPrimary })
+      notify('Контакт добавлен', 'success')
+    }
+    contactModalOpen.value = false
+    await loadClient()
+  } catch (error) {
+    notify(apiErrorMessage(error), 'error')
+  } finally {
+    contactSaving.value = false
+  }
+}
+async function removeContact(contactId: string) {
+  const target = contacts.value.find(c => c.id === contactId)
+  if (!(await confirm({ title: 'Удалить контакт?', text: target?.name || 'Контакт будет удалён из карточки клиента', ok: 'Удалить', toast: false }))) return
+  try {
+    await $fetch(`/api/clients/${route.params.id}/contacts/${contactId}`, { method: 'DELETE', credentials: 'include' })
+    contacts.value = contacts.value.filter(c => c.id !== contactId)
+    notify('Контакт удалён', 'success')
+    await loadClient()
+  } catch (error) {
+    notify(apiErrorMessage(error), 'error')
+  }
+}
+
+interface ClientDocRow {
+  id: string
+  title: string
+  originalName: string
+  url: string
+  size: number
+  mimeType: string
+  createdAt: string
+}
+const docs = ref<ClientDocRow[]>([])
+
+async function loadClient() {
   const id = String(route.params.id)
   try { logo.value = localStorage.getItem(`seo_client_logo_${id}`) || '' } catch { /* ignore */ }
   try {
     const row = await $fetch<{
+      id: string
       name: string
       inn: string | null
       city: string | null
       since: string
-      ratePerHour: number | null
       contactPerson: string
       contactPosition: string
       email: string
       phone: string
-      projects: { id: string; name: string; site: string; status: string }[]
+      brief: ClientBriefSummary
+      contacts: { id: string; name: string; position: string | null; email: string | null; phone: string | null; isPrimary: boolean }[]
+      projects: { id: string; name: string; site: string; status: string; monthlyBudget?: number | null }[]
+      documents?: ClientDocRow[]
+      comments?: ApiCommentPayload[]
     }>(`/api/clients/${id}`, { credentials: 'include' })
+    client.value.id = row.id
     client.value.name = row.name
+    clientBrief.value = row.brief || { id: null, status: null, state: 'none', publicToken: null }
     crumbName.value = row.name.replace(/^ООО |^АО |^ИП /, '')
     client.value.meta = [row.inn ? `ИНН ${row.inn}` : '', row.city || '', row.since].filter(Boolean).join(' · ')
-    if (row.ratePerHour != null) client.value.rate = row.ratePerHour.toLocaleString('ru-RU')
-    if (row.contactPerson) {
-      contacts.value.splice(0, contacts.value.length, { name: row.contactPerson, post: row.contactPosition || '', email: row.email, phone: row.phone || '' })
+    docs.value = row.documents || []
+    comments.value = (row.comments ?? []).map(c => mapApiCommentRow(c, user.value.name))
+    if (row.contacts && row.contacts.length) {
+      contacts.value = row.contacts.map(c => ({
+        id: c.id, name: c.name, position: c.position || '', email: c.email || '', phone: c.phone || '', isPrimary: c.isPrimary
+      }))
+    } else if (row.contactPerson) {
+      contacts.value = [{ id: 'primary', name: row.contactPerson, position: row.contactPosition || '', email: row.email, phone: row.phone || '', isPrimary: true }]
     } else {
       contacts.value = []
     }
@@ -60,82 +154,168 @@ onMounted(async () => {
       status: project.status === 'active'
         ? { label: 'Активен', badge: 'bg-emerald-50 text-emerald-700', dot: 'bg-emerald-600' }
         : { label: 'На паузе', badge: 'bg-zinc-100 text-zinc-700', dot: 'bg-zinc-500' },
-      fee: '—'
+      fee: Number(project.monthlyBudget) > 0 ? fmtMoney(project.monthlyBudget) : '—'
     }))
+    if (route.hash.startsWith('#comment-')) {
+      void focusHashComment()
+    }
   } catch {
     client.value.name = 'Клиент не найден'
     crumbName.value = 'Не найден'
     projects.value = []
+    docs.value = []
+    comments.value = []
   }
-})
+}
+onMounted(loadClient)
 
-const HISTORY: { text: string; date: string }[] = []
-
-// Лента комментариев (data-thread).
-const comments = ref<{ initials: string; name: string; time: string; text: string }[]>([])
-const draft = ref('')
-const draftBox = ref<HTMLElement | null>(null)
-function sendComment() {
-  const text = draft.value.trim()
-  if (!text) {
-    draftBox.value?.querySelector('textarea')?.focus()
-    notify('Напишите комментарий')
-    return
+// Лента комментариев клиента из PostgreSQL (ClientComment) с файлами и deep links.
+const comments = ref<TaskComment[]>([])
+async function onSendComment(d: CommentDraft) {
+  const text = (d.html || '').trim() || commentDraftToText(d, d.files.length ? 'Вложение' : '')
+  const attachments = d.files
+    .filter(f => f.url)
+    .map(f => ({ name: f.name, url: f.url!, size: f.size, mimeType: f.mimeType }))
+  if (!text && !attachments.length) return
+  const id = client.value.id || String(route.params.id)
+  try {
+    const saved = await $fetch<ApiCommentPayload>(`/api/clients/${id}/comments`, {
+      method: 'POST',
+      credentials: 'include',
+      body: { text, attachments }
+    })
+    comments.value.push(mapApiCommentRow(saved, user.value.name))
+    notify('Комментарий добавлен', 'success')
+  } catch (error) {
+    notify(apiErrorMessage(error), 'error')
   }
-  const now = new Date()
-  comments.value.unshift({
-    initials: user.value.initials,
-    name: shortName(user.value.name),
-    time: String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0'),
-    text
-  })
-  draft.value = ''
-  notify('Комментарий добавлен')
 }
-
-const contacts = ref<{ name: string; post: string; email: string; phone: string }[]>([])
-const docs = ref<string[]>([])
-
-// Бриф: «Холод» — заполнен; состояние «отправлен» оставлено для других клиентов.
-const briefState = ref<'filled' | 'sent'>('filled')
-const BRIEF_LINK = ''
-function copyBriefLink() {
-  navigator.clipboard?.writeText(BRIEF_LINK).catch(() => {})
-  notify('Ссылка на бриф скопирована', 'success')
-}
-
-// data-attach: выбор файла, тост; в «Документах» файл добавляется в список.
-const picker = ref<HTMLInputElement | null>(null)
-const attachTarget = ref<'thread' | 'docs'>('thread')
-function attach(target: 'thread' | 'docs', accept = '') {
-  if (!picker.value) return
-  attachTarget.value = target
-  picker.value.accept = accept
-  picker.value.click()
-}
-function onPicked() {
-  const f = picker.value?.files?.[0]
-  if (!f) return
-  notify(`Файл «${f.name}» прикреплён`)
-  if (attachTarget.value === 'docs') docs.value.push(f.name)
-  picker.value!.value = ''
-}
-
-// Окна.
-const briefOpen = ref(false)
-const inviteOpen = ref(false)
-const editOpen = ref(false)
-const projectOpen = ref(false)
 
 function onUpdated(c: ClientUpdated) {
   client.value.name = c.name
-  client.value.meta = `ИНН ${c.inn} · ${c.city} · в базе с 01.05.2025`
-  if (c.rate) client.value.rate = (+c.rate).toLocaleString('ru-RU')
-  const next = { name: c.contact, post: c.post || '', email: c.email, phone: c.phone || '' }
-  if (contacts.value[0]) contacts.value.splice(0, 1, next)
-  else contacts.value = [next]
   if (c.logo) logo.value = c.logo
+  void loadClient()
 }
+
+// Бриф клиента из PostgreSQL (ClientBrief).
+const origin = useRequestURL().origin
+const clientBrief = ref<ClientBriefSummary>({ id: null, status: null, state: 'none', publicToken: null })
+const briefCreating = ref(false)
+const briefSendingEmail = ref(false)
+const primaryContact = computed(() => contacts.value.find(c => c.isPrimary) || contacts.value[0] || null)
+const primaryEmail = computed(() => primaryContact.value?.email?.trim() || '')
+const briefLink = computed(() =>
+  clientBrief.value.publicToken ? `${origin}/brief-form/${clientBrief.value.publicToken}` : ''
+)
+const briefCompletedLabel = computed(() => {
+  if (!clientBrief.value.completedAt) return clientBrief.value.fullDate || clientBrief.value.date || ''
+  return fmtDate(clientBrief.value.completedAt, '')
+})
+
+async function copyBriefLink() {
+  if (!briefLink.value) return
+  try { await navigator.clipboard?.writeText(briefLink.value) } catch { /* ignore */ }
+  if (clientBrief.value.id && clientBrief.value.status === 'DRAFT') {
+    try {
+      await $fetch(`/api/briefs/${clientBrief.value.id}/send`, { method: 'POST', credentials: 'include' })
+      clientBrief.value.status = 'SENT'
+      clientBrief.value.state = 'sent'
+    } catch { /* ignore */ }
+  }
+  notify('Ссылка на анкету скопирована', 'success')
+}
+
+async function sendBriefByEmail() {
+  if (!clientBrief.value.id || !can('client.manage')) return
+  if (!primaryEmail.value) {
+    notify('Укажите email основного контакта клиента', 'error')
+    return
+  }
+  briefSendingEmail.value = true
+  try {
+    const res = await $fetch<{ status: 'DRAFT' | 'SENT' | 'COMPLETED'; sentToEmail: string }>(
+      `/api/briefs/${clientBrief.value.id}/send-email`,
+      {
+        method: 'POST',
+        credentials: 'include',
+        body: { email: primaryEmail.value }
+      }
+    )
+    clientBrief.value.status = res.status
+    clientBrief.value.state = res.status === 'COMPLETED' ? 'filled' : 'sent'
+    notify('Ссылка на бриф отправлена', 'success')
+  } catch (error) {
+    notify(apiErrorMessage(error), 'error')
+  } finally {
+    briefSendingEmail.value = false
+  }
+}
+
+async function createClientBrief() {
+  if (!can('client.manage')) return
+  briefCreating.value = true
+  try {
+    const id = client.value.id || String(route.params.id)
+    const created = await $fetch<{ id: string; status: 'DRAFT' | 'SENT' | 'COMPLETED'; publicToken: string }>(
+      `/api/briefs/client/${id}`,
+      { method: 'POST', credentials: 'include' }
+    )
+    clientBrief.value = {
+      id: created.id,
+      status: created.status,
+      state: 'sent',
+      publicToken: created.publicToken
+    }
+    notify('Персональный бриф создан из шаблона агентства', 'success')
+  } catch (error) {
+    notify(apiErrorMessage(error), 'error')
+  } finally {
+    briefCreating.value = false
+  }
+}
+
+import type { UploadedFilePayload } from '~/composables/useFileUpload'
+
+async function onDocumentsUploaded(files: UploadedFilePayload[]) {
+  const id = client.value.id || String(route.params.id)
+  for (const uploaded of files) {
+    try {
+      const saved = await $fetch<ClientDocRow>(`/api/clients/${id}/documents`, {
+        method: 'POST',
+        credentials: 'include',
+        body: {
+          title: uploaded.originalName,
+          originalName: uploaded.originalName,
+          url: uploaded.url,
+          mimeType: uploaded.mimeType,
+          size: uploaded.size
+        }
+      })
+      docs.value.unshift(saved)
+      notify(`Документ «${saved.originalName}» загружен`, 'success')
+    } catch (error) {
+      notify(apiErrorMessage(error), 'error')
+    }
+  }
+}
+
+async function removeDoc(docId: string) {
+  const target = docs.value.find(d => d.id === docId)
+  if (!(await confirm({ title: 'Удалить документ?', text: target?.originalName || target?.title || 'Файл будет удалён без возможности восстановления', ok: 'Удалить', toast: false }))) return
+  const id = client.value.id || String(route.params.id)
+  try {
+    await $fetch(`/api/clients/${id}/documents/${docId}`, { method: 'DELETE', credentials: 'include' })
+    docs.value = docs.value.filter(d => d.id !== docId)
+    notify('Документ удалён', 'success')
+  } catch (error) {
+    notify(apiErrorMessage(error), 'error')
+  }
+}
+
+// Окна.
+const inviteOpen = ref(false)
+const editOpen = ref(false)
+const projectOpen = ref(false)
 
 const TD = 'md:px-3 md:py-3 lg:py-4 text-sm min-w-0 before:block before:text-[11px] before:text-zinc-500 before:mb-0.5 before:content-[attr(data-label)] md:before:hidden'
 const DOC_ICON = 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z'
@@ -148,9 +328,6 @@ const DOC_ICON = 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01
     </template>
 
     <template #actions>
-      <AccessGate :allowed="can('client.manage')" :tip="MANAGE_TIP">
-        <UButton color="white" class="rounded-full hidden sm:inline-flex" :disabled="!can('client.manage')" :data-deny-tip="MANAGE_TIP" @click="briefOpen = true">Отправить бриф</UButton>
-      </AccessGate>
       <AccessGate :allowed="can('users.invite')" :tip="INVITE_TIP">
         <UButton color="white" class="rounded-full hidden md:inline-flex" :disabled="!can('users.invite')" :data-deny-tip="INVITE_TIP" @click="inviteOpen = true">Пригласить в портал</UButton>
       </AccessGate>
@@ -173,32 +350,18 @@ const DOC_ICON = 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01
         <div>
           <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
             <h2 class="text-2xl lg:text-3xl font-semibold tracking-tight">{{ client.name }}</h2>
-            <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 whitespace-nowrap"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500" />Активный</span>
+            <SharedStatusBadge label="Активный" tone="emerald" />
           </div>
           <p class="text-sm text-zinc-500 mt-1">{{ client.meta }}</p>
         </div>
       </div>
-
-      <section class="grid grid-cols-2 gap-3 lg:gap-4">
-        <div class="bg-white rounded-2xl shadow-card p-4 lg:p-5">
-          <div class="text-xs font-medium text-zinc-500 mb-2">Проектов</div>
-          <a href="#client-projects" class="inline-flex items-baseline gap-2 group">
-            <span class="text-2xl font-semibold tracking-tight tabular-nums">2</span>
-            <span class="text-xs text-zinc-500 group-hover:text-zinc-900 group-hover:underline">1 активный · 1 на запуске</span>
-          </a>
-        </div>
-        <div v-if="can('finance.fee.view')" class="bg-white rounded-2xl shadow-card p-4 lg:p-5">
-          <div class="text-xs font-medium text-zinc-500 mb-2">Ставка</div>
-          <div class="text-2xl font-semibold tracking-tight tabular-nums"><span>{{ client.rate }}</span> <span class="text-sm font-normal text-zinc-500">₽/ч</span></div>
-        </div>
-      </section>
     </template>
 
     <section id="client-projects" class="bg-white rounded-2xl shadow-card overflow-hidden scroll-mt-20">
       <div class="px-4 lg:px-6 py-4 flex items-center justify-between gap-3">
         <div class="min-w-0">
           <h3 class="text-sm font-semibold tracking-tight">Проекты клиента</h3>
-          <p class="text-xs text-zinc-500 mt-0.5">2 сайта</p>
+          <p class="text-xs text-zinc-500 mt-0.5">{{ projects.length }} {{ plural(projects.length, ['сайт', 'сайта', 'сайтов']) }}</p>
         </div>
         <AccessGate :allowed="can('project.create')" :tip="PROJECT_TIP">
           <UButton :disabled="!can('project.create')" :data-deny-tip="PROJECT_TIP" class="gap-1.5" @click="projectOpen = true">+ Новый проект</UButton>
@@ -210,7 +373,7 @@ const DOC_ICON = 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01
             <tr class="border-b border-zinc-100">
               <th class="text-left text-xs font-medium text-zinc-500 px-4 lg:px-6 py-3">Проект</th>
               <th class="text-left text-xs font-medium text-zinc-500 px-3 py-3">Статус</th>
-              <th v-if="can('finance.fee.view')" class="text-right text-xs font-medium text-zinc-500 px-4 lg:px-6 py-3">Чек</th>
+              <th class="text-right text-xs font-medium text-zinc-500 px-4 lg:px-6 py-3">Чек</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-zinc-100 block md:table-row-group">
@@ -220,122 +383,150 @@ const DOC_ICON = 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01
                 <div class="text-xs text-zinc-500 mt-0.5">{{ p.site }}</div>
               </td>
               <td data-label="Статус" :class="TD">
-                <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium whitespace-nowrap" :class="p.status.badge"><span class="w-1.5 h-1.5 rounded-full" :class="p.status.dot" />{{ p.status.label }}</span>
+                <SharedStatusBadge :label="p.status.label" :badge-class="p.status.badge" :dot-class="p.status.dot" />
               </td>
-              <td v-if="can('finance.fee.view')" data-label="Чек" :class="[TD, 'md:px-4 lg:px-6 md:text-right whitespace-nowrap tabular-nums']">{{ p.fee }}</td>
+              <td data-label="Чек" :class="[TD, 'md:px-4 lg:px-6 md:text-right whitespace-nowrap tabular-nums']">{{ p.fee }}</td>
             </tr>
           </tbody>
         </table>
       </div>
     </section>
 
-    <section class="bg-white rounded-2xl shadow-card overflow-hidden">
-      <div class="px-4 lg:px-6 py-4">
-        <h3 class="text-sm font-semibold tracking-tight">История взаимодействия</h3>
+    <section id="comments" class="bg-white rounded-2xl shadow-card overflow-hidden">
+      <div class="px-4 lg:px-6 py-4 flex items-center justify-between gap-3">
+        <h3 class="text-sm font-semibold tracking-tight">Комментарии <span class="font-normal text-zinc-400">(история взаимодействия)</span></h3>
+        <span class="text-xs text-zinc-500 shrink-0">{{ comments.length }} {{ plural(comments.length, ['сообщение', 'сообщения', 'сообщений']) }}</span>
       </div>
-      <ul class="divide-y divide-zinc-100 border-t border-zinc-100 text-sm">
-        <li v-for="h in HISTORY" :key="h.date" class="px-4 lg:px-6 py-3 flex items-center justify-between gap-3">
-          <span>{{ h.text }}</span>
-          <span class="text-xs text-zinc-500 tabular-nums shrink-0">{{ h.date }}</span>
-        </li>
-      </ul>
-    </section>
-
-    <section class="bg-white rounded-2xl shadow-card overflow-hidden">
-      <div class="px-4 lg:px-6 py-4 flex items-center justify-between">
-        <h3 class="text-sm font-semibold tracking-tight">Комментарии</h3>
-        <span class="text-xs text-zinc-500">{{ comments.length }} {{ plural(comments.length, ['сообщение', 'сообщения', 'сообщений']) }}</span>
-      </div>
-      <ul class="divide-y divide-zinc-100 border-t border-zinc-100">
-        <li v-for="m in comments" :key="`${m.time}-${m.text}`" class="p-4 lg:p-5">
-          <div class="flex gap-3">
-            <span class="w-8 h-8 shrink-0 rounded-full bg-zinc-900 text-white text-[10px] font-semibold flex items-center justify-center">{{ m.initials }}</span>
-            <div class="flex-1 min-w-0">
-              <div class="flex flex-wrap items-baseline gap-x-2 mb-1">
-                <span class="text-sm font-medium">{{ m.name }}</span>
-                <span class="text-xs text-zinc-500">{{ m.time }}</span>
-              </div>
-              <p class="text-sm text-zinc-600 whitespace-pre-line">{{ m.text }}</p>
-            </div>
-          </div>
-        </li>
+      <p v-if="!comments.length" class="px-4 lg:px-6 py-5 border-t border-zinc-100 text-xs text-zinc-500">Комментариев пока нет</p>
+      <ul v-else class="divide-y divide-zinc-100 border-t border-zinc-100">
+        <CommonFeedMessage v-for="m in comments" :key="m.id" :c="m" :highlighted="highlightedCommentId === m.id" />
       </ul>
 
-      <div class="border-t border-zinc-100 p-4 lg:p-5 bg-zinc-50">
-        <div ref="draftBox"><UTextarea v-model="draft" :rows="3" resize size="md" placeholder="Написать комментарий..." textarea-class="bg-white" /></div>
-        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mt-3">
-          <UButton color="white" size="md" class="rounded-full justify-center gap-2" @click="attach('thread')">
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" /></svg>
-            Прикрепить файл
-          </UButton>
-          <UButton class="justify-center" @click="sendComment">Отправить</UButton>
-        </div>
-      </div>
+      <CommonRichComposer
+        :can-write="true"
+        :show-report-toggle="false"
+        :show-time="false"
+        @send="onSendComment"
+      />
     </section>
 
     <template #aside>
       <section class="bg-white rounded-2xl shadow-card overflow-hidden">
         <div class="px-4 lg:px-6 py-4 flex items-center justify-between gap-3">
-          <h3 class="text-sm font-semibold tracking-tight">Бриф</h3>
-          <AccessGate :allowed="can('client.manage')" :tip="MANAGE_TIP">
-            <button type="button" :disabled="!can('client.manage')" :data-deny-tip="MANAGE_TIP" class="text-xs text-zinc-500 hover:text-zinc-900 transition shrink-0 disabled:opacity-50" @click="briefOpen = true">Отправить ещё</button>
-          </AccessGate>
+          <h3 class="text-sm font-semibold tracking-tight">Бриф клиента</h3>
         </div>
         <div class="px-4 lg:px-6 pb-5 space-y-4 border-t border-zinc-100 pt-4">
-          <div v-show="briefState === 'filled'" class="space-y-4">
-            <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 whitespace-nowrap"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500" />Заполнен 03.05.2025</span>
-            <p class="text-xs text-zinc-500">Заполнил: Сергей Волков (Директор по маркетингу)</p>
-            <UButton to="/brief?client=holod" color="black" block class="rounded-full">Посмотреть ответы клиента</UButton>
-          </div>
-          <div v-show="briefState === 'sent'" class="space-y-4">
-            <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-amber-50 text-amber-700 whitespace-nowrap"><span class="w-1.5 h-1.5 rounded-full bg-amber-500" />Отправлен 12.06.2025</span>
-            <div class="flex items-center gap-2">
-              <UInput :model-value="BRIEF_LINK" readonly aria-label="Ссылка на бриф" class="flex-1 min-w-0" input-class="text-zinc-700 tabular-nums truncate" />
-              <UButton color="white" class="rounded-full shrink-0 px-3" @click="copyBriefLink">Скопировать ссылку</UButton>
+          <div v-if="clientBrief.status === 'COMPLETED' && clientBrief.id" class="space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <SharedStatusBadge label="Заполнен" tone="emerald" />
+              <span v-if="briefCompletedLabel" class="text-xs text-zinc-500 tabular-nums">{{ briefCompletedLabel }}</span>
             </div>
+            <UButton :to="`/brief/${clientBrief.id}`" color="black" block class="rounded-full">Посмотреть ответы</UButton>
+          </div>
+          <div v-else-if="(clientBrief.status === 'DRAFT' || clientBrief.status === 'SENT') && clientBrief.publicToken" class="space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <SharedStatusBadge
+                :label="clientBrief.status === 'SENT' ? 'Отправлен' : 'Черновик'"
+                :tone="clientBrief.status === 'SENT' ? 'amber' : 'zinc'"
+              />
+              <NuxtLink :to="`/brief-form/${clientBrief.publicToken}`" target="_blank" class="text-xs text-accent hover:underline">Открыть анкету ↗</NuxtLink>
+            </div>
+            <UInput :model-value="briefLink" readonly aria-label="Ссылка на бриф" input-class="bg-zinc-50 text-zinc-600 font-mono text-xs truncate" />
+            <p v-if="primaryEmail" class="text-[11px] text-zinc-500 truncate">Контакт: {{ primaryEmail }}</p>
+            <div class="grid grid-cols-1 gap-2">
+              <AccessGate :allowed="can('client.manage') && Boolean(primaryEmail)" :tip="primaryEmail ? MANAGE_TIP : 'Укажите email контакта клиента'" block>
+                <UButton color="black" block class="rounded-full" :loading="briefSendingEmail" :disabled="!can('client.manage') || !primaryEmail" @click="sendBriefByEmail">
+                  Отправить на почту
+                </UButton>
+              </AccessGate>
+              <UButton color="white" block class="rounded-full" @click="copyBriefLink">Скопировать ссылку на анкету</UButton>
+            </div>
+          </div>
+          <div v-else class="space-y-3">
+            <p class="text-xs text-zinc-500">Персональный бриф ещё не создан для этого клиента.</p>
             <AccessGate :allowed="can('client.manage')" :tip="MANAGE_TIP" block>
-              <UButton color="white" block class="rounded-full" :disabled="!can('client.manage')" :data-deny-tip="MANAGE_TIP" @click="notify('Напоминание отправлено', 'success')">Напомнить клиенту</UButton>
+              <UButton color="white" block class="rounded-full" :loading="briefCreating" :disabled="!can('client.manage')" :data-deny-tip="MANAGE_TIP" @click="createClientBrief">Создать бриф из шаблона</UButton>
             </AccessGate>
           </div>
         </div>
       </section>
 
       <section class="bg-white rounded-2xl shadow-card overflow-hidden">
-        <div class="px-4 lg:px-6 py-4">
+        <div class="px-4 lg:px-6 py-4 flex items-center justify-between gap-2">
           <h3 class="text-sm font-semibold tracking-tight">Контакты</h3>
+          <AccessGate :allowed="can('client.manage')" :tip="MANAGE_TIP">
+            <button type="button" :disabled="!can('client.manage')" class="text-xs text-zinc-500 hover:text-zinc-900 transition" @click="openAddContact">+ Контакт</button>
+          </AccessGate>
         </div>
-        <ul class="divide-y divide-zinc-100 border-t border-zinc-100 text-sm">
-          <li v-for="(p, i) in contacts" :key="i" class="p-4 lg:p-5">
-            <div class="font-medium">{{ p.name }}</div>
-            <div class="text-xs text-zinc-500 mt-0.5">{{ p.post }}</div>
-            <div class="mt-3 text-sm text-zinc-700">{{ p.email }}</div>
-            <div v-if="p.phone" class="text-sm text-zinc-700">{{ p.phone }}</div>
+        <p v-if="!contacts.length" class="px-4 lg:px-6 py-5 border-t border-zinc-100 text-xs text-zinc-500">Контактов пока нет</p>
+        <ul v-else class="divide-y divide-zinc-100 border-t border-zinc-100 text-sm">
+          <li v-for="p in contacts" :key="p.id" class="p-4 lg:p-5 flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <div class="font-medium">{{ p.name }}</div>
+              <div v-if="p.position" class="text-xs text-zinc-500 mt-0.5">{{ p.position }}</div>
+              <div v-if="p.email" class="mt-2 text-sm text-zinc-700">{{ p.email }}</div>
+              <div v-if="p.phone" class="text-sm text-zinc-700">{{ p.phone }}</div>
+            </div>
+            <div v-if="p.id !== 'primary'" class="flex items-center gap-2 shrink-0 text-xs text-zinc-400">
+              <button v-if="can('client.manage')" type="button" class="hover:text-zinc-900 transition" @click="openEditContact(p)">Изм.</button>
+              <button v-if="can('client.manage')" type="button" class="hover:text-red-600 transition" @click="removeContact(p.id)">Удал.</button>
+            </div>
           </li>
         </ul>
       </section>
+
+      <UiSheet
+        v-model="contactModalOpen"
+        :title="contactEditingId ? 'Редактировать контакт' : 'Новый контакт'"
+        :submit="contactSaving ? 'Сохранение…' : 'Сохранить'"
+        :submit-allowed="can('client.manage') && !contactSaving"
+        manual
+        @submit="saveContact"
+      >
+        <UiField label="Имя и фамилия" req><UInput v-model="contactForm.name" required /></UiField>
+        <UiField label="Должность"><UInput v-model="contactForm.position" /></UiField>
+        <UiField label="Email"><UInput v-model="contactForm.email" type="email" /></UiField>
+        <UiField label="Телефон"><UInput v-model="contactForm.phone" /></UiField>
+      </UiSheet>
 
       <section class="bg-white rounded-2xl shadow-card overflow-hidden">
         <div class="px-4 lg:px-6 py-4 flex items-center justify-between">
           <h3 class="text-sm font-semibold tracking-tight">Документы</h3>
           <AccessGate :allowed="can('client.manage')" :tip="MANAGE_TIP">
-            <button type="button" :disabled="!can('client.manage')" :data-deny-tip="MANAGE_TIP" class="text-xs text-zinc-500 hover:text-zinc-900 transition disabled:opacity-50" @click="attach('docs', '.pdf,.doc,.docx,.xlsx')">+ Загрузить</button>
+            <CommonFileUploader
+              accept=".pdf,.doc,.docx,.xls,.xlsx,.txt,.csv,.png,.jpg,.jpeg,.webp,.zip"
+              :disabled="!can('client.manage')"
+              :deny-tip="MANAGE_TIP"
+              @uploaded="onDocumentsUploaded"
+            />
           </AccessGate>
         </div>
-        <ul class="divide-y divide-zinc-100 border-t border-zinc-100 text-sm">
-          <li v-for="(d, i) in docs" :key="i" class="px-4 lg:px-6 py-3 flex items-center gap-3">
+        <p v-if="!docs.length" class="px-4 lg:px-6 py-5 border-t border-zinc-100 text-xs text-zinc-500">Документы ещё не загружены</p>
+        <ul v-else class="divide-y divide-zinc-100 border-t border-zinc-100 text-sm">
+          <li v-for="d in docs" :key="d.id" class="px-4 lg:px-6 py-3 flex items-center gap-3">
             <svg class="w-4 h-4 text-zinc-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" :d="DOC_ICON" /></svg>
-            <span class="truncate flex-1">{{ d }}</span>
+            <div class="min-w-0 flex-1">
+              <a :href="d.url" target="_blank" :download="d.originalName" class="block truncate font-medium text-zinc-800 hover:text-accent hover:underline">{{ d.originalName || d.title }}</a>
+              <div class="text-[11px] text-zinc-400 tabular-nums">{{ fmtFileSize(d.size) }}<span v-if="d.createdAt"> · {{ fmtDate(d.createdAt, '') }}</span></div>
+            </div>
+            <div class="flex items-center gap-2 shrink-0 text-xs text-zinc-400">
+              <a :href="d.url" target="_blank" :download="d.originalName" class="hover:text-zinc-900 transition">Скачать</a>
+              <button v-if="can('client.manage')" type="button" class="hover:text-red-600 transition" @click="removeDoc(d.id)">Удал.</button>
+            </div>
           </li>
         </ul>
       </section>
     </template>
 
     <template #bottom>
-      <input ref="picker" type="file" class="hidden" @change="onPicked">
-      <ModalsBriefSend v-model="briefOpen" prefill-client="holod" />
-      <ModalsClientInvite v-model="inviteOpen" prefill-client="holod" />
+      <ModalsClientInvite
+        v-model="inviteOpen"
+        :prefill-client="client.id || String(route.params.id || '')"
+        :prefill-email="primaryEmail"
+        :prefill-contact="primaryContact?.name || ''"
+      />
       <ModalsClientEdit v-model="editOpen" @updated="onUpdated" />
-      <ModalsProjectCreate v-model="projectOpen" prefill-client="holod" />
+      <ModalsProjectCreate v-model="projectOpen" :prefill-client="client.id || undefined" @created="loadClient" />
     </template>
   </PageSplit>
 </template>

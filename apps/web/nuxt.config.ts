@@ -12,6 +12,9 @@ export default defineNuxtConfig({
     preference: 'light',
     fallback: 'light'
   },
+  routeRules: {
+    '/uploads/**': { proxy: 'http://localhost:3001/uploads/**' }
+  },
   runtimeConfig: {
     public: {
       apiBase: 'http://localhost:3001'

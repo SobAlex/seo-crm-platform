@@ -28,6 +28,20 @@ export interface Service {
 
 export const SERVICE_IDS: ServiceId[] = ['yandex', 'google', 'callibri', 'amocrm']
 
+export const SERVICE_TO_ENUM: Record<ServiceId, string> = {
+  yandex: 'YANDEX_METRIKA',
+  google: 'GOOGLE_SEARCH_CONSOLE',
+  callibri: 'CALLIBRI',
+  amocrm: 'AMOCRM'
+}
+
+export const ENUM_TO_SERVICE: Record<string, ServiceId> = {
+  YANDEX_METRIKA: 'yandex',
+  GOOGLE_SEARCH_CONSOLE: 'google',
+  CALLIBRI: 'callibri',
+  AMOCRM: 'amocrm'
+}
+
 export const SERVICES: Record<ServiceId, Service> = {
   yandex: {
     name: 'Яндекс (Метрика и Вебмастер)', short: 'Яндекс', logo: 'Я', tone: 'bg-red-50 text-red-600',

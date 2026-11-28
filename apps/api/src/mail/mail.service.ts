@@ -9,16 +9,83 @@ export interface InviteMail {
   recipientName: string;
 }
 
+export interface BriefLinkMail {
+  briefUrl: string;
+  clientName: string;
+  companyName: string;
+  briefTitle: string;
+}
+
 @Injectable()
 export class MailService {
   private readonly logger = new Logger(MailService.name);
 
-  async sendInvite(to: string, data: InviteMail): Promise<void> {
+  async sendInvite(to: string, data: InviteMail): Promise<boolean> {
+    return this.sendHtmlMail({
+      to,
+      subject: `Приглашение в «${data.companyName}»`,
+      text: this.inviteText(data),
+      html: this.inviteHtml(data),
+      fallbackUrl: data.inviteUrl,
+      logContext: 'приглашение',
+    });
+  }
+
+  /** true, если SMTP принял письмо; при отсутствии SMTP или ошибке пишет [MailerDev] и возвращает false. */
+  async sendReportLink(to: string, reportUrl: string, title: string, companyName: string): Promise<boolean> {
+    const url = escapeHtml(reportUrl);
+    const html = this.cardLayout(
+      `<p style="margin:0 0 12px;font-size:16px;font-weight:600;">${escapeHtml(title)}</p>
+       <p style="margin:0 0 24px;font-size:15px;line-height:1.5;">Команда «${escapeHtml(companyName)}» подготовила ежемесячный отчёт по проекту.</p>
+       <p style="margin:0 0 24px;">
+         <a href="${url}" style="display:inline-block;background:#0071e3;color:#ffffff;text-decoration:none;font-size:15px;font-weight:600;padding:12px 20px;border-radius:999px;">Открыть отчёт</a>
+       </p>
+       <p style="margin:0;font-size:12px;line-height:1.5;color:#6b7280;">Если кнопка не открывается, перейдите по ссылке:<br><a href="${url}" style="color:#0071e3;">${url}</a></p>`,
+    );
+    return this.sendHtmlMail({
+      to,
+      subject: title,
+      text: `${companyName} отправил отчёт «${title}».\n\nОткрыть: ${reportUrl}`,
+      html,
+      fallbackUrl: reportUrl,
+      logContext: 'отчёт',
+    });
+  }
+
+  async sendBriefLink(to: string, data: BriefLinkMail): Promise<boolean> {
+    const url = escapeHtml(data.briefUrl);
+    const html = this.cardLayout(
+      `<p style="margin:0 0 12px;font-size:16px;font-weight:600;">${escapeHtml(data.briefTitle)}</p>
+       <p style="margin:0 0 8px;font-size:15px;line-height:1.5;">Агентство «${escapeHtml(data.companyName)}» подготовило персональный бриф для «${escapeHtml(data.clientName)}».</p>
+       <p style="margin:0 0 24px;font-size:15px;line-height:1.5;">Заполнение займёт 5–10 минут и не требует регистрации.</p>
+       <p style="margin:0 0 24px;">
+         <a href="${url}" style="display:inline-block;background:#0071e3;color:#ffffff;text-decoration:none;font-size:15px;font-weight:600;padding:12px 20px;border-radius:999px;">Заполнить бриф</a>
+       </p>
+       <p style="margin:0;font-size:12px;line-height:1.5;color:#6b7280;">Если кнопка не открывается, перейдите по ссылке:<br><a href="${url}" style="color:#0071e3;">${url}</a></p>`,
+    );
+    return this.sendHtmlMail({
+      to,
+      subject: `${data.briefTitle} — ${data.companyName}`,
+      text: `Агентство «${data.companyName}» просит заполнить бриф.\n\nЗаполнить бриф: ${data.briefUrl}`,
+      html,
+      fallbackUrl: data.briefUrl,
+      logContext: 'бриф',
+    });
+  }
+
+  private async sendHtmlMail(params: {
+    to: string;
+    subject: string;
+    text: string;
+    html: string;
+    fallbackUrl: string;
+    logContext: string;
+  }): Promise<boolean> {
     const host = process.env.SMTP_HOST?.trim();
     const user = process.env.SMTP_USER?.trim();
     if (!host || !user) {
-      this.devLog(to, data.inviteUrl);
-      return;
+      this.devLog(params.to, params.fallbackUrl, params.logContext);
+      return false;
     }
 
     try {
@@ -36,59 +103,26 @@ export class MailService {
       const from = process.env.SMTP_FROM?.trim() || user;
       await transporter.sendMail({
         from,
-        to,
-        subject: `Приглашение в «${data.companyName}»`,
-        text: this.text(data),
-        html: this.html(data),
+        to: params.to,
+        subject: params.subject,
+        text: params.text,
+        html: params.html,
       });
-      this.logger.log(`Приглашение отправлено на ${to}`);
-    } catch (error) {
-      const detail = error instanceof Error ? error.stack || error.message : String(error);
-      this.logger.error(`Не удалось отправить приглашение на ${to}: ${detail}`);
-      this.devLog(to, data.inviteUrl);
-    }
-  }
-
-  /** true, если SMTP принял письмо. false — очередь пишет безопасный fallback. */
-  async sendReportLink(to: string, reportUrl: string, title: string, companyName: string): Promise<boolean> {
-    const host = process.env.SMTP_HOST?.trim();
-    const user = process.env.SMTP_USER?.trim();
-    if (!host || !user) return false;
-
-    try {
-      const port = Number(process.env.SMTP_PORT) || 465;
-      const secure = process.env.SMTP_SECURE === 'true';
-      const transporter = nodemailer.createTransport({
-        host,
-        port,
-        secure,
-        auth: { user, pass: process.env.SMTP_PASS ?? '' },
-        connectionTimeout: 8000,
-        greetingTimeout: 8000,
-        socketTimeout: 8000,
-      });
-      const from = process.env.SMTP_FROM?.trim() || user;
-      await transporter.sendMail({
-        from,
-        to,
-        subject: title,
-        text: `${companyName} отправил отчёт.\n\nОткрыть: ${reportUrl}`,
-        html: `<p>${escapeHtml(companyName)} отправил отчёт «${escapeHtml(title)}».</p><p><a href="${escapeHtml(reportUrl)}">${escapeHtml(reportUrl)}</a></p>`,
-      });
-      this.logger.log(`Отчёт отправлен на ${to}`);
+      this.logger.log(`Письмо (${params.logContext}) отправлено на ${params.to}`);
       return true;
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      this.logger.error(`Не удалось отправить отчёт на ${to}: ${detail}`);
+      const detail = error instanceof Error ? error.stack || error.message : String(error);
+      this.logger.error(`Не удалось отправить (${params.logContext}) на ${params.to}: ${detail}`);
+      this.devLog(params.to, params.fallbackUrl, params.logContext);
       return false;
     }
   }
 
-  private devLog(to: string, inviteUrl: string) {
-    console.log(`[MailerDev] Отправка на ${to}, ссылка: ${inviteUrl}`);
+  private devLog(to: string, url: string, context: string) {
+    console.log(`[MailerDev] (${context}) Отправка на ${to}, ссылка: ${url}`);
   }
 
-  private text(data: InviteMail): string {
+  private inviteText(data: InviteMail): string {
     const hello = data.recipientName ? `Здравствуйте, ${data.recipientName}!` : 'Здравствуйте!';
     return [
       hello,
@@ -100,26 +134,30 @@ export class MailService {
     ].join('\n');
   }
 
-  private html(data: InviteMail): string {
+  private inviteHtml(data: InviteMail): string {
     const hello = data.recipientName
       ? `Здравствуйте, ${escapeHtml(data.recipientName)}!`
       : 'Здравствуйте!';
     const url = escapeHtml(data.inviteUrl);
+    return this.cardLayout(
+      `<p style="margin:0 0 12px;font-size:16px;">${hello}</p>
+       <p style="margin:0 0 8px;font-size:15px;line-height:1.5;">${escapeHtml(data.inviterName)} приглашает вас в команду «${escapeHtml(data.companyName)}».</p>
+       <p style="margin:0 0 24px;font-size:15px;line-height:1.5;">Роль: <strong>${escapeHtml(data.roleName)}</strong>.</p>
+       <p style="margin:0 0 24px;">
+         <a href="${url}" style="display:inline-block;background:#0071e3;color:#ffffff;text-decoration:none;font-size:15px;font-weight:600;padding:12px 20px;border-radius:999px;">Принять приглашение и войти</a>
+       </p>
+       <p style="margin:0;font-size:12px;line-height:1.5;color:#6b7280;">Если кнопка не открывается, перейдите по ссылке:<br><a href="${url}" style="color:#0071e3;">${url}</a></p>`,
+    );
+  }
+
+  private cardLayout(innerHtml: string): string {
     return `<!DOCTYPE html>
 <html lang="ru">
 <body style="margin:0;padding:24px;background:#f5f5f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#1d1d1f;">
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
     <tr><td align="center">
       <table role="presentation" width="480" cellspacing="0" cellpadding="0" style="max-width:480px;background:#ffffff;border-radius:24px;padding:32px;">
-        <tr><td>
-          <p style="margin:0 0 12px;font-size:16px;">${hello}</p>
-          <p style="margin:0 0 8px;font-size:15px;line-height:1.5;">${escapeHtml(data.inviterName)} приглашает вас в команду «${escapeHtml(data.companyName)}».</p>
-          <p style="margin:0 0 24px;font-size:15px;line-height:1.5;">Роль: <strong>${escapeHtml(data.roleName)}</strong>.</p>
-          <p style="margin:0 0 24px;">
-            <a href="${url}" style="display:inline-block;background:#0071e3;color:#ffffff;text-decoration:none;font-size:15px;font-weight:600;padding:12px 20px;border-radius:999px;">Принять приглашение и войти</a>
-          </p>
-          <p style="margin:0;font-size:12px;line-height:1.5;color:#6b7280;">Если кнопка не открывается, перейдите по ссылке:<br><a href="${url}" style="color:#0071e3;">${url}</a></p>
-        </td></tr>
+        <tr><td>${innerHtml}</td></tr>
       </table>
     </td></tr>
   </table>

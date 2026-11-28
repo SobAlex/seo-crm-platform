@@ -111,7 +111,7 @@ const TABS: { id: Tab; label: string }[] = [
               <tr class="hover:bg-zinc-50/50 transition">
                 <td class="px-4 lg:px-6 py-3 font-medium text-zinc-900">Июнь 2025</td>
                 <td class="px-4 py-3">
-                  <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-zinc-100 text-zinc-600"><span class="w-1.5 h-1.5 rounded-full bg-zinc-400" />В работе</span>
+                  <SharedStatusBadge label="В работе" tone="zinc" />
                 </td>
                 <td class="px-4 py-3 text-xs text-zinc-500">Готовим — пришлём до 05.07</td>
                 <td class="px-4 lg:px-6 py-3 text-right text-xs text-zinc-400">—</td>
@@ -119,7 +119,7 @@ const TABS: { id: Tab; label: string }[] = [
               <tr v-for="r in REPORTS" :key="r.key" class="hover:bg-zinc-50/50 transition">
                 <td class="px-4 lg:px-6 py-3 font-medium text-zinc-900">{{ r.m }}</td>
                 <td class="px-4 py-3">
-                  <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500" />Принят клиентом</span>
+                  <SharedStatusBadge label="Принят клиентом" tone="emerald" />
                 </td>
                 <td class="px-4 py-3 text-xs text-zinc-600 tabular-nums">{{ r.sent }}</td>
                 <td class="px-4 lg:px-6 py-3 text-right">
@@ -163,7 +163,7 @@ const TABS: { id: Tab; label: string }[] = [
         <ul class="space-y-2.5 text-sm">
           <li v-for="a in ACCESSES" :key="a.name" class="flex items-center justify-between gap-3">
             <span class="font-medium text-zinc-900">{{ a.name }}</span>
-            <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium" :class="a.badge"><span class="w-1.5 h-1.5 rounded-full" :class="a.dot" />{{ a.label }}</span>
+            <SharedStatusBadge :label="a.label" :badge-class="a.badge" class="text-[11px]" />
           </li>
         </ul>
         <div class="pt-2 flex flex-wrap gap-2">
