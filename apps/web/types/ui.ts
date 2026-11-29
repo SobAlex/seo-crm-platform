@@ -12,6 +12,6 @@ export interface MetricSeries {
   label: string
   color: string
   fact: (number | null)[]
-  plan?: number[]
+  plan?: (number | null)[]
   suffix?: string
 }

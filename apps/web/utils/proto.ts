@@ -19,3 +19,23 @@ export function plural(n: number, forms: [string, string, string]): string {
 export function fmtNum(v: number, suffix = ''): string {
   return (Math.round(v * 10) / 10).toLocaleString('ru-RU') + suffix
 }
+
+export type MetricCellInput = string | number
+
+export function parseOptionalMetricInt(raw: MetricCellInput | null | undefined): number | null | 'invalid' {
+  if (raw == null || (typeof raw === 'number' && Number.isNaN(raw))) return null
+  const trimmed = String(raw).trim()
+  if (!trimmed) return null
+  const num = Number(trimmed)
+  if (!Number.isFinite(num) || num < 0) return 'invalid'
+  return Math.round(num)
+}
+
+export function parseOptionalMetricPct(raw: MetricCellInput | null | undefined): number | null | 'invalid' {
+  if (raw == null || (typeof raw === 'number' && Number.isNaN(raw))) return null
+  const trimmed = String(raw).trim().replace(',', '.')
+  if (!trimmed) return null
+  const num = Number(trimmed)
+  if (!Number.isFinite(num) || num < 0 || num > 100) return 'invalid'
+  return Math.round(num * 10) / 10
+}

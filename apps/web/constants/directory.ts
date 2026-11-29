@@ -82,6 +82,41 @@ export function monthOptions(from: number, to: number): { value: string; label: 
   return out
 }
 
+export const MONTHS_SHORT = ['Янв', 'Фев', 'Мар', 'Апр', 'Май', 'Июн', 'Июл', 'Авг', 'Сен', 'Окт', 'Ноя', 'Дек'] as const
+
+export function formatShortMonthYear(monthKey: string): string {
+  const [yStr, mStr] = monthKey.split('-')
+  const y = Number(yStr)
+  const m = Number(mStr)
+  if (!y || !m) return monthKey
+  return `${MONTHS_SHORT[m - 1] ?? ''} ${y}`
+}
+
+/** Компактные опции месяцев («Окт 2026») для селекторов диапазона графика. */
+export function compactMonthRangeOptions(knownMonths: string[]): { value: string; label: string }[] {
+  const curYear = new Date().getFullYear()
+  const years = new Set<number>([curYear])
+  for (const m of knownMonths) {
+    const y = Number(m.slice(0, 4))
+    if (y) years.add(y)
+  }
+  const minYear = Math.min(2025, ...years)
+  const maxYear = Math.max(curYear + 1, ...years)
+  const map = new Map<string, string>()
+  for (let y = minYear; y <= maxYear; y++) {
+    for (let m = 1; m <= 12; m++) {
+      const value = `${y}-${String(m).padStart(2, '0')}`
+      map.set(value, `${MONTHS_SHORT[m - 1]} ${y}`)
+    }
+  }
+  for (const m of knownMonths) {
+    if (m && !map.has(m)) map.set(m, formatShortMonthYear(m))
+  }
+  return Array.from(map.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([value, label]) => ({ value, label }))
+}
+
 export const shortName = (name: string) => {
   const p = name.split(' ')
   return p[1] ? `${p[0]![0]}. ${p[1]}` : name

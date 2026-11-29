@@ -143,10 +143,10 @@ export class TasksService {
     return this.present(updated);
   }
 
-  async list(actor: AuthPayload) {
+  async list(actor: AuthPayload, filter?: { projectId?: string; planMonth?: string }) {
     assertCan(actor, 'task.view');
     const scope = scopeFor(actor, 'task.view');
-    const where: Prisma.TaskWhereInput =
+    const baseWhere: Prisma.TaskWhereInput =
       scope === 'assigned'
         ? {
             project: { companyId: actor.companyId },
@@ -155,6 +155,12 @@ export class TasksService {
         : scope === 'member'
           ? { project: { companyId: actor.companyId, members: { some: { userId: actor.sub } } } }
           : { project: { companyId: actor.companyId } };
+
+    const where: Prisma.TaskWhereInput = {
+      ...baseWhere,
+      ...(filter?.projectId ? { projectId: resolveProjectId(filter.projectId) } : {}),
+      ...(filter?.planMonth ? { planMonth: filter.planMonth } : {}),
+    };
 
     const rows = await this.prisma.task.findMany({
       where,
@@ -181,6 +187,9 @@ export class TasksService {
       workflowStatusOrder: row.workflowStatus?.sortOrder ?? null,
       assigneeName: row.assignee ? `${row.assignee.firstName} ${row.assignee.lastName}`.trim() : '',
       deadline: row.deadline,
+      planMonth: row.planMonth,
+      roadmapStageId: row.roadmapStageId,
+      roadmapItemId: row.roadmapItemId,
       isInReport: row.isInReport,
       plannedHours: Number(row.plannedHours),
     }));
@@ -228,7 +237,9 @@ export class TasksService {
       deadline: task.deadline,
       reviewComment: task.reviewComment,
       assigneeId: task.assigneeId,
+      planMonth: task.planMonth,
       roadmapStageId: task.roadmapStageId,
+      roadmapItemId: task.roadmapItemId,
       roadmapStages: task.project.roadmapStages,
       lifecycleStatus: task.lifecycleStatus,
       assigneeName: task.assignee ? `${task.assignee.firstName} ${task.assignee.lastName}`.trim() : '',
@@ -263,13 +274,24 @@ export class TasksService {
       isMember: project.members.some((m) => m.userId === actor.sub),
     });
     if (dto.assigneeId) await this.ensureMember(actor.companyId, dto.assigneeId);
+    const roadmapItem = dto.roadmapItemId
+      ? await this.prisma.projectRoadmapItem.findFirst({
+          where: { id: dto.roadmapItemId, projectId: project.id },
+          select: { id: true, stageId: true },
+        })
+      : null;
+    if (dto.roadmapItemId && !roadmapItem) {
+      throw new NotFoundException('Пункт дорожной карты не найден');
+    }
     const wf = await this.resolveWorkflow(actor.companyId, dto.categoryId, dto.workflowStatusId);
     const task = await this.prisma.task.create({
       data: {
         projectId: project.id,
         creatorId: actor.sub,
         assigneeId: dto.assigneeId || null,
-        roadmapStageId: dto.roadmapStageId || null,
+        roadmapStageId: dto.roadmapStageId || roadmapItem?.stageId || null,
+        roadmapItemId: roadmapItem?.id ?? null,
+        planMonth: dto.planMonth || (dto.deadline ? dto.deadline.slice(0, 7) : undefined) || null,
         categoryId: wf.categoryId ?? null,
         workflowStatusId: wf.workflowStatusId ?? null,
         title: dto.title.trim(),
@@ -318,6 +340,8 @@ export class TasksService {
         description: dto.description === undefined ? undefined : dto.description.trim() || null,
         assigneeId: dto.assigneeId === undefined ? undefined : dto.assigneeId || null,
         roadmapStageId: dto.roadmapStageId === undefined ? undefined : dto.roadmapStageId || null,
+        roadmapItemId: dto.roadmapItemId === undefined ? undefined : dto.roadmapItemId || null,
+        planMonth: dto.planMonth === undefined ? undefined : dto.planMonth || null,
         ...(wf ? { categoryId: wf.categoryId, workflowStatusId: wf.workflowStatusId } : {}),
         deadline: dto.deadline === undefined ? undefined : dto.deadline ? new Date(dto.deadline) : null,
         plannedHours: dto.estimatedHours,

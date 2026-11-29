@@ -1,6 +1,9 @@
 <script setup lang="ts">
 // project.html → Сетка 2 (Split): шапка проекта, KPI, динамика, табы «Дорожная карта / План месяца / Отчёты / Источники», сайдбар команды и финансов.
-import type { FactSaved, MetricKey, ProjectMetrics, SourceConnected, TeamPerson } from '~/types/project'
+import type { MetricKey, ProjectMetrics, ProjectMonthlyKpiResponse, ProjectMonthlyMetricRow, SourceConnected, TeamPerson } from '~/types/project'
+import type { PlanTemplateOption } from '~/components/modals/LoadMonthPlanModal.vue'
+import type { ScheduleRoadmapTarget } from '~/components/modals/ScheduleRoadmapWorkModal.vue'
+import { MONTHS_SHORT } from '~/constants/directory'
 import { ROLE_TONE, readProjectKpis } from '~/types/project'
 
 definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'pm', 'employee'] })
@@ -19,12 +22,31 @@ interface ApiTask {
   plannedHours: number
   actualHours: number
   deadline: string | null
+  planMonth: string | null
   roadmapStageId: string | null
   roadmapStageTitle: string | null
+  roadmapItemId: string | null
   monthlyPlanId: string | null
   assigneeId: string | null
   assigneeName: string | null
   assigneeInitials: string | null
+}
+
+interface ApiStageItem {
+  id: string
+  stageId: string
+  sourceTemplateItemId?: string | null
+  title: string
+  hours: number
+  role?: string
+  tasks?: {
+    id: string
+    title: string
+    status: string
+    planMonth: string | null
+    deadline: string | null
+    plannedHours: number
+  }[]
 }
 
 interface ApiStage {
@@ -32,7 +54,7 @@ interface ApiStage {
   title: string
   monthIndex: number
   periodMonth: string
-  items: { roadmapTaskTemplateId?: string | null; title?: string; hours?: number; role?: string }[]
+  items: ApiStageItem[]
 }
 
 interface ApiMonthlyPlan {
@@ -40,7 +62,7 @@ interface ApiMonthlyPlan {
   name: string
   monthIndex: number
   periodMonth: string
-  items: { title: string; hours: number; role?: string }[]
+  items: { id?: string; roadmapTaskTemplateId?: string | null; title: string; hours: number; role?: string }[]
 }
 
 interface ApiMember {
@@ -77,14 +99,12 @@ interface ApiProjectResponse {
   finances: {
     budgetMonthly: number | null
     ratePerHour: number | null
-    cost: number | null
-    margin: number | null
-    marginPct: number | null
   } | null
   client: { id: string; name: string } | null
   members: ApiMember[]
   roadmapStages: ApiStage[]
   monthlyPlans: ApiMonthlyPlan[]
+  planTemplates?: PlanTemplateOption[]
   tasks: ApiTask[]
   reports: ApiReport[]
   plan: { targetTraffic: number; targetLeads: number } | null
@@ -99,7 +119,7 @@ const clientId = ref<string | null>(null)
 const loaded = ref(false)
 const liveTasks = ref<ApiTask[]>([])
 const roadmapStages = ref<ApiStage[]>([])
-const projectMonthlyPlans = ref<ApiMonthlyPlan[]>([])
+const planTemplates = ref<PlanTemplateOption[]>([])
 const projectReports = ref<ApiReport[]>([])
 const hoursLimit = ref<number | null>(null)
 const spentHoursTotal = ref(0)
@@ -118,25 +138,77 @@ const projectKey = computed(() => {
 })
 
 /* ---------- KPI ---------- */
+const nowDate = new Date()
+const currentYearMonth = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}`
+
+/** Переключатель №1: месяц для 5 верхних KPI-карточек (полностью независим от плана месяца и графика). */
+const kpiMonth = ref(currentYearMonth)
+const kpiLoading = ref(false)
+
 interface Kpi { key?: MetricKey; label: string; value: string; of: string; bar: string; width: string; style?: string; note: string; tone: string; wide?: boolean }
 const kpis = ref<Kpi[]>([
-  { key: 'traffic', label: 'Трафик', value: '0', of: 'из 0', bar: 'bg-zinc-300', width: 'w-0', note: 'нет данных', tone: 'text-zinc-500' },
-  { key: 'leads', label: 'Лиды', value: '0', of: 'из 0', bar: 'bg-zinc-300', width: 'w-0', note: 'нет данных', tone: 'text-zinc-500' },
-  { key: 'top10', label: 'ТОП-10', value: '0', of: 'из 0', bar: 'bg-zinc-300', width: 'w-0', note: 'нет данных', tone: 'text-zinc-500' },
-  { label: 'Работы', value: '0', of: 'из 0', bar: 'bg-zinc-300', width: 'w-0', note: '0% плана', tone: 'text-zinc-500' },
-  { label: 'Часы', value: '0', of: 'лимит не задан', bar: 'bg-zinc-300', width: 'w-0', note: '—', tone: 'text-zinc-500', wide: true }
+  { key: 'traffic', label: 'Трафик', value: '—', of: 'план не задан', bar: 'bg-zinc-200', width: 'w-0', style: 'width: 0%', note: 'нет данных', tone: 'text-zinc-500' },
+  { key: 'leads', label: 'Лиды', value: '—', of: 'план не задан', bar: 'bg-zinc-200', width: 'w-0', style: 'width: 0%', note: 'нет данных', tone: 'text-zinc-500' },
+  { key: 'top10', label: 'ТОП-10', value: '—', of: 'план не задан', bar: 'bg-zinc-200', width: 'w-0', style: 'width: 0%', note: 'нет данных', tone: 'text-zinc-500' },
+  { label: 'Работы', value: '0', of: 'из 0', bar: 'bg-zinc-200', width: 'w-0', style: 'width: 0%', note: 'задач нет', tone: 'text-zinc-500' },
+  { label: 'Часы', value: '0', of: 'лимит не задан', bar: 'bg-zinc-200', width: 'w-0', style: 'width: 0%', note: '—', tone: 'text-zinc-500', wide: true }
 ])
 
 /* ---------- Динамика проекта ---------- */
-const metrics = ref<ProjectMetrics>({
-  months: [],
-  series: {
-    traffic: { label: 'Трафик', color: '#0071e3', fact: [], plan: [] },
-    leads: { label: 'Лиды', color: '#059669', fact: [], plan: [] },
-    top10: { label: '% в ТОП-10', color: '#7c3aed', suffix: '%', fact: [], plan: [] }
+const monthlyMetrics = ref<ProjectMonthlyMetricRow[]>([])
+const metricsPlanOpen = ref(false)
+
+/** Переключатель №2: диапазон месяцев графика («Весь период» или «С месяца — По месяц»). */
+const chartAllPeriod = ref(true)
+const chartFromMonth = ref('')
+const chartToMonth = ref('')
+
+function formatMetricMonthLabel(monthKey: string, short = true): string {
+  const [yStr, mStr] = monthKey.split('-')
+  const y = Number(yStr)
+  const m = Number(mStr)
+  if (!y || !m) return monthKey
+  if (short) return `${MONTHS_SHORT[m - 1] ?? ''} ${String(y).slice(-2)}`
+  return `${MONTHS[m - 1] ?? ''} ${y}`
+}
+
+const filteredMetricRows = computed(() => {
+  const sorted = [...monthlyMetrics.value].sort((a, b) => a.month.localeCompare(b.month))
+  if (chartAllPeriod.value) return sorted
+  const rawFrom = chartFromMonth.value
+  const rawTo = chartToMonth.value
+  const [from, to] = rawFrom && rawTo && rawFrom > rawTo ? [rawTo, rawFrom] : [rawFrom, rawTo]
+  return sorted.filter(row => (!from || row.month >= from) && (!to || row.month <= to))
+})
+
+const metrics = computed<ProjectMetrics>(() => {
+  const rows = filteredMetricRows.value
+  return {
+    months: rows.map(r => formatMetricMonthLabel(r.month, true)),
+    fullMonths: rows.map(r => formatMetricMonthLabel(r.month, false)),
+    series: {
+      traffic: {
+        label: 'Трафик',
+        color: '#0071e3',
+        fact: rows.map(r => r.actualTraffic),
+        plan: rows.map(r => r.plannedTraffic)
+      },
+      leads: {
+        label: 'Лиды',
+        color: '#059669',
+        fact: rows.map(r => r.actualLeads),
+        plan: rows.map(r => r.plannedLeads)
+      },
+      top10: {
+        label: '% в ТОП-10',
+        color: '#7c3aed',
+        suffix: '%',
+        fact: rows.map(r => r.actualTop10),
+        plan: rows.map(r => r.plannedTop10)
+      }
+    }
   }
 })
-const chartCaption = ref('Факты и план показателей по месяцам')
 
 interface MarkerItem {
   id: string
@@ -146,12 +218,7 @@ interface MarkerItem {
   delta: number | null
 }
 interface DashboardPayload {
-  mode: 'live' | 'fallback'
-  periodLabel: string
   visibilityTop10: number | null
-  months: string[]
-  series: Record<MetricKey, { fact: number[]; plan: number[] }>
-  kpi: Record<MetricKey, { fact: number; plan: number; pct: number }>
 }
 const markers = ref<MarkerItem[]>([])
 const visibilityTop10 = ref<number | null>(null)
@@ -194,59 +261,126 @@ onMounted(() => {
 })
 
 const factOpen = ref(false)
-const TONE = (pct: number) => pct >= 100 ? ['text-emerald-700', 'bg-emerald-500'] : pct >= 90 ? ['text-amber-700', 'bg-amber-500'] : ['text-red-700', 'bg-red-500']
-async function onFact({ index, values, monthKey }: FactSaved) {
-  const m = metrics.value
-  if (index >= 0 && index < m.months.length) {
-    ;(Object.keys(values) as MetricKey[]).forEach(k => { m.series[k].fact[index] = values[k] })
-  }
-  if (monthKey) {
-    try {
-      await $fetch(`/api/projects/${projectKey.value}/metrics/fact`, {
-        method: 'PUT',
-        credentials: 'include',
-        body: {
-          month: monthKey,
-          factTraffic: Math.round(values.traffic),
-          factLeads: Math.round(values.leads),
-          factTop10: Number(values.top10)
-        }
-      })
-      await loadAnalytics()
-    } catch (error) {
-      notify(apiErrorMessage(error), 'error')
-    }
-  }
-}
 
-function paintKpi(card: Kpi, fact: number, plan: number, percent: number) {
-  const [text, bar] = TONE(percent) as [string, string]
+function paintMetricKpi(card: Kpi, point: { actual: number | null; planned: number | null; pct: number | null }) {
   const digits = card.key === 'top10' ? 1 : 0
-  card.value = fact.toLocaleString('ru-RU', { maximumFractionDigits: digits })
-  card.of = `из ${plan.toLocaleString('ru-RU', { maximumFractionDigits: digits })}`
-  card.note = `${percent}% плана`
-  card.tone = text
-  card.bar = bar
+  const fmt = (v: number) => v.toLocaleString('ru-RU', { maximumFractionDigits: digits })
+
+  if (point.planned == null || point.planned <= 0) {
+    const emptyTheme = getKpiPlanColor(null, null)
+    card.value = point.actual != null ? fmt(point.actual) : '—'
+    card.of = 'план не задан'
+    card.note = point.actual != null ? '—' : 'нет данных'
+    card.tone = emptyTheme.text
+    card.bar = emptyTheme.bar
+    card.width = ''
+    card.style = 'width: 0%'
+    return
+  }
+
+  if (point.actual == null) {
+    const emptyTheme = getKpiPlanColor(null, point.planned)
+    card.value = '—'
+    card.of = `из ${fmt(point.planned)}`
+    card.note = 'факт не внесён'
+    card.tone = emptyTheme.text
+    card.bar = emptyTheme.bar
+    card.width = ''
+    card.style = 'width: 0%'
+    return
+  }
+
+  const pct = point.pct ?? Math.round((point.actual / point.planned) * 100)
+  const theme = getKpiPlanColor(pct, point.planned)
+  card.value = fmt(point.actual)
+  card.of = `из ${fmt(point.planned)}`
+  card.note = `${pct}% плана`
+  card.tone = theme.text
+  card.bar = theme.bar
   card.width = ''
-  card.style = `width: ${Math.min(percent, 100)}%`
+  card.style = `width: ${Math.min(pct, 100)}%`
 }
 
-function applyDashboard(data: DashboardPayload) {
-  if (data.months.length >= 2) {
-    (Object.keys(data.series) as MetricKey[]).forEach(key => {
-      metrics.value.series[key].fact = data.series[key].fact
-      metrics.value.series[key].plan = data.series[key].plan
+async function loadKpi(targetMonth = kpiMonth.value) {
+  const id = projectKey.value
+  if (!id) return
+  kpiLoading.value = true
+  try {
+    const data = await $fetch<ProjectMonthlyKpiResponse>(`/api/projects/${id}/kpi`, {
+      query: { month: targetMonth },
+      credentials: 'include'
     })
-    metrics.value.months = data.months
-    chartCaption.value = `${data.periodLabel} · пунктир — план из дорожной карты`
+    if (kpiMonth.value !== targetMonth) return
+
+    for (const card of kpis.value) {
+      if (card.key) {
+        paintMetricKpi(card, data[card.key])
+        continue
+      }
+      if (card.label === 'Работы') {
+        card.value = String(data.tasks.done)
+        card.of = `из ${data.tasks.total}`
+        card.width = ''
+        if (!data.tasks.total) {
+          const emptyTheme = getKpiPlanColor(null, null)
+          card.note = 'задач нет'
+          card.tone = emptyTheme.text
+          card.bar = emptyTheme.bar
+          card.style = 'width: 0%'
+        } else {
+          const pct = data.tasks.pct ?? 0
+          const theme = getKpiPlanColor(pct, data.tasks.total)
+          card.note = `${pct}% плана`
+          card.tone = theme.text
+          card.bar = theme.bar
+          card.style = `width: ${Math.min(pct, 100)}%`
+        }
+        continue
+      }
+      if (card.label === 'Часы') {
+        card.value = String(data.hours.spent)
+        card.of = data.hours.limit != null ? `из ${data.hours.limit} ч` : 'лимит не задан'
+        card.width = ''
+        const hoursTheme = getHoursLimitColor(data.hours.spent, data.hours.limit)
+        card.tone = hoursTheme.text
+        card.bar = hoursTheme.bar
+        if (data.hours.limit != null && data.hours.limit > 0) {
+          const pct = data.hours.pct ?? Math.round((data.hours.spent / data.hours.limit) * 100)
+          card.note = `${pct}% лимита`
+          card.style = `width: ${Math.min(pct, 100)}%`
+        } else {
+          card.note = '—'
+          card.style = 'width: 0%'
+        }
+      }
+    }
+  } catch { /* ignore */ } finally {
+    if (kpiMonth.value === targetMonth) kpiLoading.value = false
   }
-  visibilityTop10.value = data.visibilityTop10
-  kpis.value.forEach(card => {
-    if (!card.key) return
-    const point = data.kpi[card.key]
-    paintKpi(card, point.fact, point.plan, point.pct)
-  })
 }
+
+async function loadMonthlyMetrics() {
+  const id = projectKey.value
+  if (!id) return
+  try {
+    const rows = await $fetch<ProjectMonthlyMetricRow[]>(`/api/projects/${id}/metrics`, {
+      credentials: 'include'
+    })
+    monthlyMetrics.value = rows
+    if (rows.length) {
+      if (chartAllPeriod.value || !chartFromMonth.value) chartFromMonth.value = rows[0]!.month
+      if (chartAllPeriod.value || !chartToMonth.value) chartToMonth.value = rows[rows.length - 1]!.month
+    }
+  } catch { /* ignore */ }
+}
+
+async function onMetricsSaved() {
+  await Promise.all([loadMonthlyMetrics(), loadKpi(kpiMonth.value)])
+}
+
+watch(kpiMonth, (targetMonth) => {
+  if (projectKey.value && loaded.value) loadKpi(targetMonth)
+})
 
 async function loadAnalytics() {
   const id = projectKey.value
@@ -255,7 +389,7 @@ async function loadAnalytics() {
     $fetch<{ visibilityTop10: number | null; items: MarkerItem[] }>(`/api/projects/${id}/analytics/marker-queries`, { credentials: 'include' }),
     $fetch<{ metrikaCounter: string | null; goalIds: string[] }>(`/api/projects/${id}/source`, { credentials: 'include' })
   ])
-  if (dashboard.status === 'fulfilled') applyDashboard(dashboard.value)
+  if (dashboard.status === 'fulfilled') visibilityTop10.value = dashboard.value.visibilityTop10
   if (marker.status === 'fulfilled') {
     markers.value = marker.value.items
     if (marker.value.items.length && !queriesText.value) {
@@ -344,10 +478,23 @@ async function loadProject() {
     projectStatus.value = row.status
     clientId.value = row.client?.id ?? null
     projectStart.value = row.startDate ? new Date(row.startDate).toLocaleDateString('ru-RU') : '—'
-    if (row.startDate) month.value = row.startDate.slice(0, 7)
     liveTasks.value = row.tasks ?? []
+    monthScopedTasks.value = null
     roadmapStages.value = row.roadmapStages ?? []
-    projectMonthlyPlans.value = row.monthlyPlans ?? []
+    planTemplates.value = row.planTemplates?.length
+      ? row.planTemplates
+      : (row.monthlyPlans ?? []).map((mp, idx) => ({
+          id: mp.id,
+          name: mp.name,
+          monthIndex: mp.monthIndex ?? idx + 1,
+          items: (mp.items ?? []).map((item, iIdx) => ({
+            id: item.id || `${mp.id}__${iIdx}`,
+            roadmapTaskTemplateId: item.roadmapTaskTemplateId ?? null,
+            title: item.title,
+            hours: Number(item.hours) || 0,
+            role: item.role
+          }))
+        }))
     projectReports.value = row.reports ?? []
     hoursLimit.value = row.hoursLimit ?? null
     spentHoursTotal.value = row.spentHoursTotal ?? 0
@@ -368,38 +515,6 @@ async function loadProject() {
       }
     })
 
-    const doneCount = liveTasks.value.filter(t => t.status === 'DONE').length
-    const totalTasks = liveTasks.value.length
-    const workPct = totalTasks ? Math.round((doneCount / totalTasks) * 100) : 0
-    const worksCard = kpis.value.find(c => c.label === 'Работы')
-    if (worksCard) {
-      const [tone, bar] = TONE(workPct) as [string, string]
-      worksCard.value = String(doneCount)
-      worksCard.of = `из ${totalTasks}`
-      worksCard.note = `${workPct}% плана`
-      worksCard.tone = tone
-      worksCard.bar = bar
-      worksCard.width = ''
-      worksCard.style = `width: ${Math.min(workPct, 100)}%`
-    }
-    const hoursCard = kpis.value.find(c => c.label === 'Часы')
-    if (hoursCard) {
-      const limit = row.hoursLimit || 0
-      const spent = row.spentHoursTotal || 0
-      const hPct = limit ? Math.round((spent / limit) * 100) : 0
-      hoursCard.value = String(spent)
-      hoursCard.of = limit ? `из ${limit} ч` : 'лимит не задан'
-      hoursCard.note = limit ? `${hPct}% лимита` : '—'
-      hoursCard.width = ''
-      hoursCard.style = `width: ${Math.min(hPct, 100)}%`
-    }
-
-    if (row.plan) {
-      const traffic = kpis.value.find(item => item.key === 'traffic')
-      const leads = kpis.value.find(item => item.key === 'leads')
-      if (traffic && traffic.of === 'из 0') traffic.of = `из ${row.plan.targetTraffic.toLocaleString('ru-RU')}`
-      if (leads && leads.of === 'из 0') leads.of = `из ${row.plan.targetLeads.toLocaleString('ru-RU')}`
-    }
   } catch (error) {
     projectTitle.value = 'Проект не найден'
     notify(apiErrorMessage(error), 'error')
@@ -409,7 +524,7 @@ async function loadProject() {
 }
 
 onMounted(async () => {
-  await Promise.all([loadProject(), loadAnalytics()])
+  await Promise.all([loadProject(), loadMonthlyMetrics(), loadKpi(kpiMonth.value), loadAnalytics()])
 })
 
 /* ---------- Табы ---------- */
@@ -432,34 +547,20 @@ function shortDate(d: string | null) {
 
 const roadmapDirs = computed(() => {
   return roadmapStages.value.map((stage, idx) => {
-    const stageTasks = liveTasks.value.filter(t => t.roadmapStageId === stage.id)
-    const rawItems = Array.isArray(stage.items) ? stage.items : []
-    const items = rawItems.map(item => {
-      const title = item.title || 'Работа'
-      const matched = stageTasks.find(t => t.title === title)
-      if (matched) {
-        if (matched.status === 'DONE') {
-          return { kind: 'done' as const, taskId: matched.id, title, date: shortDate(matched.deadline), hours: item.hours ?? matched.plannedHours }
-        }
-        return {
-          kind: 'active' as const,
-          taskId: matched.id,
-          title,
-          month: MONTH_NAMES_GEN[new Date(stage.periodMonth).getUTCMonth()] ?? '',
-          date: shortDate(matched.deadline),
-          hours: item.hours ?? matched.plannedHours
-        }
+    const items = (stage.items ?? []).map((item) => {
+      const linkedTasks = item.tasks ?? []
+      return {
+        id: item.id,
+        stageId: stage.id,
+        stageTitle: stage.title,
+        title: item.title || 'Работа',
+        hours: Number(item.hours) || 0,
+        inPlan: linkedTasks.length > 0,
+        primaryTaskId: linkedTasks[0]?.id ?? null,
+        tasks: linkedTasks
       }
-      return { kind: 'todo' as const, title, hours: item.hours ?? 0 }
     })
-    // Also surface ad-hoc tasks linked to stage that weren't in stage.items
-    for (const st of stageTasks) {
-      if (!rawItems.some(i => i.title === st.title)) {
-        if (st.status === 'DONE') items.push({ kind: 'done', taskId: st.id, title: st.title, date: shortDate(st.deadline), hours: st.plannedHours })
-        else items.push({ kind: 'active', taskId: st.id, title: st.title, month: MONTH_NAMES_GEN[new Date(stage.periodMonth).getUTCMonth()] ?? '', date: shortDate(st.deadline), hours: st.plannedHours })
-      }
-    }
-    const plannedCnt = items.filter(i => i.kind !== 'todo').length
+    const plannedCnt = items.filter(i => i.inPlan).length
     return {
       id: stage.id,
       name: stage.title,
@@ -481,11 +582,55 @@ const TASK_STATUS_STYLE: Record<string, Status> = {
   DONE: { label: 'Принята', badge: 'bg-emerald-50 text-emerald-700', dot: 'bg-emerald-600' }
 }
 
-const nowDate = new Date()
-const month = ref(`${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}`)
-const monthTitle = computed(() => 'Задачи на ' + (MONTH_NAMES_GEN[Number(month.value.split('-')[1]) - 1] ?? month.value))
+const selectedPlanMonth = ref(currentYearMonth)
+const monthScopedTasks = ref<ApiTask[] | null>(null)
+
+watch(selectedPlanMonth, async (targetMonth) => {
+  monthScopedTasks.value = null
+  if (!projectKey.value || !loaded.value) return
+  try {
+    const rows = await $fetch<ApiTask[]>(`/api/projects/${projectKey.value}/tasks`, {
+      query: { planMonth: targetMonth },
+      credentials: 'include'
+    })
+    if (selectedPlanMonth.value === targetMonth) {
+      monthScopedTasks.value = rows
+    }
+  } catch { /* фолбэк на liveTasks */ }
+})
+
+const monthRawTasks = computed(() =>
+  monthScopedTasks.value ?? liveTasks.value.filter(t => t.planMonth === selectedPlanMonth.value)
+)
+
+const monthSpentHours = computed(() => {
+  const raw = monthRawTasks.value.reduce((sum, t) => sum + (Number(t.actualHours) || 0), 0)
+  return Math.round(raw * 100) / 100
+})
+
+const projectHoursLimit = computed(() => {
+  if (hoursLimit.value != null && hoursLimit.value > 0) return hoursLimit.value
+  const budget = finances.value?.budgetMonthly
+  const rate = finances.value?.ratePerHour
+  return budget && rate && rate > 0 ? Math.round(budget / rate) : null
+})
+
+const monthTaskCounts = computed<Record<string, number>>(() => {
+  const counts: Record<string, number> = {}
+  for (const t of liveTasks.value) {
+    if (t.planMonth) counts[t.planMonth] = (counts[t.planMonth] ?? 0) + 1
+  }
+  return counts
+})
+
+const selectedMonthLabel = computed(() => {
+  const [y, m] = selectedPlanMonth.value.split('-').map(Number)
+  return `${MONTHS[(m || 1) - 1] ?? ''} ${y}`
+})
+
+const monthTitle = computed(() => 'Задачи на ' + (MONTH_NAMES_GEN[Number(selectedPlanMonth.value.split('-')[1]) - 1] ?? selectedPlanMonth.value))
 const monthTasks = computed(() => {
-  return liveTasks.value.map(t => ({
+  return monthRawTasks.value.map(t => ({
     id: t.id,
     title: t.title,
     direction: t.roadmapStageTitle ?? undefined,
@@ -498,12 +643,13 @@ const monthTasks = computed(() => {
   }))
 })
 const monthSub = computed(() => {
-  const n = monthTasks.value.length
-  if (!n) return 'Задач в плане пока нет'
-  const review = liveTasks.value.filter(t => t.status === 'ON_REVIEW').length
-  const wait = liveTasks.value.filter(t => t.status === 'WAITING_CLIENT').length
-  const done = liveTasks.value.filter(t => t.status === 'DONE').length
-  return `${n} задач · ${done} принято${review ? ` · ${review} на проверке` : ''}${wait ? ` · ${wait} ждут клиента` : ''}`
+  const rows = monthRawTasks.value
+  const n = rows.length
+  if (!n) return 'На этот месяц задачи ещё не запланированы'
+  const review = rows.filter(t => t.status === 'ON_REVIEW').length
+  const wait = rows.filter(t => t.status === 'WAITING_CLIENT').length
+  const done = rows.filter(t => t.status === 'DONE').length
+  return `${n} ${plural(n, ['задача', 'задачи', 'задач'])} · ${done} принято${review ? ` · ${review} на проверке` : ''}${wait ? ` · ${wait} ждут клиента` : ''}`
 })
 
 /* ---------- Источники ---------- */
@@ -645,13 +791,28 @@ async function onUpdated(p: { title?: string; site?: string; kpis: MetricKey[] }
   await loadProject()
 }
 const sourceOpen = ref(false)
-const roadmapEditOpen = ref(false)
-const templateOpen = ref(false)
+const loadPlanOpen = ref(false)
 const workOpen = ref(false)
-const workPrefill = ref<{ title?: string; stageId?: string; hours?: number } | null>(null)
-function scheduleWork(prefill?: { title?: string; stageId?: string; hours?: number }) {
-  workPrefill.value = prefill ?? null
-  workOpen.value = true
+const scheduleOpen = ref(false)
+const scheduleTarget = ref<ScheduleRoadmapTarget | null>(null)
+
+function openScheduleItem(item: ScheduleRoadmapTarget) {
+  scheduleTarget.value = item
+  scheduleOpen.value = true
+}
+
+async function onPlanApplied(planMonth: string) {
+  selectedPlanMonth.value = planMonth
+  tab.value = 'month'
+  await Promise.all([loadProject(), loadKpi(kpiMonth.value)])
+}
+
+async function onItemScheduled(_planMonth: string) {
+  await Promise.all([loadProject(), loadKpi(kpiMonth.value)])
+}
+
+async function onWorkCreated() {
+  await Promise.all([loadProject(), loadKpi(kpiMonth.value)])
 }
 
 const REPORT_STATUS: Record<string, { label: string; cls: string; dot: string }> = {
@@ -704,6 +865,12 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
               :tabindex="canBrief ? undefined : -1"
             >Бриф проекта</NuxtLink>
           </AccessGate>
+          <AccessGate :allowed="can('project.update')" :tip="TIP_TEAM">
+            <button type="button" :disabled="!can('project.update')" :class="PILL" @click="metricsPlanOpen = true">План метрик</button>
+          </AccessGate>
+          <AccessGate :allowed="can('project.update')" :tip="TIP_TEAM">
+            <button type="button" :disabled="!can('project.update')" :class="PILL" @click="factOpen = true">Внести факт за месяц</button>
+          </AccessGate>
           <AccessGate :allowed="can('project.assign_team')" :tip="TIP_TEAM">
             <button type="button" :disabled="!can('project.assign_team')" :class="PILL" @click="transferOpen = true">Передать проект</button>
           </AccessGate>
@@ -722,45 +889,45 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
         </div>
       </div>
 
-      <section class="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3 sm:gap-4 w-full">
-        <div
-          v-for="k in kpis"
-          :key="k.label"
-          class="bg-white rounded-2xl shadow-card p-3 sm:p-4 flex flex-col justify-between min-w-0"
-          :class="k.wide && 'col-span-2 md:col-span-1 xl:col-span-1'"
-        >
-          <div class="text-xs font-medium text-zinc-500 truncate mb-1">{{ k.label }}</div>
-          <div class="flex flex-col sm:flex-row sm:items-baseline gap-0.5 sm:gap-1.5 min-w-0">
-            <span class="text-lg sm:text-2xl font-bold tracking-tight text-ink tabular-nums leading-tight">{{ k.value }}</span>
-            <span class="text-[11px] sm:text-xs text-zinc-400 tabular-nums">{{ k.of }}</span>
+      <section class="w-full bg-white rounded-3xl border border-zinc-200/70 p-4 sm:p-6 shadow-sm space-y-4">
+        <div class="flex flex-wrap items-center justify-end gap-2">
+          <span v-if="kpiLoading" class="text-xs text-zinc-400">Обновление…</span>
+          <UiMonthNav v-model="kpiMonth" />
+        </div>
+        <div class="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4 w-full">
+          <div
+            v-for="k in kpis"
+            :key="k.label"
+            class="bg-zinc-50/70 border border-zinc-200/70 rounded-2xl p-4 flex flex-col justify-between min-w-0"
+            :class="k.wide && 'col-span-2 lg:col-span-1'"
+          >
+            <div class="text-xs font-medium text-zinc-500 truncate mb-1">{{ k.label }}</div>
+            <div class="flex flex-col sm:flex-row sm:items-baseline gap-0.5 sm:gap-1.5 min-w-0">
+              <span class="text-lg sm:text-2xl font-bold tracking-tight text-ink tabular-nums leading-tight">{{ k.value }}</span>
+              <span class="text-[11px] sm:text-xs text-zinc-400 tabular-nums">{{ k.of }}</span>
+            </div>
+            <div class="mt-2 h-1.5 bg-zinc-200/70 rounded-full overflow-hidden w-full">
+              <div class="h-full rounded-full" :class="[k.bar, k.width]" :style="k.style" />
+            </div>
+            <div class="text-xs font-medium tabular-nums mt-1" :class="k.tone">{{ k.note }}</div>
           </div>
-          <div class="mt-2 h-1.5 bg-zinc-100 rounded-full overflow-hidden w-full">
-            <div class="h-full rounded-full" :class="[k.bar, k.width]" :style="k.style" />
-          </div>
-          <div class="text-xs font-medium tabular-nums mt-1" :class="k.tone">{{ k.note }}</div>
         </div>
       </section>
 
-      <section
-        id="analytics"
-        ref="analytics"
-        class="w-full bg-white rounded-2xl shadow-card p-4 lg:p-6 scroll-mt-20 transition-shadow duration-700"
-        :class="highlight && 'ring-4 ring-accent/20'"
-      >
-        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
-          <div>
-            <h3 class="text-sm font-semibold tracking-tight">Динамика проекта</h3>
-            <p class="text-xs text-zinc-500 mt-0.5">{{ chartCaption }}</p>
-          </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <UiSegmented v-model="metric" :options="metricOptions" size="md" aria-label="Показатель" />
-            <AccessGate :allowed="can('project.update')" :tip="TIP_TEAM">
-              <UButton :disabled="!can('project.update')" class="whitespace-nowrap" @click="factOpen = true">Внести факт за месяц</UButton>
-            </AccessGate>
-          </div>
-        </div>
-        <UiMetricChart :months="metrics.months" :series="metrics.series" :metric="metric" />
-      </section>
+      <div id="analytics" ref="analytics" class="w-full scroll-mt-20">
+        <SharedProjectDynamicsCard
+          v-model:metric="metric"
+          v-model:all-period="chartAllPeriod"
+          v-model:from-month="chartFromMonth"
+          v-model:to-month="chartToMonth"
+          title="Динамика проекта"
+          :months="metrics.months"
+          :full-months="metrics.fullMonths"
+          :series="metrics.series"
+          :metric-options="metricOptions"
+          :highlight="highlight"
+        />
+      </div>
 
       <section class="w-full bg-white rounded-2xl shadow-card p-4 lg:p-5">
         <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
@@ -782,20 +949,12 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
       <div class="w-full max-w-full bg-white rounded-2xl shadow-card overflow-hidden p-3 lg:p-3.5 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-3">
         <UiSegmented v-model="tab" :options="tabOptions" :hash="true" aria-label="Разделы проекта" class="min-w-0" />
         <div class="flex items-center gap-2 shrink-0 ml-auto">
-          <div v-if="tab === 'roadmap'" class="flex items-center gap-2">
+          <div v-if="tab === 'roadmap' || tab === 'month'" class="flex items-center gap-2">
             <AccessGate :allowed="can('project.update')" :tip="TIP_TEAM">
-              <button type="button" :disabled="!can('project.update')" :class="TAB_GHOST" @click="roadmapEditOpen = true">Редактировать карту</button>
+              <button type="button" :disabled="!can('project.update')" :class="TAB_GHOST" @click="loadPlanOpen = true">Загрузить план</button>
             </AccessGate>
             <AccessGate :allowed="can('task.create')" :tip="TIP_TEAM">
-              <UButton :disabled="!can('task.create')" class="shrink-0" @click="scheduleWork()">+ Работа</UButton>
-            </AccessGate>
-          </div>
-          <div v-else-if="tab === 'month'" class="flex items-center gap-2">
-            <AccessGate :allowed="can('project.update')" :tip="TIP_TEAM">
-              <button type="button" :disabled="!can('project.update')" :class="TAB_GHOST" @click="templateOpen = true">Загрузить шаблон</button>
-            </AccessGate>
-            <AccessGate :allowed="can('task.create')" :tip="TIP_TEAM">
-              <UButton :disabled="!can('task.create')" class="shrink-0" @click="scheduleWork()">+ Задача</UButton>
+              <UButton :disabled="!can('task.create')" class="shrink-0" @click="workOpen = true">+ Работа</UButton>
             </AccessGate>
           </div>
           <div v-else-if="tab === 'reports'" class="flex items-center gap-2">
@@ -813,7 +972,7 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
     </template>
 
     <!-- ДОРОЖНАЯ КАРТА -->
-    <div v-show="tab === 'roadmap'" class="mt-0 pt-0 space-y-6">
+    <div v-if="tab === 'roadmap'" class="space-y-6">
       <section class="bg-white rounded-2xl shadow-card overflow-hidden">
         <div class="px-4 lg:px-6 py-4 flex items-center justify-between">
           <h3 class="text-sm font-semibold tracking-tight">Дорожная карта</h3>
@@ -832,30 +991,30 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
               <div class="text-xs text-zinc-400 tabular-nums shrink-0">{{ d.progress }}</div>
             </summary>
             <ul class="px-4 lg:px-6 pb-4 border-t border-zinc-100 pt-3 divide-y divide-zinc-50">
-              <li v-for="(it, idx) in d.items" :key="`${d.id}-${idx}`" class="flex items-center justify-between gap-4 py-2.5 pl-6 lg:pl-8">
+              <li v-for="it in d.items" :key="it.id" class="flex items-center justify-between gap-4 py-2.5 pl-6 lg:pl-8">
                 <div class="flex items-center gap-2.5 min-w-0">
                   <NuxtLink
-                    v-if="it.kind !== 'todo'"
-                    :to="`/tasks/${it.taskId}`"
+                    v-if="it.inPlan && it.primaryTaskId"
+                    :to="`/tasks/${it.primaryTaskId}`"
                     class="text-sm font-medium text-zinc-800 hover:underline truncate"
                   >{{ it.title }}</NuxtLink>
                   <span v-else class="text-sm font-medium text-zinc-800 truncate">{{ it.title }}</span>
                   <SharedStatusBadge
-                    :label="it.kind !== 'todo' ? 'В плане' : 'Не в плане'"
-                    :badge-class="it.kind !== 'todo' ? 'bg-blue-50 text-blue-700' : 'bg-zinc-100 text-zinc-600'"
+                    :label="it.inPlan ? 'В плане' : 'Не в плане'"
+                    :badge-class="it.inPlan ? 'bg-blue-50 text-blue-700' : 'bg-zinc-100 text-zinc-600'"
                   />
                 </div>
                 <div class="shrink-0 text-right">
                   <NuxtLink
-                    v-if="it.kind !== 'todo'"
-                    :to="`/tasks/${it.taskId}`"
+                    v-if="it.inPlan && it.primaryTaskId"
+                    :to="`/tasks/${it.primaryTaskId}`"
                     class="text-xs font-medium text-blue-600 hover:underline whitespace-nowrap"
                   >Задача →</NuxtLink>
                   <button
                     v-else
                     type="button"
                     class="text-xs font-medium text-zinc-600 hover:text-zinc-900 transition whitespace-nowrap"
-                    @click="scheduleWork({ title: it.title, stageId: d.id, hours: it.hours })"
+                    @click="openScheduleItem({ id: it.id, title: it.title, stageTitle: it.stageTitle, hours: it.hours })"
                   >+ Запланировать</button>
                 </div>
               </li>
@@ -866,20 +1025,19 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
     </div>
 
     <!-- ПЛАН МЕСЯЦА -->
-    <div v-show="tab === 'month'" class="mt-0 pt-0 space-y-6">
+    <div v-else-if="tab === 'month'" class="space-y-6">
       <section class="bg-white rounded-2xl shadow-card overflow-hidden">
         <div class="px-4 lg:px-6 py-4 flex items-center justify-between gap-3">
           <div class="min-w-0">
             <h3 class="text-sm font-semibold tracking-tight">{{ monthTitle }}</h3>
             <p class="text-xs text-zinc-500 mt-0.5">{{ monthSub }}</p>
           </div>
-          <UiMonthNav v-model="month" />
+          <UiMonthNav v-model="selectedPlanMonth" />
         </div>
 
         <div v-if="loaded && !monthTasks.length" class="border-t border-zinc-100 px-4 lg:px-6 py-10 text-center">
-          <div class="text-sm font-medium">Задач пока нет</div>
-          <div class="text-xs text-zinc-500 mt-1">Разверните задачи из месячного плана или создайте задачу вручную</div>
-          <UButton v-if="can('project.update')" class="mt-4" @click="templateOpen = true">Собрать из шаблона</UButton>
+          <div class="text-sm font-medium text-zinc-900">На {{ selectedMonthLabel }} задачи ещё не запланированы</div>
+          <div class="text-xs text-zinc-500 mt-1">Загрузите готовый план из шаблона в правом верхнем углу или запланируйте отдельные работы из дорожной карты</div>
         </div>
         <div v-else class="overflow-x-auto border-t border-zinc-100">
           <table class="w-full block md:table">
@@ -917,7 +1075,7 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
     </div>
 
     <!-- ОТЧЁТЫ -->
-    <div v-show="tab === 'reports'" class="mt-0 pt-0 space-y-6">
+    <div v-else-if="tab === 'reports'" class="space-y-6">
       <section class="bg-white rounded-2xl shadow-card overflow-hidden">
         <div class="px-4 lg:px-6 py-4">
           <h3 class="text-sm font-semibold tracking-tight">Отчёты клиенту</h3>
@@ -941,7 +1099,7 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
     </div>
 
     <!-- ИСТОЧНИКИ -->
-    <div v-show="tab === 'sources'" class="mt-0 pt-0 space-y-6">
+    <div v-else-if="tab === 'sources'" class="space-y-6">
       <section class="bg-white rounded-2xl shadow-card p-4 lg:p-6 space-y-4">
         <div>
           <h3 class="text-sm font-semibold tracking-tight">Привязка Яндекс.Метрики</h3>
@@ -1081,25 +1239,35 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
 
       <section v-if="can('finance.fee.view')" class="bg-white rounded-2xl shadow-card p-5">
         <h3 class="text-sm font-semibold tracking-tight mb-4">Финансы проекта</h3>
-        <dl class="grid grid-cols-2 gap-x-4 gap-y-4 text-sm pt-4 border-t border-zinc-100">
-          <div><dt class="text-xs text-zinc-500 mb-0.5">Чек в месяц</dt><dd class="font-medium tabular-nums">{{ fmtMoney(finances?.budgetMonthly) }}</dd></div>
-          <div><dt class="text-xs text-zinc-500 mb-0.5">Ставка</dt><dd class="font-medium tabular-nums">{{ fmtMoney(finances?.ratePerHour, '₽/ч') }}</dd></div>
-          <template v-if="can('finance.cost.view')">
-            <div><dt class="text-xs text-zinc-500 mb-0.5">Себестоимость часов</dt><dd class="font-medium tabular-nums">{{ fmtMoney(finances?.cost) }}</dd></div>
-            <div><dt class="text-xs text-zinc-500 mb-0.5">Маржа</dt><dd class="font-medium tabular-nums" :class="(finances?.margin ?? 0) >= 0 ? 'text-emerald-700' : 'text-red-600'">{{ finances?.margin != null ? `${finances.margin.toLocaleString('ru-RU')} ₽${finances.marginPct != null ? ` · ${finances.marginPct}%` : ''}` : '—' }}</dd></div>
-          </template>
+        <dl class="grid grid-cols-3 gap-3 pt-4 border-t border-zinc-100">
+          <div class="min-w-0">
+            <dt class="text-xs text-zinc-500 whitespace-nowrap mb-0.5">Чек в месяц</dt>
+            <dd class="text-sm sm:text-base font-semibold tabular-nums whitespace-nowrap">{{ fmtMoney(finances?.budgetMonthly) }}</dd>
+          </div>
+          <div class="min-w-0">
+            <dt class="text-xs text-zinc-500 whitespace-nowrap mb-0.5">Ставка</dt>
+            <dd class="text-sm sm:text-base font-semibold tabular-nums whitespace-nowrap">{{ fmtMoney(finances?.ratePerHour, '₽/ч') }}</dd>
+          </div>
+          <div class="min-w-0">
+            <dt class="text-xs text-zinc-500 whitespace-nowrap mb-0.5">Время</dt>
+            <dd
+              class="text-sm sm:text-base font-semibold tabular-nums whitespace-nowrap"
+              :class="projectHoursLimit != null && monthSpentHours > projectHoursLimit && 'text-red-600'"
+            >{{ projectHoursLimit != null ? `${monthSpentHours} / ${projectHoursLimit} ч` : `${monthSpentHours} ч` }}</dd>
+          </div>
         </dl>
       </section>
     </template>
 
     <ModalsProjectEdit v-model="editOpen" @updated="onUpdated" />
-    <ModalsFact v-model="factOpen" :metrics="metrics" :project="projectKey" :project-name="projectTitle" @saved="onFact" />
+    <ModalsProjectMetricsPlanModal v-model="metricsPlanOpen" :project-id="projectKey" :project-name="projectTitle" :monthly-metrics="monthlyMetrics" :initial-year="Number(kpiMonth.slice(0, 4))" @saved="onMetricsSaved" />
+    <ModalsProjectMetricFactModal v-model="factOpen" :project-id="projectKey" :project-name="projectTitle" :monthly-metrics="monthlyMetrics" :default-month="kpiMonth" @saved="onMetricsSaved" />
     <ModalsSource v-model="sourceOpen" @connected="onSource" />
     <ModalsTeamAdd v-model="teamAddOpen" :project="projectTitle" :existing-ids="team.map(t => t.userId)" @added="onTeamAdded" />
     <ModalsTeamRole v-model="teamRoleOpen" :name="roleMember?.name" :current="roleMember?.projectRole" @saved="onRoleSaved" />
     <ModalsTransfer v-model="transferOpen" @transferred="onTransferred" />
-    <ProjectRoadmapEditModal v-model="roadmapEditOpen" :project-name="projectTitle" />
-    <ProjectTemplateModal v-model="templateOpen" :project-id="projectKey" :plans="projectMonthlyPlans" :default-month="month" @applied="loadProject" />
-    <ProjectWorkModal v-model="workOpen" :project-id="projectKey" :stages="roadmapStages" :prefill="workPrefill" @created="loadProject" />
+    <ModalsLoadMonthPlanModal v-model="loadPlanOpen" :project-id="projectKey" :plans="planTemplates" :month-task-counts="monthTaskCounts" :default-month="selectedPlanMonth" @applied="onPlanApplied" />
+    <ModalsScheduleRoadmapWorkModal v-model="scheduleOpen" :project-id="projectKey" :item="scheduleTarget" :members="team" :month-task-counts="monthTaskCounts" :default-month="selectedPlanMonth" @scheduled="onItemScheduled" />
+    <ProjectWorkModal v-model="workOpen" :project-id="projectKey" :stages="roadmapStages" :members="team" :month-task-counts="monthTaskCounts" :default-month="selectedPlanMonth" @created="onWorkCreated" />
   </PageSplit>
 </template>

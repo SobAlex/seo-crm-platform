@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { IsArray, IsBoolean, IsIn, IsNumber, IsOptional, IsString, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
+import { IsArray, IsBoolean, IsIn, IsNumber, IsOptional, IsString, Matches, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
 import { AttachmentDto } from '../files/attachments';
 
 export class TransitionTaskDto {
@@ -36,6 +36,14 @@ export class CreateTaskDto {
   @IsOptional()
   @IsString()
   roadmapStageId?: string;
+
+  @IsOptional()
+  @IsString()
+  roadmapItemId?: string;
+
+  @IsOptional()
+  @Matches(/^\d{4}-(0[1-9]|1[0-2])$/, { message: 'Укажите месяц плана в формате ГГГГ-ММ' })
+  planMonth?: string;
 
   @IsOptional()
   @IsString()
@@ -81,6 +89,14 @@ export class UpdateTaskDto {
   @IsOptional()
   @IsString()
   roadmapStageId?: string;
+
+  @IsOptional()
+  @IsString()
+  roadmapItemId?: string;
+
+  @IsOptional()
+  @Matches(/^\d{4}-(0[1-9]|1[0-2])$/, { message: 'Укажите месяц плана в формате ГГГГ-ММ' })
+  planMonth?: string;
 
   @IsOptional()
   @IsString()

@@ -546,9 +546,11 @@ model Project {
   roadmapTemplate RoadmapTemplate?      @relation(fields: [roadmapTemplateId], references: [id], onDelete: SetNull)
   members         ProjectMember[]
   roadmapStages   ProjectRoadmapStage[]
+  roadmapItems    ProjectRoadmapItem[]
   monthlyPlans    ProjectMonthlyPlan[]
   metricPlans     ProjectMetricPlan[]
   metricFacts     ProjectMetricFact[]
+  monthlyMetrics  ProjectMonthlyMetric[]
   tasks           Task[]
   reports         Report[]
   source          ProjectSource?
@@ -575,11 +577,32 @@ model ProjectRoadmapStage {
   items             Json     @default("[]")
   createdAt         DateTime @default(now())
 
-  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  tasks   Task[]
+  project      Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  tasks        Task[]
+  roadmapItems ProjectRoadmapItem[]
 
   @@index([projectId, monthIndex, sortOrder])
   @@index([projectId, periodMonth])
+}
+
+model ProjectRoadmapItem {
+  id                   String   @id @default(cuid())
+  projectId            String
+  stageId              String
+  sourceTemplateItemId String?
+  title                String
+  hours                Decimal  @default(0) @db.Decimal(8, 2)
+  role                 String?
+  sortOrder            Int      @default(0)
+  createdAt            DateTime @default(now())
+
+  project Project             @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  stage   ProjectRoadmapStage @relation(fields: [stageId], references: [id], onDelete: Cascade)
+  tasks   Task[]
+
+  @@index([projectId])
+  @@index([stageId, sortOrder])
+  @@index([sourceTemplateItemId])
 }
 
 model ProjectMonthlyPlan {
@@ -645,6 +668,24 @@ model ProjectMetricFact {
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   @@unique([projectId, periodMonth])
+}
+
+model ProjectMonthlyMetric {
+  id             String   @id @default(cuid())
+  projectId      String
+  month          String
+  plannedTraffic Int?
+  plannedLeads   Int?
+  plannedTop10   Float?
+  actualTraffic  Int?
+  actualLeads    Int?
+  actualTop10    Float?
+  updatedAt      DateTime @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, month])
+  @@index([projectId, month])
 }
 
 model CompanyIntegration {
@@ -736,7 +777,9 @@ model Task {
   id               String              @id @default(cuid())
   projectId        String
   roadmapStageId   String?
+  roadmapItemId    String?
   monthlyPlanId    String?
+  planMonth        String?
   categoryId       String?
   workflowStatusId String?
   creatorId        String?
@@ -757,6 +800,7 @@ model Task {
 
   project        Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
   roadmapStage   ProjectRoadmapStage? @relation(fields: [roadmapStageId], references: [id], onDelete: SetNull)
+  roadmapItem    ProjectRoadmapItem?  @relation(fields: [roadmapItemId], references: [id], onDelete: SetNull)
   monthlyPlan    ProjectMonthlyPlan?  @relation(fields: [monthlyPlanId], references: [id], onDelete: SetNull)
   category       WorkflowCategory?    @relation(fields: [categoryId], references: [id], onDelete: SetNull)
   workflowStatus WorkflowStatus?      @relation(fields: [workflowStatusId], references: [id], onDelete: SetNull)
@@ -773,7 +817,9 @@ model Task {
   activityLogs   ActivityLog[]
 
   @@index([projectId, lifecycleStatus])
+  @@index([projectId, planMonth])
   @@index([roadmapStageId])
+  @@index([roadmapItemId])
   @@index([monthlyPlanId])
   @@index([assigneeId])
   @@index([creatorId])

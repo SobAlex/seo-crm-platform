@@ -1,94 +1,164 @@
 <script setup lang="ts">
-// projects.html → Сетка 1 (Registry): двухстрочный тулбар, 5 карточек метрик, общий график, реестр проектов.
+// Реестр проектов: сводные KPI по месяцу, многолетний график «План / Факт» по отделу и таблица проектов.
+import { MONTHS_SHORT } from '~/constants/directory'
 import type { MetricSeries } from '~/types/ui'
 
 definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'pm', 'employee'] })
 useHead({ title: 'Проекты — SEO Control' })
 
-const { can, user, seesWorkspace } = useRole()
+const { can } = useRole()
 
-type Tone = 'emerald' | 'amber' | 'red' | 'zinc'
-interface Metric { value: string; pct: string; tone: Tone; plan: string; metric?: 'traffic' | 'leads' | 'top10' }
+import type { KpiTone } from '~/utils/kpiColor'
+
+interface MetricCell { value: string; pct: string; tone: KpiTone; plan: string; metric?: 'traffic' | 'leads' | 'top10' }
 interface ProjectRow {
   id: string
   name: string
   site: string
   health: { dot: string; label: string }
   status: { label: string; badge: string; dot: string; note?: string }
-  traffic: Metric | null
-  leads: Metric | null
-  top10: Metric | null
-  works: Metric
+  traffic: MetricCell | null
+  leads: MetricCell | null
+  top10: MetricCell | null
+  works: MetricCell
   hours: { used: number; limit: number; pct: string }
   fee: string
-  range: string
   isNew?: boolean
 }
 
-const SUMMARY = [
-  { label: 'Трафик', value: '52 900', of: 'из 55 500', bar: 'bg-amber-500', width: 'w-[95%]', note: '95% плана', tone: 'text-amber-700' },
-  { label: 'Лиды', value: '644', of: 'из 690', bar: 'bg-amber-500', width: 'w-[93%]', note: '93% плана', tone: 'text-amber-700' },
-  { label: 'ТОП-10', value: '412', of: 'из 380', bar: 'bg-emerald-500', width: 'w-full', note: '108% плана', tone: 'text-emerald-700' },
-  { label: 'Работы', value: '55', of: 'из 60', bar: 'bg-amber-500', width: 'w-[92%]', note: '92% плана', tone: 'text-amber-700' },
-  { label: 'Часы', value: '156', of: 'из 268 ч', bar: 'bg-zinc-400', width: 'w-[58%]', note: '58% лимита', tone: 'text-zinc-500', wide: true }
-]
+interface OverviewSeriesItem {
+  month: string
+  trafficActual: number | null
+  trafficPlan: number | null
+  leadsActual: number | null
+  leadsPlan: number | null
+  top10Actual: number | null
+  top10Plan: number | null
+}
 
-const CHART: { months: string[]; series: Record<string, MetricSeries> } = {
-  months: ['Янв', 'Фев', 'Мар', 'Апр', 'Май', 'Июн'],
-  series: {
-    traffic: { label: 'Трафик', color: '#0071e3', fact: [38200, 41000, 44100, 47600, 50300, 52900], plan: [40000, 42500, 45000, 48500, 52000, 55500] },
-    leads: { label: 'Лиды', color: '#059669', fact: [452, 488, 530, 571, 610, 644], plan: [470, 500, 540, 590, 640, 690] },
-    top10: { label: '% в ТОП-10', color: '#7c3aed', suffix: '%', fact: [24.1, 26.8, 29.5, 31.2, 33.9, 35.8], plan: [25, 27, 29, 31, 32, 33] }
+interface OverviewPayload {
+  kpiMonth: string
+  scope: 'all' | 'my'
+  activeProjectsCount: number
+  kpi: {
+    traffic: { actual: number | null; plan: number }
+    leads: { actual: number | null; plan: number }
+    top10: { actual: number | null; plan: number }
+    works: { done: number; total: number }
+    hours: { spent: number; limit: number }
+  }
+  availableMonths: string[]
+  series: OverviewSeriesItem[]
+}
+
+interface ApiProjectListItem {
+  id: string
+  slug: string
+  name: string
+  domain: string | null
+  clientName: string
+  status: string
+  monthlyBudget: number | null
+  taskCount: number
+  targetTraffic: number
+  targetLeads: number
+  metrics?: {
+    traffic: { actual: number | null; plan: number | null }
+    leads: { actual: number | null; plan: number | null }
+    top10: { actual: number | null; plan: number | null }
+    works: { done: number; total: number }
+    hours: { spent: number; limit: number | null }
   }
 }
-const metric = ref('traffic')
+
+interface SummaryCard {
+  label: string
+  value: string
+  of: string
+  bar: string
+  style: string
+  note: string
+  tone: string
+  wide?: boolean
+}
+
+const nowDate = new Date()
+const currentYearMonth = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}`
+
+const scope = ref('all')
+const scopeOptions = [{ value: 'all', label: 'Все' }, { value: 'mine', label: 'Мои' }]
+const apiScope = computed<'all' | 'my'>(() => (scope.value === 'mine' ? 'my' : 'all'))
+
+const kpiMonth = ref(currentYearMonth)
+const chartAllPeriod = ref(true)
+const chartFromMonth = ref('')
+const chartToMonth = ref('')
+const availableMonths = ref<string[]>([])
+const overviewLoading = ref(false)
+
+const summaryCards = ref<SummaryCard[]>([
+  { label: 'Трафик', value: '—', of: 'план не задан', bar: 'bg-zinc-200', style: 'width: 0%', note: 'нет данных', tone: 'text-zinc-500' },
+  { label: 'Лиды', value: '—', of: 'план не задан', bar: 'bg-zinc-200', style: 'width: 0%', note: 'нет данных', tone: 'text-zinc-500' },
+  { label: 'ТОП-10', value: '—', of: 'план не задан', bar: 'bg-zinc-200', style: 'width: 0%', note: 'нет данных', tone: 'text-zinc-500' },
+  { label: 'Работы', value: '0', of: 'из 0', bar: 'bg-zinc-200', style: 'width: 0%', note: 'задач нет', tone: 'text-zinc-500' },
+  { label: 'Часы', value: '0', of: 'лимит не задан', bar: 'bg-zinc-200', style: 'width: 0%', note: '—', tone: 'text-zinc-500', wide: true }
+])
+
+const chart = ref<{ months: string[]; fullMonths: string[]; series: Record<string, MetricSeries> }>({
+  months: [],
+  fullMonths: [],
+  series: {
+    traffic: { label: 'Трафик', color: '#0071e3', fact: [], plan: [] },
+    leads: { label: 'Лиды', color: '#059669', fact: [], plan: [] },
+    top10: { label: '% в ТОП-10', color: '#7c3aed', suffix: '%', fact: [], plan: [] }
+  }
+})
+
+const metric = ref('leads')
 const metricOptions = [
-  { value: 'traffic', label: 'Трафик' },
   { value: 'leads', label: 'Лиды' },
+  { value: 'traffic', label: 'Трафик' },
   { value: 'top10', label: '% в ТОП-10' }
 ]
+
+function formatMetricMonthLabel(monthKey: string, short = true): string {
+  const [yStr, mStr] = monthKey.split('-')
+  const y = Number(yStr)
+  const m = Number(mStr)
+  if (!y || !m) return monthKey
+  if (short) return `${MONTHS_SHORT[m - 1] ?? ''} ${String(y).slice(-2)}`
+  return `${MONTHS[m - 1] ?? ''} ${y}`
+}
 
 const ACTIVE = { label: 'Активен', badge: 'bg-emerald-50 text-emerald-700', dot: 'bg-emerald-600' }
 const rows = ref<ProjectRow[]>([])
 
-const TONE: Record<Tone, string> = { emerald: 'text-emerald-600', amber: 'text-amber-600', red: 'text-red-600', zinc: 'text-zinc-500' }
+const TONE: Record<KpiTone, string> = {
+  emerald: 'text-emerald-600',
+  amber: 'text-amber-600',
+  rose: 'text-rose-600',
+  zinc: 'text-zinc-400'
+}
 const METRIC_TITLE = { traffic: 'трафик', leads: 'лиды', top10: 'ТОП-10' } as const
 
-// Тулбар: строка 1 — личный фокус (Все / Мои), строка 2 — период и поиск.
-const scope = ref('all')
-const scopeOptions = [{ value: 'all', label: 'Все' }, { value: 'mine', label: 'Мои' }]
 const q = ref('')
-const from = ref('')
-const to = ref('')
 const perPage = ref('10')
 
-const dirty = computed(() => !!(q.value.trim() || scope.value !== 'all' || from.value || to.value))
+const dirty = computed(() => !!(q.value.trim() || scope.value !== 'all'))
 function resetFilters() {
   scope.value = 'all'
   q.value = ''
-  from.value = ''
-  to.value = ''
 }
 
-function inRange(value: string): boolean {
-  if (!from.value && !to.value) return true
-  const [start, end] = value.split('/') as [string, string]
-  if (from.value && end < from.value) return false
-  if (to.value && start > to.value) return false
-  return true
-}
-
-const roleRows = computed(() => rows.value.filter(r => r.isNew || seesWorkspace() || user.value.projects.includes(r.id)))
+const roleRows = computed(() => rows.value)
 const visible = computed(() => {
   const needle = q.value.trim().toLowerCase()
   return sorted.value.filter(r =>
-    (scope.value !== 'mine' || r.isNew || user.value.projects.includes(r.id)) &&
-    (!needle || `${r.name} ${r.site} ${r.status.label}`.toLowerCase().includes(needle)) &&
-    (r.isNew || inRange(r.range))
+    !needle || `${r.name} ${r.site} ${r.status.label}`.toLowerCase().includes(needle)
   )
 })
 
-// Сортировка по клику на заголовок (data-sort-table): числа сравниваются по первому числу.
+// Сортировка по клику на заголовок: числа сравниваются по первому числу.
 type SortKey = 'name' | 'status' | 'traffic' | 'leads' | 'top10' | 'works' | 'hours'
 const sortBy = ref<SortKey | null>(null)
 const sortDir = ref<'asc' | 'desc'>('desc')
@@ -110,7 +180,7 @@ const sorted = computed(() => {
   })
 })
 function sort(k: SortKey) {
-  sortDir.value = sortBy.value === k && sortDir.value === 'desc' ? 'asc' : 'desc'
+  sortDir.value = sortBy.value === k && sortBy.value !== null && sortDir.value === 'desc' ? 'asc' : 'desc'
   sortBy.value = k
 }
 const COLUMNS: { key: SortKey; label: string; cls: string }[] = [
@@ -123,48 +193,237 @@ const COLUMNS: { key: SortKey; label: string; cls: string }[] = [
   { key: 'hours', label: 'Часы', cls: 'text-right px-3' }
 ]
 
-// Новый проект появляется в таблице сразу после создания.
 const createOpen = ref(false)
 
-onMounted(async () => {
+function buildMetricSummary(label: string, actual: number | null, plan: number, suffix = ''): SummaryCard {
+  const digits = suffix === '%' ? 1 : 0
+  const fmt = (v: number) => `${v.toLocaleString('ru-RU', { maximumFractionDigits: digits })}${suffix}`
+  if (!plan || plan <= 0) {
+    const emptyTheme = getKpiPlanColor(null, null)
+    return {
+      label,
+      value: actual != null ? fmt(actual) : '—',
+      of: 'план не задан',
+      bar: emptyTheme.bar,
+      style: 'width: 0%',
+      note: '—',
+      tone: emptyTheme.text
+    }
+  }
+  if (actual == null) {
+    const emptyTheme = getKpiPlanColor(null, plan)
+    return {
+      label,
+      value: '—',
+      of: `из ${fmt(plan)}`,
+      bar: emptyTheme.bar,
+      style: 'width: 0%',
+      note: 'факт не внесён',
+      tone: emptyTheme.text
+    }
+  }
+  const pct = Math.round((actual / plan) * 100)
+  const theme = getKpiPlanColor(pct, plan)
+  return {
+    label,
+    value: fmt(actual),
+    of: `из ${fmt(plan)}`,
+    bar: theme.bar,
+    style: `width: ${Math.min(pct, 100)}%`,
+    note: `${pct}% плана`,
+    tone: theme.text
+  }
+}
+
+function applyOverview(data: OverviewPayload) {
+  const worksPct = data.kpi.works.total > 0 ? Math.round((data.kpi.works.done / data.kpi.works.total) * 100) : null
+  const worksTheme = getKpiPlanColor(worksPct, data.kpi.works.total)
+  const hoursLimit = data.kpi.hours.limit
+  const hoursSpent = data.kpi.hours.spent
+  const hoursPct = hoursLimit > 0 ? Math.round((hoursSpent / hoursLimit) * 100) : null
+  const hoursTheme = getHoursLimitColor(hoursSpent, hoursLimit)
+
+  summaryCards.value = [
+    buildMetricSummary('Трафик', data.kpi.traffic.actual, data.kpi.traffic.plan),
+    buildMetricSummary('Лиды', data.kpi.leads.actual, data.kpi.leads.plan),
+    buildMetricSummary('ТОП-10', data.kpi.top10.actual, data.kpi.top10.plan, '%'),
+    {
+      label: 'Работы',
+      value: String(data.kpi.works.done),
+      of: `из ${data.kpi.works.total}`,
+      bar: worksTheme.bar,
+      style: `width: ${worksPct != null ? Math.min(worksPct, 100) : 0}%`,
+      note: worksPct != null ? `${worksPct}% плана` : 'задач нет',
+      tone: worksTheme.text
+    },
+    {
+      label: 'Часы',
+      value: String(hoursSpent),
+      of: hoursLimit > 0 ? `из ${hoursLimit} ч` : 'лимит не задан',
+      bar: hoursTheme.bar,
+      style: `width: ${hoursPct != null ? Math.min(hoursPct, 100) : 0}%`,
+      note: hoursPct != null ? `${hoursPct}% лимита` : '—',
+      tone: hoursTheme.text,
+      wide: true
+    }
+  ]
+
+  availableMonths.value = data.availableMonths
+  if (data.availableMonths.length) {
+    if (!chartFromMonth.value) chartFromMonth.value = data.availableMonths[0]!
+    if (!chartToMonth.value) chartToMonth.value = data.availableMonths[data.availableMonths.length - 1]!
+  }
+
+  chart.value = {
+    months: data.series.map(s => formatMetricMonthLabel(s.month, true)),
+    fullMonths: data.series.map(s => formatMetricMonthLabel(s.month, false)),
+    series: {
+      traffic: {
+        label: 'Трафик',
+        color: '#0071e3',
+        fact: data.series.map(s => s.trafficActual),
+        plan: data.series.map(s => s.trafficPlan)
+      },
+      leads: {
+        label: 'Лиды',
+        color: '#059669',
+        fact: data.series.map(s => s.leadsActual),
+        plan: data.series.map(s => s.leadsPlan)
+      },
+      top10: {
+        label: '% в ТОП-10',
+        color: '#7c3aed',
+        suffix: '%',
+        fact: data.series.map(s => s.top10Actual),
+        plan: data.series.map(s => s.top10Plan)
+      }
+    }
+  }
+}
+
+function mapRowMetric(
+  key: 'traffic' | 'leads' | 'top10',
+  actual: number | null | undefined,
+  plan: number | null | undefined
+): { cell: MetricCell | null; pct: number | null } {
+  const digits = key === 'top10' ? 1 : 0
+  const suffix = key === 'top10' ? '%' : ''
+  const fmt = (v: number) => `${v.toLocaleString('ru-RU', { maximumFractionDigits: digits })}${suffix}`
+  if (actual == null && (plan == null || plan <= 0)) return { cell: null, pct: null }
+  if (plan != null && plan > 0 && actual != null) {
+    const pct = Math.round((actual / plan) * 100)
+    return {
+      cell: { value: fmt(actual), pct: `${pct}%`, tone: getKpiPlanColor(pct, plan).tone, plan: fmt(plan), metric: key },
+      pct
+    }
+  }
+  return {
+    cell: {
+      value: actual != null ? fmt(actual) : '—',
+      pct: '—',
+      tone: 'zinc',
+      plan: plan != null && plan > 0 ? fmt(plan) : 'не задан',
+      metric: key
+    },
+    pct: null
+  }
+}
+
+function buildHealth(pcts: (number | null)[]): { dot: string; label: string } {
+  const valid = pcts.filter((v): v is number => v != null)
+  if (!valid.length) return { dot: getKpiPlanColor(null).dot, label: 'Нет данных за месяц' }
+  const minPct = Math.min(...valid)
+  const theme = getKpiPlanColor(minPct)
+  const label = minPct >= 90 ? 'В плане' : minPct >= 75 ? 'Небольшое отставание' : 'Отставание от плана'
+  return { dot: theme.dot, label }
+}
+
+async function loadOverview() {
+  overviewLoading.value = true
   try {
-    const list = await $fetch<Array<{ id: string; slug: string; name: string; domain: string | null; clientName: string; status: string; monthlyBudget: number | null; taskCount: number; targetTraffic: number; targetLeads: number }>>('/api/projects', { credentials: 'include' })
-    rows.value = list.map(project => ({
-      id: project.slug || project.id,
-      name: project.name,
-      site: [project.domain, project.clientName].filter(Boolean).join(' · ') || '—',
-      range: '',
-      health: { dot: 'bg-zinc-300', label: 'Данные из базы' },
-      status: project.status === 'ACTIVE'
-        ? ACTIVE
-        : project.status === 'DRAFT'
-          ? { label: 'Запуск', badge: 'bg-blue-50 text-blue-700', dot: 'bg-blue-600' }
-          : { label: 'На паузе', badge: 'bg-zinc-100 text-zinc-700', dot: 'bg-zinc-500' },
-      traffic: project.targetTraffic ? { value: '—', pct: '', tone: 'zinc' as const, plan: String(project.targetTraffic), metric: 'traffic' as const } : null,
-      leads: project.targetLeads ? { value: '—', pct: '', tone: 'zinc' as const, plan: String(project.targetLeads), metric: 'leads' as const } : null,
-      top10: null,
-      works: { value: String(project.taskCount), pct: '', tone: 'zinc' as const, plan: '' },
-      hours: { used: 0, limit: 0, pct: '' },
-      fee: project.monthlyBudget ? fmtMoney(project.monthlyBudget) : '—'
-    }))
+    const query: Record<string, string> = {
+      kpiMonth: kpiMonth.value,
+      scope: apiScope.value
+    }
+    if (!chartAllPeriod.value) {
+      if (chartFromMonth.value) query.fromMonth = chartFromMonth.value
+      if (chartToMonth.value) query.toMonth = chartToMonth.value
+    }
+    const data = await $fetch<OverviewPayload>('/api/projects/analytics/overview', {
+      query,
+      credentials: 'include'
+    })
+    applyOverview(data)
+  } catch { /* ignore */ } finally {
+    overviewLoading.value = false
+  }
+}
+
+async function loadProjects() {
+  try {
+    const list = await $fetch<ApiProjectListItem[]>('/api/projects', {
+      query: { kpiMonth: kpiMonth.value, scope: apiScope.value },
+      credentials: 'include'
+    })
+    rows.value = list.map((project) => {
+      const m = project.metrics
+      const tr = mapRowMetric('traffic', m?.traffic.actual, m?.traffic.plan ?? (project.targetTraffic || null))
+      const ld = mapRowMetric('leads', m?.leads.actual, m?.leads.plan ?? (project.targetLeads || null))
+      const t10 = mapRowMetric('top10', m?.top10.actual, m?.top10.plan)
+      const worksDone = m?.works.done ?? 0
+      const worksTotal = m?.works.total ?? 0
+      const worksPct = worksTotal > 0 ? Math.round((worksDone / worksTotal) * 100) : null
+      const spent = m?.hours.spent ?? 0
+      const limit = m?.hours.limit ?? 0
+      const hoursPct = limit > 0 ? `${Math.round((spent / limit) * 100)}%` : ''
+
+      return {
+        id: project.slug || project.id,
+        name: project.name,
+        site: [project.domain, project.clientName].filter(Boolean).join(' · ') || '—',
+        health: buildHealth([tr.pct, ld.pct, t10.pct]),
+        status: project.status === 'ACTIVE'
+          ? ACTIVE
+          : project.status === 'ARCHIVED'
+            ? { label: 'В архиве', badge: 'bg-amber-50 text-amber-700', dot: 'bg-amber-600' }
+            : project.status === 'DRAFT'
+              ? { label: 'Запуск', badge: 'bg-blue-50 text-blue-700', dot: 'bg-blue-600' }
+              : { label: 'На паузе', badge: 'bg-zinc-100 text-zinc-700', dot: 'bg-zinc-500' },
+        traffic: tr.cell,
+        leads: ld.cell,
+        top10: t10.cell,
+        works: {
+          value: String(worksDone),
+          pct: worksPct != null ? `${worksPct}%` : '',
+          tone: worksPct != null ? getKpiPlanColor(worksPct, worksTotal).tone : 'zinc',
+          plan: worksTotal > 0 ? String(worksTotal) : ''
+        },
+        hours: { used: spent, limit, pct: hoursPct },
+        fee: project.monthlyBudget ? fmtMoney(project.monthlyBudget) : '—'
+      }
+    })
   } catch {
     rows.value = []
   }
+}
+
+onMounted(async () => {
+  await Promise.all([loadOverview(), loadProjects()])
 })
-function onCreated(p: { id: string; title: string; site: string; client: string; budget: string }) {
-  rows.value.unshift({
-    id: p.id, name: p.title, site: `${p.site} · ${p.client}`, range: '', isNew: true,
-    health: { dot: 'bg-zinc-300', label: 'Нет данных — проект только создан' },
-    status: { label: 'Старт', badge: 'bg-blue-50 text-blue-700', dot: 'bg-blue-600' },
-    traffic: null, leads: null, top10: null,
-    works: { value: '—', pct: '', tone: 'zinc', plan: '' },
-    hours: { used: 0, limit: 0, pct: '' },
-    fee: p.budget ? fmtMoney(+p.budget) : '—'
-  })
+
+watch([kpiMonth, scope], async () => {
+  await Promise.all([loadOverview(), loadProjects()])
+})
+
+watch([chartAllPeriod, chartFromMonth, chartToMonth], async () => {
+  await loadOverview()
+})
+
+async function onCreated(_p: { id: string; title: string; site: string; client: string; budget: string }) {
+  await Promise.all([loadOverview(), loadProjects()])
 }
 
 const TD = 'md:px-3 md:py-3 lg:py-4 text-sm min-w-0 before:block before:text-[11px] before:text-zinc-500 before:mb-0.5 before:content-[attr(data-label)] md:before:hidden'
-const DATE = 'h-9 sm:h-8 flex-1 sm:flex-none min-w-0'
 </script>
 
 <template>
@@ -177,68 +436,67 @@ const DATE = 'h-9 sm:h-8 flex-1 sm:flex-none min-w-0'
       </AccessGate>
     </template>
 
-    <template #focus>
-      <UiSegmented v-model="scope" :options="scopeOptions" aria-label="Проекты" />
-    </template>
-
-    <template #filters>
-      <div class="flex items-center gap-2 w-full sm:w-auto" role="group" aria-label="Период">
-        <UInput v-model="from" type="date" size="xs" aria-label="Дата начала" :max="to || undefined" :class="DATE" />
-        <span class="text-xs text-zinc-400 shrink-0" aria-hidden="true">—</span>
-        <UInput v-model="to" type="date" size="xs" aria-label="Дата окончания" :min="from || undefined" :class="DATE" />
-      </div>
-      <UInput
-        v-model="q"
-        type="search"
-        size="xs"
-        placeholder="Поиск"
-        aria-label="Поиск проектов"
-        icon="i-heroicons-magnifying-glass-20-solid"
-        class="w-full sm:w-64 shrink-0 sm:ml-auto"
-      />
-      <UButton v-if="dirty" color="gray" variant="ghost" size="xs" class="bg-zinc-100 hover:bg-zinc-200 text-zinc-700" @click="resetFilters">Сбросить фильтры</UButton>
-    </template>
-
     <div class="space-y-6">
-      <section class="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3 sm:gap-4 w-full">
-        <div
-          v-for="s in SUMMARY"
-          :key="s.label"
-          class="bg-white rounded-2xl shadow-card p-3 sm:p-4 flex flex-col justify-between min-w-0"
-          :class="s.wide && 'col-span-2 md:col-span-1 xl:col-span-1'"
-        >
-          <div class="text-xs font-medium text-zinc-500 truncate mb-1">{{ s.label }}</div>
-          <div class="flex flex-col sm:flex-row sm:items-baseline gap-0.5 sm:gap-1.5 min-w-0">
-            <span class="text-lg sm:text-2xl font-bold tracking-tight text-ink tabular-nums leading-tight">{{ s.value }}</span>
-            <span class="text-[11px] sm:text-xs text-zinc-400 tabular-nums">{{ s.of }}</span>
-          </div>
-          <div class="mt-2 h-1.5 bg-zinc-100 rounded-full overflow-hidden w-full">
-            <div class="h-full rounded-full" :class="[s.bar, s.width]" />
-          </div>
-          <div class="text-xs font-medium tabular-nums mt-1" :class="s.tone">{{ s.note }}</div>
-        </div>
-      </section>
-      <p class="text-xs text-zinc-500 flex flex-wrap items-center gap-x-4 gap-y-1">
-        <span>Факт / план. Цвет — выполнение плана:</span>
-        <span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-emerald-500" />от 100%</span>
-        <span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-amber-500" />90–99%</span>
-        <span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-red-500" />ниже 90%</span>
-        <span>Часы — расход от лимита: красный только при превышении.</span>
-        <span class="inline-flex items-center gap-1.5">Точка у проекта — здоровье динамики: <span class="w-2 h-2 rounded-full bg-emerald-500" />в плане <span class="w-2 h-2 rounded-full bg-amber-400" />отставание <span class="w-2 h-2 rounded-full bg-red-500" />сильно отстаёт <span class="w-2 h-2 rounded-full bg-zinc-300" />нет данных · процент — переход к графику</span>
-      </p>
+      <section class="bg-white rounded-3xl border border-zinc-200/70 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+        <UiSegmented v-model="scope" :options="scopeOptions" size="sm" class="h-9 items-center" aria-label="Проекты" />
 
-      <section class="bg-white rounded-2xl shadow-card p-4 lg:p-6">
-        <div class="flex flex-wrap items-center justify-between gap-3 mb-4 lg:mb-6">
-          <div>
-            <h3 class="text-sm font-semibold tracking-tight">Общая динамика</h3>
-            <p class="text-xs text-zinc-500 mt-0.5">Все проекты · январь–июнь 2025 · пунктир — план</p>
+        <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          <div class="relative w-full sm:w-72">
+            <svg class="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <path fill-rule="evenodd" d="M9 3.5a5.5 5.5 0 100 11 5.5 5.5 0 000-11zM2 9a7 7 0 1112.452 4.391l3.328 3.329a.75.75 0 11-1.06 1.06l-3.329-3.328A7 7 0 012 9z" clip-rule="evenodd" />
+            </svg>
+            <input
+              v-model="q"
+              type="search"
+              placeholder="Поиск"
+              aria-label="Поиск проектов"
+              class="h-9 w-full rounded-full border border-zinc-200/80 bg-white pl-9 pr-4 text-xs text-zinc-700 placeholder:text-zinc-400 focus:border-[#0071e3] focus:outline-none transition"
+            >
           </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <UiSegmented v-model="metric" :options="metricOptions" size="md" aria-label="Показатель" />
+          <button
+            v-if="dirty"
+            type="button"
+            class="h-9 px-3 rounded-full bg-zinc-100 hover:bg-zinc-200 text-xs font-medium text-zinc-700 transition whitespace-nowrap"
+            @click="resetFilters"
+          >Сбросить</button>
+        </div>
+      </section>
+      <section class="w-full bg-white rounded-3xl border border-zinc-200/70 p-4 sm:p-6 shadow-sm space-y-4">
+        <div class="flex flex-wrap items-center justify-end gap-2">
+          <span v-if="overviewLoading" class="text-xs text-zinc-400">Обновление…</span>
+          <UiMonthNav v-model="kpiMonth" />
+        </div>
+        <div class="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4 w-full">
+          <div
+            v-for="s in summaryCards"
+            :key="s.label"
+            class="bg-zinc-50/70 border border-zinc-200/70 rounded-2xl p-4 flex flex-col justify-between min-w-0"
+            :class="s.wide && 'col-span-2 lg:col-span-1'"
+          >
+            <div class="text-xs font-medium text-zinc-500 truncate mb-1">{{ s.label }}</div>
+            <div class="flex flex-col sm:flex-row sm:items-baseline gap-0.5 sm:gap-1.5 min-w-0">
+              <span class="text-lg sm:text-2xl font-bold tracking-tight text-ink tabular-nums leading-tight">{{ s.value }}</span>
+              <span class="text-[11px] sm:text-xs text-zinc-400 tabular-nums">{{ s.of }}</span>
+            </div>
+            <div class="mt-2 h-1.5 bg-zinc-200/70 rounded-full overflow-hidden w-full">
+              <div class="h-full rounded-full" :class="s.bar" :style="s.style" />
+            </div>
+            <div class="text-xs font-medium tabular-nums mt-1" :class="s.tone">{{ s.note }}</div>
           </div>
         </div>
-        <UiMetricChart :months="CHART.months" :series="CHART.series" :metric="metric" />
       </section>
+
+      <SharedProjectDynamicsCard
+        v-model:metric="metric"
+        v-model:all-period="chartAllPeriod"
+        v-model:from-month="chartFromMonth"
+        v-model:to-month="chartToMonth"
+        title="Динамика проектов"
+        :months="chart.months"
+        :full-months="chart.fullMonths"
+        :series="chart.series"
+        :metric-options="metricOptions"
+      />
     </div>
 
     <section class="bg-white rounded-2xl shadow-card overflow-hidden">

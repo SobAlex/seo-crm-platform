@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Post, Put, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { AuthPayload } from '../auth/auth.types';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { ChangeStatusDto, CreateCommentDto, CreateTaskDto, TransitionTaskDto, UpdateTaskDto } from './dto';
@@ -10,8 +10,12 @@ export class TasksController {
   constructor(private readonly tasks: TasksService) {}
 
   @Get()
-  list(@Req() req: { user: AuthPayload }) {
-    return this.tasks.list(req.user);
+  list(
+    @Req() req: { user: AuthPayload },
+    @Query('projectId') projectId?: string,
+    @Query('planMonth') planMonth?: string,
+  ) {
+    return this.tasks.list(req.user, { projectId, planMonth });
   }
 
   @Post()

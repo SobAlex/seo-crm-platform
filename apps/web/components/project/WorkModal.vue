@@ -1,60 +1,73 @@
 <script setup lang="ts">
-// Окно «Запланировать работу»: создаёт реальную задачу в проекте через POST /api/tasks.
+// Модалка «+ Работа»: добавляет новую автономную работу в дорожную карту текущего проекта
+// (без изменения шаблонов) с возможностью сразу назначить её на календарный месяц.
 const open = defineModel<boolean>({ required: true })
 const props = defineProps<{
   projectId: string
-  stages?: { id: string; title: string }[]
-  prefill?: { title?: string; stageId?: string; hours?: number } | null
+  stages: { id: string; title: string }[]
+  members: { userId: string; name: string }[]
+  monthTaskCounts?: Record<string, number>
+  defaultMonth?: string
 }>()
 const emit = defineEmits<{ created: [] }>()
 
 const notify = useNotify()
 const { can } = useRole()
-const members = ref<{ id: string; name: string }[]>([])
-const saving = ref(false)
-const form = ref({ title: '', stageId: '', due: '', executor: '', estimate: '4' })
 
-watch(open, async v => {
-  if (!v) return
-  form.value = {
-    title: props.prefill?.title ?? '',
-    stageId: props.prefill?.stageId ?? props.stages?.[0]?.id ?? '',
-    due: '',
-    executor: '',
-    estimate: String(props.prefill?.hours ?? 4)
-  }
-  try {
-    const rows = await $fetch<{ id: string; name: string }[]>('/api/members', { credentials: 'include' })
-    members.value = rows
-    if (!form.value.executor && rows[0]) form.value.executor = rows[0].id
-  } catch { /* ignore */ }
+const now = new Date()
+
+const saving = ref(false)
+const form = ref({
+  title: '',
+  stageId: '',
+  newStageTitle: '',
+  hours: '4',
+  scheduleNow: false,
+  planMonth: '',
+  assigneeId: ''
 })
 
-const stageOptions = computed(() => (props.stages ?? []).map(s => ({ value: s.id, label: s.title })))
-const executorOptions = computed(() => members.value.map(m => ({ value: m.id, label: m.name })))
+watch(open, (isOpen) => {
+  if (!isOpen) return
+  const currentKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+  form.value = {
+    title: '',
+    stageId: props.stages[0]?.id ?? '',
+    newStageTitle: props.stages.length ? '' : 'Дополнительные работы',
+    hours: '4',
+    scheduleNow: false,
+    planMonth: props.defaultMonth || currentKey,
+    assigneeId: ''
+  }
+})
+
+const stageOptions = computed(() => props.stages.map(s => ({ value: s.id, label: s.title })))
+const executorOptions = computed(() => [
+  { value: '', label: 'Не назначен' },
+  ...props.members.map(m => ({ value: m.userId, label: m.name }))
+])
 
 async function submit() {
   if (!form.value.title.trim()) {
-    notify('Укажите название задачи', 'error')
+    notify('Укажите название работы', 'error')
     return
   }
   saving.value = true
   try {
-    await $fetch('/api/tasks', {
+    await $fetch(`/api/projects/${props.projectId}/roadmap-items`, {
       method: 'POST',
       credentials: 'include',
       body: {
-        projectId: props.projectId,
+        stageId: form.value.stageId || undefined,
+        newStageTitle: !form.value.stageId ? form.value.newStageTitle.trim() || undefined : undefined,
         title: form.value.title.trim(),
-        roadmapStageId: form.value.stageId || undefined,
-        assigneeId: form.value.executor || undefined,
-        deadline: form.value.due || undefined,
-        estimatedHours: Number(form.value.estimate) || 0,
-        isInReport: true
+        hours: Number(form.value.hours) || 0,
+        planMonth: form.value.scheduleNow ? form.value.planMonth : undefined,
+        assigneeId: form.value.scheduleNow && form.value.assigneeId ? form.value.assigneeId : undefined
       }
     })
     open.value = false
-    notify('Задача создана в плане проекта', 'success')
+    notify(form.value.scheduleNow ? 'Работа добавлена в карту и запланирована' : 'Работа добавлена в дорожную карту', 'success')
     emit('created')
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
@@ -67,19 +80,48 @@ async function submit() {
 <template>
   <UiSheet
     v-model="open"
-    title="Запланировать работу"
-    subtitle="Создаст задачу в плане месяца"
-    :submit="saving ? 'Создание…' : 'Создать задачу'"
+    title="Новая работа в дорожную карту"
+    subtitle="Добавится только в дорожную карту этого проекта, шаблоны не изменяются"
+    :submit="saving ? 'Добавление…' : 'Добавить работу'"
     :submit-allowed="can('task.create') && !saving"
     manual
     @submit="submit"
   >
     <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-      <UiField label="Название задачи" class="md:col-span-2" req><UInput v-model="form.title" required /></UiField>
-      <UiField v-if="stageOptions.length" label="Направление карты"><USelect v-model="form.stageId" :options="stageOptions" /></UiField>
-      <UiField label="Срок"><UInput v-model="form.due" type="date" /></UiField>
-      <UiField label="Исполнитель"><USelect v-model="form.executor" :options="executorOptions" placeholder="Не назначен" /></UiField>
-      <UiField label="Оценка, ч"><UInput v-model="form.estimate" type="number" step="0.25" min="0" class="tabular-nums" /></UiField>
+      <UiField label="Название работы" class="md:col-span-2" req>
+        <UInput v-model="form.title" required placeholder="Например, Настройка микроразметки каталога" />
+      </UiField>
+      <UiField v-if="stageOptions.length" label="Направление дорожной карты">
+        <USelect v-model="form.stageId" :options="stageOptions" />
+      </UiField>
+      <UiField v-else label="Название направления">
+        <UInput v-model="form.newStageTitle" placeholder="Дополнительные работы" />
+      </UiField>
+      <UiField label="Плановые часы">
+        <UInput v-model="form.hours" type="number" step="0.25" min="0" class="tabular-nums" />
+      </UiField>
+    </div>
+
+    <div class="mt-4 pt-4 border-t border-zinc-100 space-y-4">
+      <label class="inline-flex items-center gap-2.5 text-sm text-zinc-800 cursor-pointer">
+        <input
+          v-model="form.scheduleNow"
+          type="checkbox"
+          class="w-4 h-4 rounded border-zinc-300 text-accent focus:ring-accent accent-accent"
+        >
+        <span>Сразу запланировать в календарный месяц</span>
+      </label>
+
+      <div v-if="form.scheduleNow" class="grid grid-cols-1 gap-4 pt-1">
+        <UiSingleMonthPicker
+          v-model="form.planMonth"
+          :counts-by-month="monthTaskCounts"
+          class="col-span-full"
+        />
+        <UiField label="Исполнитель">
+          <USelect v-model="form.assigneeId" :options="executorOptions" />
+        </UiField>
+      </div>
     </div>
   </UiSheet>
 </template>

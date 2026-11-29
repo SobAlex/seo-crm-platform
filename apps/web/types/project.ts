@@ -5,7 +5,36 @@ export type MetricKey = 'traffic' | 'leads' | 'top10'
 
 export interface ProjectMetrics {
   months: string[]
+  fullMonths?: string[]
   series: Record<MetricKey, MetricSeries>
+}
+
+export interface ProjectMonthlyMetricRow {
+  id: string
+  projectId: string
+  month: string
+  plannedTraffic: number | null
+  plannedLeads: number | null
+  plannedTop10: number | null
+  actualTraffic: number | null
+  actualLeads: number | null
+  actualTop10: number | null
+  updatedAt?: string
+}
+
+export interface ProjectMonthlyKpiMetric {
+  actual: number | null
+  planned: number | null
+  pct: number | null
+}
+
+export interface ProjectMonthlyKpiResponse {
+  month: string
+  traffic: ProjectMonthlyKpiMetric
+  leads: ProjectMonthlyKpiMetric
+  top10: ProjectMonthlyKpiMetric
+  tasks: { done: number; total: number; pct: number | null }
+  hours: { spent: number; limit: number | null; pct: number | null }
 }
 
 export interface FactSaved {

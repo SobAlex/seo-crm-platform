@@ -7,12 +7,17 @@ import { BillingService } from '../billing/billing.service';
 import { resolveClientId } from '../clients/clients.service';
 import { PrismaService } from '../prisma/prisma.service';
 import {
+  AddRoadmapItemDto,
   ApplyMonthlyPlanDto,
   CreateProjectDto,
+  LoadPlanTemplateDto,
   ProjectMemberDto,
   ProjectMetricFactDto,
+  ScheduleRoadmapItemDto,
   UpdateProjectDto,
   UpdateProjectMemberDto,
+  UpsertMetricFactsDto,
+  UpsertMetricPlansDto,
 } from './dto';
 import { projectSlug, resolveProjectId } from './slugs';
 
@@ -20,6 +25,17 @@ function monthDate(value?: string): Date {
   const match = value?.match(/^(\d{4})-(\d{2})$/);
   if (!match) return new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1));
   return new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, 1));
+}
+
+function monthEndDate(value: string): Date {
+  const match = value.match(/^(\d{4})-(\d{2})$/);
+  if (!match) return monthDate(value);
+  return new Date(Date.UTC(Number(match[1]), Number(match[2]), 0));
+}
+
+function toPlanMonth(date: Date | null | undefined): string | null {
+  if (!date || Number.isNaN(date.getTime())) return null;
+  return date.toISOString().slice(0, 7);
 }
 
 function addMonths(base: Date, offset: number): Date {
@@ -30,6 +46,12 @@ function money(value: Prisma.Decimal | null): number | null {
   return value == null ? null : Number(value);
 }
 
+function normalizeMonthParam(raw?: string): string {
+  if (raw && /^\d{4}-(0[1-9]|1[0-2])$/.test(raw)) return raw;
+  const now = new Date();
+  return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
 @Injectable()
 export class ProjectsService {
   constructor(
@@ -37,25 +59,44 @@ export class ProjectsService {
     private readonly billing: BillingService,
   ) {}
 
-  async list(actor: AuthPayload) {
+  async list(actor: AuthPayload, rawKpiMonth?: string, scopeParam?: string) {
     const role = assertCan(actor, 'project.view');
-    const scope = scopeFor(actor, 'project.view');
+    const accessScope = scopeFor(actor, 'project.view');
+    const onlyMine = accessScope === 'member' || scopeParam === 'my' || scopeParam === 'mine';
+    const kpiMonth = normalizeMonthParam(rawKpiMonth);
+
     const rows = await this.prisma.project.findMany({
       where: {
         companyId: actor.companyId,
-        ...(scope === 'member' ? { members: { some: { userId: actor.sub } } } : {}),
+        ...(onlyMine ? { members: { some: { userId: actor.sub } } } : {}),
       },
       orderBy: { createdAt: 'desc' },
       include: {
-        client: { select: { name: true } },
+        client: { select: { name: true, hourlyRate: true } },
         members: { select: { userId: true } },
         _count: { select: { tasks: true } },
         metricPlans: { orderBy: { periodMonth: 'asc' }, take: 1 },
+        monthlyMetrics: { where: { month: kpiMonth }, take: 1 },
+        tasks: {
+          select: { lifecycleStatus: true, planMonth: true, deadline: true, actualHours: true },
+        },
       },
     });
     return rows.map((row) => {
       const isMember = row.members.some((m) => m.userId === actor.sub);
       const showFee = can(role, 'finance.fee.view', { isMember });
+      const mm = row.monthlyMetrics[0] ?? null;
+      const monthTasks = row.tasks.filter((t) => (t.planMonth ?? toPlanMonth(t.deadline)) === kpiMonth);
+      const worksDone = monthTasks.filter((t) => t.lifecycleStatus === TaskLifecycleStatus.DONE).length;
+      const worksTotal = monthTasks.length;
+      const spentHours =
+        Math.round(monthTasks.reduce((sum, t) => sum + (Number(t.actualHours) || 0), 0) * 100) / 100;
+      const budget = money(row.monthlyBudget);
+      const rate = money(row.hourlyRate) ?? money(row.client?.hourlyRate ?? null);
+      const hoursLimit =
+        money(row.monthlyHoursLimit) ??
+        (budget != null && rate != null && rate > 0 ? Math.round(budget / rate) : null);
+
       return {
         id: row.id,
         name: row.name,
@@ -65,17 +106,164 @@ export class ProjectsService {
         status: row.status,
         monthlyBudget: showFee ? money(row.monthlyBudget) : null,
         taskCount: row._count.tasks,
-        targetTraffic: row.metricPlans[0]?.targetTraffic ?? 0,
-        targetLeads: row.metricPlans[0]?.targetLeads ?? 0,
+        targetTraffic: mm?.plannedTraffic ?? row.metricPlans[0]?.targetTraffic ?? 0,
+        targetLeads: mm?.plannedLeads ?? row.metricPlans[0]?.targetLeads ?? 0,
         startDate: row.startDate,
+        kpiMonth,
+        metrics: {
+          traffic: { actual: mm?.actualTraffic ?? null, plan: mm?.plannedTraffic ?? null },
+          leads: { actual: mm?.actualLeads ?? null, plan: mm?.plannedLeads ?? null },
+          top10: { actual: mm?.actualTop10 ?? null, plan: mm?.plannedTop10 ?? null },
+          works: { done: worksDone, total: worksTotal },
+          hours: { spent: spentHours, limit: hoursLimit },
+        },
       };
     });
   }
 
+  async getAnalyticsOverview(
+    actor: AuthPayload,
+    params: { kpiMonth?: string; fromMonth?: string; toMonth?: string; scope?: string },
+  ) {
+    assertCan(actor, 'project.view');
+    const accessScope = scopeFor(actor, 'project.view');
+    const onlyMine = accessScope === 'member' || params.scope === 'my' || params.scope === 'mine';
+    const kpiMonth = normalizeMonthParam(params.kpiMonth);
+    const fromMonth =
+      params.fromMonth && /^\d{4}-(0[1-9]|1[0-2])$/.test(params.fromMonth) ? params.fromMonth : undefined;
+    const toMonth =
+      params.toMonth && /^\d{4}-(0[1-9]|1[0-2])$/.test(params.toMonth) ? params.toMonth : undefined;
+    const [rangeFrom, rangeTo] =
+      fromMonth && toMonth && fromMonth > toMonth ? [toMonth, fromMonth] : [fromMonth, toMonth];
+
+    const activeProjects = await this.prisma.project.findMany({
+      where: {
+        companyId: actor.companyId,
+        status: ProjectStatus.ACTIVE,
+        ...(onlyMine ? { members: { some: { userId: actor.sub } } } : {}),
+      },
+      select: {
+        id: true,
+        monthlyBudget: true,
+        hourlyRate: true,
+        monthlyHoursLimit: true,
+        client: { select: { hourlyRate: true } },
+      },
+    });
+
+    const projectIds = activeProjects.map((p) => p.id);
+    if (!projectIds.length) {
+      return {
+        kpiMonth,
+        scope: onlyMine ? 'my' : 'all',
+        activeProjectsCount: 0,
+        kpi: {
+          traffic: { actual: null, plan: 0 },
+          leads: { actual: null, plan: 0 },
+          top10: { actual: null, plan: 0 },
+          works: { done: 0, total: 0 },
+          hours: { spent: 0, limit: 0 },
+        },
+        availableMonths: [],
+        series: [],
+      };
+    }
+
+    const [kpiMetricRows, allMetricRows, tasks] = await Promise.all([
+      this.prisma.projectMonthlyMetric.findMany({
+        where: { projectId: { in: projectIds }, month: kpiMonth },
+      }),
+      this.prisma.projectMonthlyMetric.findMany({
+        where: { projectId: { in: projectIds } },
+        orderBy: { month: 'asc' },
+      }),
+      this.prisma.task.findMany({
+        where: { projectId: { in: projectIds } },
+        select: { lifecycleStatus: true, planMonth: true, deadline: true, actualHours: true },
+      }),
+    ]);
+
+    const sumNullable = (vals: (number | null | undefined)[]): number | null => {
+      const present = vals.filter((v): v is number => v != null);
+      return present.length ? present.reduce((a, b) => a + b, 0) : null;
+    };
+    const avgNullable = (vals: (number | null | undefined)[]): number | null => {
+      const present = vals.filter((v): v is number => v != null);
+      if (!present.length) return null;
+      return Math.round((present.reduce((a, b) => a + b, 0) / present.length) * 10) / 10;
+    };
+
+    const trafficActual = sumNullable(kpiMetricRows.map((r) => r.actualTraffic));
+    const trafficPlan = sumNullable(kpiMetricRows.map((r) => r.plannedTraffic)) ?? 0;
+    const leadsActual = sumNullable(kpiMetricRows.map((r) => r.actualLeads));
+    const leadsPlan = sumNullable(kpiMetricRows.map((r) => r.plannedLeads)) ?? 0;
+    const top10ActualRaw = avgNullable(kpiMetricRows.map((r) => r.actualTop10));
+    const top10PlanRaw = avgNullable(kpiMetricRows.map((r) => r.plannedTop10));
+    const top10Actual = top10ActualRaw != null ? Math.round(top10ActualRaw) : null;
+    const top10Plan = top10PlanRaw != null ? Math.round(top10PlanRaw) : 0;
+
+    const monthTasks = tasks.filter((t) => (t.planMonth ?? toPlanMonth(t.deadline)) === kpiMonth);
+    const worksDone = monthTasks.filter((t) => t.lifecycleStatus === TaskLifecycleStatus.DONE).length;
+    const worksTotal = monthTasks.length;
+    const spentHours =
+      Math.round(monthTasks.reduce((sum, t) => sum + (Number(t.actualHours) || 0), 0) * 100) / 100;
+
+    let hoursLimitTotal = 0;
+    for (const p of activeProjects) {
+      const budget = money(p.monthlyBudget);
+      const rate = money(p.hourlyRate) ?? money(p.client?.hourlyRate ?? null);
+      const lim =
+        money(p.monthlyHoursLimit) ??
+        (budget != null && rate != null && rate > 0 ? Math.round(budget / rate) : 0);
+      hoursLimitTotal += lim;
+    }
+
+    const byMonth = new Map<string, typeof allMetricRows>();
+    for (const row of allMetricRows) {
+      const bucket = byMonth.get(row.month);
+      if (bucket) bucket.push(row);
+      else byMonth.set(row.month, [row]);
+    }
+    const availableMonths = [...byMonth.keys()].sort((a, b) => a.localeCompare(b));
+    const seriesMonths = availableMonths.filter(
+      (m) => (!rangeFrom || m >= rangeFrom) && (!rangeTo || m <= rangeTo),
+    );
+
+    const series = seriesMonths.map((month) => {
+      const rows = byMonth.get(month) ?? [];
+      return {
+        month,
+        trafficActual: sumNullable(rows.map((r) => r.actualTraffic)),
+        trafficPlan: sumNullable(rows.map((r) => r.plannedTraffic)),
+        leadsActual: sumNullable(rows.map((r) => r.actualLeads)),
+        leadsPlan: sumNullable(rows.map((r) => r.plannedLeads)),
+        top10Actual: avgNullable(rows.map((r) => r.actualTop10)),
+        top10Plan: avgNullable(rows.map((r) => r.plannedTop10)),
+      };
+    });
+
+    return {
+      kpiMonth,
+      scope: onlyMine ? 'my' : 'all',
+      activeProjectsCount: activeProjects.length,
+      kpi: {
+        traffic: { actual: trafficActual, plan: trafficPlan },
+        leads: { actual: leadsActual, plan: leadsPlan },
+        top10: { actual: top10Actual, plan: top10Plan },
+        works: { done: worksDone, total: worksTotal },
+        hours: { spent: spentHours, limit: Math.round(hoursLimitTotal * 100) / 100 },
+      },
+      availableMonths,
+      series,
+    };
+  }
+
   async get(actor: AuthPayload, id: string) {
     assertCan(actor, 'project.view');
+    const targetProjectId = resolveProjectId(id);
+    await this.ensureProjectRoadmapItems(targetProjectId);
     const project = await this.prisma.project.findFirst({
-      where: { id: resolveProjectId(id), companyId: actor.companyId },
+      where: { id: targetProjectId, companyId: actor.companyId },
       include: {
         client: { select: { id: true, name: true, hourlyRate: true } },
         projectType: { select: { id: true, name: true } },
@@ -86,7 +274,27 @@ export class ProjectsService {
             roadmapStage: { select: { id: true, title: true } },
           },
         },
-        roadmapStages: { orderBy: [{ monthIndex: 'asc' }, { sortOrder: 'asc' }] },
+        roadmapStages: {
+          orderBy: [{ monthIndex: 'asc' }, { sortOrder: 'asc' }],
+          include: {
+            roadmapItems: {
+              orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+              include: {
+                tasks: {
+                  orderBy: { createdAt: 'asc' },
+                  select: {
+                    id: true,
+                    title: true,
+                    lifecycleStatus: true,
+                    planMonth: true,
+                    deadline: true,
+                    plannedHours: true,
+                  },
+                },
+              },
+            },
+          },
+        },
         monthlyPlans: { orderBy: [{ monthIndex: 'asc' }, { sortOrder: 'asc' }] },
         metricPlans: { orderBy: { periodMonth: 'asc' } },
         metricFacts: { orderBy: { periodMonth: 'asc' } },
@@ -101,6 +309,14 @@ export class ProjectsService {
     const role = assertCanWithContext(actor, 'project.view', { isMember });
     const showFee = can(role, 'finance.fee.view', { isMember });
     const showCost = can(role, 'finance.cost.view', { isMember });
+
+    const planTemplates = await this.prisma.monthlyPlanTemplate.findMany({
+      where: project.projectTypeId
+        ? { projectTypeId: project.projectTypeId, projectType: { companyId: actor.companyId } }
+        : { projectType: { companyId: actor.companyId } },
+      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+      include: { tasks: { orderBy: { sortOrder: 'asc' } } },
+    });
 
     const memberIds = project.members.map((m) => m.userId);
     const companyMembers = memberIds.length
@@ -179,7 +395,22 @@ export class ProjectsService {
         title: stage.title,
         monthIndex: stage.monthIndex,
         periodMonth: stage.periodMonth,
-        items: stage.items,
+        items: stage.roadmapItems.map((item) => ({
+          id: item.id,
+          stageId: item.stageId,
+          sourceTemplateItemId: item.sourceTemplateItemId,
+          title: item.title,
+          hours: Number(item.hours),
+          role: item.role ?? 'seo',
+          tasks: item.tasks.map((t) => ({
+            id: t.id,
+            title: t.title,
+            status: t.lifecycleStatus,
+            planMonth: t.planMonth ?? toPlanMonth(t.deadline),
+            deadline: t.deadline,
+            plannedHours: Number(t.plannedHours),
+          })),
+        })),
       })),
       monthlyPlans: project.monthlyPlans.map((mp) => ({
         id: mp.id,
@@ -189,6 +420,19 @@ export class ProjectsService {
         periodMonth: mp.periodMonth,
         items: mp.items,
       })),
+      planTemplates: planTemplates.map((tpl, idx) => ({
+        id: tpl.id,
+        name: tpl.name,
+        description: tpl.description ?? '',
+        monthIndex: idx + 1,
+        items: tpl.tasks.map((t) => ({
+          id: t.id,
+          roadmapTaskTemplateId: t.roadmapTaskTemplateId,
+          title: t.title,
+          hours: Number(t.defaultHours),
+          role: t.assigneeRole ?? 'seo',
+        })),
+      })),
       tasks: project.tasks.map((task) => ({
         id: task.id,
         title: task.title,
@@ -196,8 +440,10 @@ export class ProjectsService {
         plannedHours: Number(task.plannedHours),
         actualHours: Number(task.actualHours),
         deadline: task.deadline,
+        planMonth: task.planMonth ?? toPlanMonth(task.deadline),
         roadmapStageId: task.roadmapStageId,
         roadmapStageTitle: task.roadmapStage?.title ?? null,
+        roadmapItemId: task.roadmapItemId,
         monthlyPlanId: task.monthlyPlanId,
         assigneeId: task.assigneeId,
         assigneeName: task.assignee ? `${task.assignee.firstName} ${task.assignee.lastName}`.trim() : null,
@@ -278,6 +524,21 @@ export class ProjectsService {
           targetLeads: dto.targetLeads ?? 0,
         },
       });
+      if ((dto.targetTraffic ?? 0) > 0 || (dto.targetLeads ?? 0) > 0) {
+        await tx.projectMonthlyMetric.upsert({
+          where: { projectId_month: { projectId: project.id, month: start.toISOString().slice(0, 7) } },
+          update: {
+            ...(dto.targetTraffic ? { plannedTraffic: dto.targetTraffic } : {}),
+            ...(dto.targetLeads ? { plannedLeads: dto.targetLeads } : {}),
+          },
+          create: {
+            projectId: project.id,
+            month: start.toISOString().slice(0, 7),
+            plannedTraffic: dto.targetTraffic ? dto.targetTraffic : null,
+            plannedLeads: dto.targetLeads ? dto.targetLeads : null,
+          },
+        });
+      }
       await this.setMember(tx, actor.companyId, project.id, dto.pmId, ProjectRole.PM);
       await this.setMember(tx, actor.companyId, project.id, dto.seoId, ProjectRole.SEO_LEAD);
 
@@ -362,6 +623,21 @@ export class ProjectsService {
             targetLeads: dto.targetLeads ?? 0,
           },
         });
+        if (dto.targetTraffic !== undefined || dto.targetLeads !== undefined) {
+          await tx.projectMonthlyMetric.upsert({
+            where: { projectId_month: { projectId: project.id, month: start.toISOString().slice(0, 7) } },
+            update: {
+              ...(dto.targetTraffic !== undefined ? { plannedTraffic: dto.targetTraffic || null } : {}),
+              ...(dto.targetLeads !== undefined ? { plannedLeads: dto.targetLeads || null } : {}),
+            },
+            create: {
+              projectId: project.id,
+              month: start.toISOString().slice(0, 7),
+              plannedTraffic: dto.targetTraffic ? dto.targetTraffic : null,
+              plannedLeads: dto.targetLeads ? dto.targetLeads : null,
+            },
+          });
+        }
       }
       return project;
     });
@@ -457,87 +733,663 @@ export class ProjectsService {
     return { userId };
   }
 
-  async upsertFact(actor: AuthPayload, id: string, dto: ProjectMetricFactDto) {
-    const project = await this.ownedProject(actor, id, 'project.update');
-    const periodMonth = monthDate(dto.month);
-    const saved = await this.prisma.projectMetricFact.upsert({
-      where: { projectId_periodMonth: { projectId: project.id, periodMonth } },
-      update: {
-        factTraffic: dto.factTraffic,
-        factLeads: dto.factLeads,
-        factTop10: dto.factTop10,
-        isManualInput: true,
-      },
-      create: {
-        projectId: project.id,
-        periodMonth,
-        factTraffic: dto.factTraffic,
-        factLeads: dto.factLeads,
-        factTop10: dto.factTop10,
-        isManualInput: true,
-      },
+  async listMonthlyMetrics(actor: AuthPayload, id: string) {
+    const project = await this.ownedProject(actor, id, 'project.view');
+    const rows = await this.prisma.projectMonthlyMetric.findMany({
+      where: { projectId: project.id },
+      orderBy: { month: 'asc' },
     });
+    return rows.map((row) => ({
+      id: row.id,
+      projectId: row.projectId,
+      month: row.month,
+      plannedTraffic: row.plannedTraffic,
+      plannedLeads: row.plannedLeads,
+      plannedTop10: row.plannedTop10,
+      actualTraffic: row.actualTraffic,
+      actualLeads: row.actualLeads,
+      actualTop10: row.actualTop10,
+      updatedAt: row.updatedAt,
+    }));
+  }
+
+  async upsertMetricPlans(actor: AuthPayload, id: string, dto: UpsertMetricPlansDto) {
+    const project = await this.ownedProject(actor, id, 'project.update');
+    await this.prisma.$transaction(async (tx) => {
+      for (const item of dto.items) {
+        const allPlansCleared =
+          item.plannedTraffic === null &&
+          item.plannedLeads === null &&
+          item.plannedTop10 === null;
+
+        const existing = await tx.projectMonthlyMetric.findUnique({
+          where: { projectId_month: { projectId: project.id, month: item.month } },
+        });
+
+        if (allPlansCleared) {
+          if (!existing) continue;
+          const hasFact =
+            existing.actualTraffic !== null ||
+            existing.actualLeads !== null ||
+            existing.actualTop10 !== null;
+          if (hasFact) {
+            await tx.projectMonthlyMetric.update({
+              where: { id: existing.id },
+              data: { plannedTraffic: null, plannedLeads: null, plannedTop10: null },
+            });
+          } else {
+            await tx.projectMonthlyMetric.delete({ where: { id: existing.id } });
+          }
+          await tx.projectMetricPlan.deleteMany({
+            where: { projectId: project.id, periodMonth: monthDate(item.month) },
+          });
+          continue;
+        }
+
+        const updateData: Prisma.ProjectMonthlyMetricUpdateInput = {};
+        if (item.plannedTraffic !== undefined) updateData.plannedTraffic = item.plannedTraffic;
+        if (item.plannedLeads !== undefined) updateData.plannedLeads = item.plannedLeads;
+        if (item.plannedTop10 !== undefined) updateData.plannedTop10 = item.plannedTop10;
+
+        const saved = await tx.projectMonthlyMetric.upsert({
+          where: { projectId_month: { projectId: project.id, month: item.month } },
+          update: updateData,
+          create: {
+            projectId: project.id,
+            month: item.month,
+            plannedTraffic: item.plannedTraffic ?? null,
+            plannedLeads: item.plannedLeads ?? null,
+            plannedTop10: item.plannedTop10 ?? null,
+          },
+        });
+
+        await tx.projectMetricPlan.upsert({
+          where: { projectId_periodMonth: { projectId: project.id, periodMonth: monthDate(item.month) } },
+          update: {
+            targetTraffic: saved.plannedTraffic ?? 0,
+            targetLeads: saved.plannedLeads ?? 0,
+            targetTop10: saved.plannedTop10 ?? 0,
+          },
+          create: {
+            projectId: project.id,
+            periodMonth: monthDate(item.month),
+            targetTraffic: saved.plannedTraffic ?? 0,
+            targetLeads: saved.plannedLeads ?? 0,
+            targetTop10: saved.plannedTop10 ?? 0,
+          },
+        });
+      }
+    });
+    return this.listMonthlyMetrics(actor, project.id);
+  }
+
+  async upsertMetricFacts(actor: AuthPayload, id: string, dto: UpsertMetricFactsDto) {
+    const project = await this.ownedProject(actor, id, 'project.update');
+    await this.prisma.$transaction(async (tx) => {
+      for (const item of dto.items) {
+        const allFactsCleared =
+          item.actualTraffic === null &&
+          item.actualLeads === null &&
+          item.actualTop10 === null;
+
+        const existing = await tx.projectMonthlyMetric.findUnique({
+          where: { projectId_month: { projectId: project.id, month: item.month } },
+        });
+
+        const periodMonth = monthDate(item.month);
+
+        if (allFactsCleared) {
+          if (!existing) continue;
+          const hasPlan =
+            existing.plannedTraffic !== null ||
+            existing.plannedLeads !== null ||
+            existing.plannedTop10 !== null;
+          if (hasPlan) {
+            await tx.projectMonthlyMetric.update({
+              where: { id: existing.id },
+              data: { actualTraffic: null, actualLeads: null, actualTop10: null },
+            });
+          } else {
+            await tx.projectMonthlyMetric.delete({ where: { id: existing.id } });
+          }
+          await tx.projectMetricFact.deleteMany({
+            where: { projectId: project.id, periodMonth },
+          });
+          continue;
+        }
+
+        const updateData: Prisma.ProjectMonthlyMetricUpdateInput = {};
+        if (item.actualTraffic !== undefined) updateData.actualTraffic = item.actualTraffic;
+        if (item.actualLeads !== undefined) updateData.actualLeads = item.actualLeads;
+        if (item.actualTop10 !== undefined) updateData.actualTop10 = item.actualTop10;
+
+        const saved = await tx.projectMonthlyMetric.upsert({
+          where: { projectId_month: { projectId: project.id, month: item.month } },
+          update: updateData,
+          create: {
+            projectId: project.id,
+            month: item.month,
+            actualTraffic: item.actualTraffic ?? null,
+            actualLeads: item.actualLeads ?? null,
+            actualTop10: item.actualTop10 ?? null,
+          },
+        });
+
+        await tx.projectMetricFact.upsert({
+          where: { projectId_periodMonth: { projectId: project.id, periodMonth } },
+          update: {
+            factTraffic: saved.actualTraffic ?? 0,
+            factLeads: saved.actualLeads ?? 0,
+            factTop10: saved.actualTop10 ?? 0,
+            isManualInput: true,
+          },
+          create: {
+            projectId: project.id,
+            periodMonth,
+            factTraffic: saved.actualTraffic ?? 0,
+            factLeads: saved.actualLeads ?? 0,
+            factTop10: saved.actualTop10 ?? 0,
+            isManualInput: true,
+          },
+        });
+      }
+    });
+    return this.listMonthlyMetrics(actor, project.id);
+  }
+
+  async upsertFact(actor: AuthPayload, id: string, dto: ProjectMetricFactDto) {
+    const actualTraffic = dto.actualTraffic !== undefined ? dto.actualTraffic : dto.factTraffic;
+    const actualLeads = dto.actualLeads !== undefined ? dto.actualLeads : dto.factLeads;
+    const actualTop10 = dto.actualTop10 !== undefined ? dto.actualTop10 : dto.factTop10;
+
+    const list = await this.upsertMetricFacts(actor, id, {
+      items: [{ month: dto.month, actualTraffic, actualLeads, actualTop10 }],
+    });
+    const savedMonthly = list.find((row) => row.month === dto.month) ?? null;
+
     return {
-      periodMonth: saved.periodMonth,
-      factTraffic: saved.factTraffic,
-      factLeads: saved.factLeads,
-      factTop10: Number(saved.factTop10),
+      month: dto.month,
+      plannedTraffic: savedMonthly?.plannedTraffic ?? null,
+      plannedLeads: savedMonthly?.plannedLeads ?? null,
+      plannedTop10: savedMonthly?.plannedTop10 ?? null,
+      actualTraffic: savedMonthly?.actualTraffic ?? null,
+      actualLeads: savedMonthly?.actualLeads ?? null,
+      actualTop10: savedMonthly?.actualTop10 ?? null,
+      periodMonth: monthDate(dto.month),
+      factTraffic: savedMonthly?.actualTraffic ?? 0,
+      factLeads: savedMonthly?.actualLeads ?? 0,
+      factTop10: savedMonthly?.actualTop10 ?? 0,
     };
   }
 
-  async applyMonthlyPlan(actor: AuthPayload, id: string, dto: ApplyMonthlyPlanDto) {
-    const project = await this.ownedProject(actor, id, 'project.update');
-    const targetMonth = monthDate(dto.month);
-    const monthlyPlan = dto.monthlyPlanId
-      ? await this.prisma.projectMonthlyPlan.findFirst({ where: { id: dto.monthlyPlanId, projectId: project.id } })
-      : await this.prisma.projectMonthlyPlan.findFirst({
-          where: { projectId: project.id, periodMonth: targetMonth },
-        });
-    const stages = await this.prisma.projectRoadmapStage.findMany({
-      where: { projectId: project.id, periodMonth: targetMonth },
-      orderBy: { sortOrder: 'asc' },
+  async getKpiForMonth(actor: AuthPayload, id: string, rawMonth?: string) {
+    const projectRow = await this.ownedProject(actor, id, 'project.view');
+    const monthMatch = rawMonth?.match(/^\d{4}-(0[1-9]|1[0-2])$/);
+    const now = new Date();
+    const month = monthMatch
+      ? rawMonth!
+      : `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+
+    const [project, monthlyMetric, tasks] = await Promise.all([
+      this.prisma.project.findUnique({
+        where: { id: projectRow.id },
+        select: {
+          id: true,
+          monthlyBudget: true,
+          hourlyRate: true,
+          monthlyHoursLimit: true,
+          client: { select: { hourlyRate: true } },
+        },
+      }),
+      this.prisma.projectMonthlyMetric.findUnique({
+        where: { projectId_month: { projectId: projectRow.id, month } },
+      }),
+      this.prisma.task.findMany({
+        where: { projectId: projectRow.id },
+        select: { lifecycleStatus: true, planMonth: true, deadline: true, actualHours: true },
+      }),
+    ]);
+
+    const monthTasks = tasks.filter((t) => (t.planMonth ?? toPlanMonth(t.deadline)) === month);
+    const tasksTotal = monthTasks.length;
+    const tasksDone = monthTasks.filter((t) => t.lifecycleStatus === TaskLifecycleStatus.DONE).length;
+    const spentHours =
+      Math.round(monthTasks.reduce((sum, t) => sum + (Number(t.actualHours) || 0), 0) * 100) / 100;
+
+    const budget = money(project?.monthlyBudget ?? null);
+    const rate = money(project?.hourlyRate ?? null) ?? money(project?.client?.hourlyRate ?? null);
+    const hoursLimit =
+      money(project?.monthlyHoursLimit ?? null) ??
+      (budget != null && rate != null && rate > 0 ? Math.round(budget / rate) : null);
+
+    const calcPct = (actual: number | null | undefined, planned: number | null | undefined) => {
+      if (planned == null || planned <= 0 || actual == null) return null;
+      return Math.round((actual / planned) * 100);
+    };
+
+    return {
+      month,
+      traffic: {
+        actual: monthlyMetric?.actualTraffic ?? null,
+        planned: monthlyMetric?.plannedTraffic ?? null,
+        pct: calcPct(monthlyMetric?.actualTraffic, monthlyMetric?.plannedTraffic),
+      },
+      leads: {
+        actual: monthlyMetric?.actualLeads ?? null,
+        planned: monthlyMetric?.plannedLeads ?? null,
+        pct: calcPct(monthlyMetric?.actualLeads, monthlyMetric?.plannedLeads),
+      },
+      top10: {
+        actual: monthlyMetric?.actualTop10 ?? null,
+        planned: monthlyMetric?.plannedTop10 ?? null,
+        pct: calcPct(monthlyMetric?.actualTop10, monthlyMetric?.plannedTop10),
+      },
+      tasks: {
+        done: tasksDone,
+        total: tasksTotal,
+        pct: tasksTotal > 0 ? Math.round((tasksDone / tasksTotal) * 100) : null,
+      },
+      hours: {
+        spent: spentHours,
+        limit: hoursLimit,
+        pct: hoursLimit != null && hoursLimit > 0 ? Math.round((spentHours / hoursLimit) * 100) : null,
+      },
+    };
+  }
+
+  async listTasks(actor: AuthPayload, id: string, planMonth?: string) {
+    const project = await this.ownedProject(actor, id, 'project.view');
+    const rows = await this.prisma.task.findMany({
+      where: {
+        projectId: project.id,
+        ...(planMonth ? { planMonth } : {}),
+      },
+      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+      include: {
+        assignee: { select: { id: true, firstName: true, lastName: true } },
+        roadmapStage: { select: { id: true, title: true } },
+      },
     });
-    const createdTasks: string[] = [];
-    if (monthlyPlan && Array.isArray(monthlyPlan.items)) {
-      for (const raw of monthlyPlan.items as Array<{ title?: string; hours?: number }>) {
-        if (!raw?.title) continue;
-        const t = await this.prisma.task.create({
+    return rows.map((task) => ({
+      id: task.id,
+      title: task.title,
+      status: task.lifecycleStatus,
+      plannedHours: Number(task.plannedHours),
+      actualHours: Number(task.actualHours),
+      deadline: task.deadline,
+      planMonth: task.planMonth ?? toPlanMonth(task.deadline),
+      roadmapStageId: task.roadmapStageId,
+      roadmapStageTitle: task.roadmapStage?.title ?? null,
+      roadmapItemId: task.roadmapItemId,
+      monthlyPlanId: task.monthlyPlanId,
+      assigneeId: task.assigneeId,
+      assigneeName: task.assignee ? `${task.assignee.firstName} ${task.assignee.lastName}`.trim() : null,
+      assigneeInitials: task.assignee
+        ? `${task.assignee.firstName?.[0] ?? ''}${task.assignee.lastName?.[0] ?? ''}`.toUpperCase()
+        : null,
+      createdAt: task.createdAt,
+      updatedAt: task.updatedAt,
+    }));
+  }
+
+  async loadPlanTemplate(actor: AuthPayload, id: string, dto: LoadPlanTemplateDto) {
+    const project = await this.ownedProject(actor, id, 'project.update');
+    await this.ensureProjectRoadmapItems(project.id);
+
+    type SourceWork = {
+      key: string;
+      roadmapItemId?: string | null;
+      roadmapTaskTemplateId?: string | null;
+      title: string;
+      hours: number;
+      description?: string | null;
+      monthlyPlanId?: string | null;
+    };
+    const sourceItems: SourceWork[] = [];
+
+    if (dto.planTemplateId) {
+      const tpl = await this.prisma.monthlyPlanTemplate.findFirst({
+        where: { id: dto.planTemplateId, projectType: { companyId: actor.companyId } },
+        include: { tasks: { orderBy: { sortOrder: 'asc' } } },
+      });
+      if (tpl) {
+        for (const t of tpl.tasks) {
+          sourceItems.push({
+            key: t.id,
+            roadmapTaskTemplateId: t.roadmapTaskTemplateId,
+            title: t.title,
+            hours: Number(t.defaultHours),
+            description: tpl.name,
+          });
+        }
+      } else {
+        const projectPlan = await this.prisma.projectMonthlyPlan.findFirst({
+          where: { id: dto.planTemplateId, projectId: project.id },
+        });
+        if (!projectPlan) throw new NotFoundException('Шаблон плана не найден');
+        const rawList = Array.isArray(projectPlan.items)
+          ? (projectPlan.items as Array<{ id?: string; roadmapTaskTemplateId?: string | null; title?: string; hours?: number }>)
+          : [];
+        rawList.forEach((raw, idx) => {
+          if (!raw?.title) return;
+          sourceItems.push({
+            key: raw.id || `${projectPlan.id}__${idx}`,
+            roadmapTaskTemplateId: raw.roadmapTaskTemplateId ?? null,
+            title: raw.title,
+            hours: Number(raw.hours) || 0,
+            description: projectPlan.name,
+            monthlyPlanId: projectPlan.id,
+          });
+        });
+      }
+    } else if (dto.templateStageId) {
+      const projectStage = await this.prisma.projectRoadmapStage.findFirst({
+        where: { id: dto.templateStageId, projectId: project.id },
+        include: { roadmapItems: { orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }] } },
+      });
+      if (projectStage) {
+        for (const item of projectStage.roadmapItems) {
+          sourceItems.push({
+            key: item.id,
+            roadmapItemId: item.id,
+            roadmapTaskTemplateId: item.sourceTemplateItemId,
+            title: item.title,
+            hours: Number(item.hours),
+            description: projectStage.title,
+          });
+        }
+      } else {
+        const tplStage = await this.prisma.roadmapStageTemplate.findFirst({
+          where: { id: dto.templateStageId, template: { projectType: { companyId: actor.companyId } } },
+          include: { tasks: { orderBy: { sortOrder: 'asc' } } },
+        });
+        if (!tplStage) throw new NotFoundException('Этап шаблона не найден');
+        for (const work of tplStage.tasks) {
+          sourceItems.push({
+            key: work.id,
+            roadmapTaskTemplateId: work.id,
+            title: work.title,
+            hours: Number(work.defaultHours),
+            description: tplStage.title,
+          });
+        }
+      }
+    }
+
+    const selected = dto.selectedItemIds?.length
+      ? sourceItems.filter((item) => dto.selectedItemIds!.includes(item.key))
+      : sourceItems;
+
+    const projectRoadmapItems = await this.prisma.projectRoadmapItem.findMany({
+      where: { projectId: project.id },
+      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+      select: { id: true, stageId: true, sourceTemplateItemId: true, title: true },
+    });
+
+    const deadline = monthEndDate(dto.planMonth);
+    const createdIds = await this.prisma.$transaction(async (tx) => {
+      const ids: string[] = [];
+      for (const work of selected) {
+        const matched = this.matchRoadmapItem(projectRoadmapItems, work);
+        const created = await tx.task.create({
           data: {
             projectId: project.id,
-            monthlyPlanId: monthlyPlan.id,
             creatorId: actor.sub,
-            title: raw.title,
-            plannedHours: raw.hours ?? 0,
-            deadline: addMonths(targetMonth, 1),
+            roadmapItemId: matched?.id ?? null,
+            roadmapStageId: matched?.stageId ?? null,
+            monthlyPlanId: work.monthlyPlanId ?? null,
+            planMonth: dto.planMonth,
+            title: work.title.trim(),
+            description: work.description ?? null,
+            plannedHours: work.hours,
+            deadline,
             lifecycleStatus: TaskLifecycleStatus.PLANNED,
             isInReport: true,
           },
         });
-        createdTasks.push(t.id);
+        ids.push(created.id);
       }
-    } else {
-      for (const stage of stages) {
-        const items = Array.isArray(stage.items) ? (stage.items as Array<{ title?: string; hours?: number }>) : [];
-        for (const raw of items) {
-          if (!raw?.title) continue;
-          const t = await this.prisma.task.create({
-            data: {
-              projectId: project.id,
-              roadmapStageId: stage.id,
-              creatorId: actor.sub,
-              title: raw.title,
-              description: stage.title,
-              plannedHours: raw.hours ?? 0,
-              deadline: addMonths(targetMonth, 1),
-              lifecycleStatus: TaskLifecycleStatus.PLANNED,
-              isInReport: true,
-            },
-          });
-          createdTasks.push(t.id);
-        }
+      return ids;
+    });
+
+    return { createdCount: createdIds.length, planMonth: dto.planMonth, createdTaskIds: createdIds };
+  }
+
+  async addRoadmapItem(actor: AuthPayload, id: string, dto: AddRoadmapItemDto) {
+    const project = await this.ownedProject(actor, id, 'task.create');
+    await this.ensureProjectRoadmapItems(project.id);
+
+    if (dto.assigneeId) {
+      const member = await this.prisma.companyMember.findFirst({
+        where: { companyId: actor.companyId, userId: dto.assigneeId, isActive: true },
+        select: { userId: true },
+      });
+      if (!member) throw new NotFoundException('Сотрудник не найден');
+    }
+
+    const stage = await this.resolveOrCreateStage(project.id, dto.stageId, dto.newStageTitle);
+    const lastOrder = await this.prisma.projectRoadmapItem.aggregate({
+      where: { stageId: stage.id },
+      _max: { sortOrder: true },
+    });
+
+    const item = await this.prisma.projectRoadmapItem.create({
+      data: {
+        projectId: project.id,
+        stageId: stage.id,
+        title: dto.title.trim(),
+        hours: dto.hours ?? 0,
+        sortOrder: (lastOrder._max.sortOrder ?? 0) + 1,
+      },
+    });
+
+    let taskId: string | null = null;
+    if (dto.planMonth) {
+      const task = await this.prisma.task.create({
+        data: {
+          projectId: project.id,
+          creatorId: actor.sub,
+          assigneeId: dto.assigneeId || null,
+          roadmapStageId: stage.id,
+          roadmapItemId: item.id,
+          planMonth: dto.planMonth,
+          title: item.title,
+          description: stage.title,
+          plannedHours: item.hours,
+          deadline: monthEndDate(dto.planMonth),
+          lifecycleStatus: TaskLifecycleStatus.PLANNED,
+          isInReport: true,
+        },
+      });
+      taskId = task.id;
+    }
+
+    return {
+      item: {
+        id: item.id,
+        stageId: item.stageId,
+        title: item.title,
+        hours: Number(item.hours),
+      },
+      taskId,
+    };
+  }
+
+  async scheduleRoadmapItem(actor: AuthPayload, id: string, itemId: string, dto: ScheduleRoadmapItemDto) {
+    const project = await this.ownedProject(actor, id, 'task.create');
+    await this.ensureProjectRoadmapItems(project.id);
+
+    const item = await this.prisma.projectRoadmapItem.findFirst({
+      where: { id: itemId, projectId: project.id },
+      include: { stage: { select: { id: true, title: true } } },
+    });
+    if (!item) throw new NotFoundException('Пункт дорожной карты не найден');
+
+    if (dto.assigneeId) {
+      const member = await this.prisma.companyMember.findFirst({
+        where: { companyId: actor.companyId, userId: dto.assigneeId, isActive: true },
+        select: { userId: true },
+      });
+      if (!member) throw new NotFoundException('Сотрудник не найден');
+    }
+
+    const task = await this.prisma.task.create({
+      data: {
+        projectId: project.id,
+        creatorId: actor.sub,
+        assigneeId: dto.assigneeId || null,
+        roadmapStageId: item.stageId,
+        roadmapItemId: item.id,
+        planMonth: dto.planMonth,
+        title: item.title,
+        description: item.stage.title,
+        plannedHours: dto.plannedHours ?? item.hours,
+        deadline: dto.dueDate ? new Date(dto.dueDate) : monthEndDate(dto.planMonth),
+        lifecycleStatus: TaskLifecycleStatus.PLANNED,
+        isInReport: true,
+      },
+    });
+
+    return {
+      id: task.id,
+      title: task.title,
+      status: task.lifecycleStatus,
+      planMonth: task.planMonth,
+      roadmapItemId: task.roadmapItemId,
+      roadmapStageId: task.roadmapStageId,
+    };
+  }
+
+  async applyMonthlyPlan(actor: AuthPayload, id: string, dto: ApplyMonthlyPlanDto) {
+    if (dto.monthlyPlanId) {
+      const res = await this.loadPlanTemplate(actor, id, {
+        planTemplateId: dto.monthlyPlanId,
+        planMonth: dto.month,
+      });
+      return { createdCount: res.createdCount };
+    }
+    const project = await this.ownedProject(actor, id, 'project.update');
+    await this.ensureProjectRoadmapItems(project.id);
+    const targetMonth = monthDate(dto.month);
+    const monthlyPlan = await this.prisma.projectMonthlyPlan.findFirst({
+      where: { projectId: project.id, periodMonth: targetMonth },
+    });
+    if (monthlyPlan) {
+      const res = await this.loadPlanTemplate(actor, id, {
+        planTemplateId: monthlyPlan.id,
+        planMonth: dto.month,
+      });
+      return { createdCount: res.createdCount };
+    }
+    const stages = await this.prisma.projectRoadmapStage.findMany({
+      where: { projectId: project.id, periodMonth: targetMonth },
+      orderBy: { sortOrder: 'asc' },
+      include: { roadmapItems: { orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }] } },
+    });
+    let createdCount = 0;
+    for (const stage of stages) {
+      for (const item of stage.roadmapItems) {
+        await this.prisma.task.create({
+          data: {
+            projectId: project.id,
+            roadmapStageId: stage.id,
+            roadmapItemId: item.id,
+            planMonth: dto.month,
+            creatorId: actor.sub,
+            title: item.title,
+            description: stage.title,
+            plannedHours: item.hours,
+            deadline: monthEndDate(dto.month),
+            lifecycleStatus: TaskLifecycleStatus.PLANNED,
+            isInReport: true,
+          },
+        });
+        createdCount += 1;
       }
     }
-    return { createdCount: createdTasks.length };
+    return { createdCount };
+  }
+
+  private matchRoadmapItem(
+    roadmapItems: Array<{ id: string; stageId: string; sourceTemplateItemId: string | null; title: string }>,
+    candidate: { roadmapItemId?: string | null; roadmapTaskTemplateId?: string | null; title: string },
+  ) {
+    if (candidate.roadmapItemId) {
+      const byId = roadmapItems.find((ri) => ri.id === candidate.roadmapItemId);
+      if (byId) return byId;
+    }
+    if (candidate.roadmapTaskTemplateId) {
+      const bySource = roadmapItems.find((ri) => ri.sourceTemplateItemId === candidate.roadmapTaskTemplateId);
+      if (bySource) return bySource;
+    }
+    const normalizedTitle = candidate.title.trim().toLowerCase();
+    return roadmapItems.find((ri) => ri.title.trim().toLowerCase() === normalizedTitle) ?? null;
+  }
+
+  private async resolveOrCreateStage(projectId: string, stageId?: string, newStageTitle?: string) {
+    if (stageId) {
+      const found = await this.prisma.projectRoadmapStage.findFirst({
+        where: { id: stageId, projectId },
+        select: { id: true, title: true },
+      });
+      if (!found) throw new NotFoundException('Направление дорожной карты не найдено');
+      return found;
+    }
+    const firstExisting = await this.prisma.projectRoadmapStage.findFirst({
+      where: { projectId },
+      orderBy: [{ monthIndex: 'asc' }, { sortOrder: 'asc' }],
+      select: { id: true, title: true },
+    });
+    if (firstExisting && !newStageTitle?.trim()) return firstExisting;
+    const lastStage = await this.prisma.projectRoadmapStage.aggregate({
+      where: { projectId },
+      _max: { monthIndex: true, sortOrder: true },
+    });
+    return this.prisma.projectRoadmapStage.create({
+      data: {
+        projectId,
+        title: newStageTitle?.trim() || 'Дополнительные работы',
+        monthIndex: Math.max(1, lastStage._max.monthIndex ?? 1),
+        periodMonth: monthDate(),
+        sortOrder: (lastStage._max.sortOrder ?? 0) + 1,
+      },
+      select: { id: true, title: true },
+    });
+  }
+
+  private async ensureProjectRoadmapItems(projectId: string) {
+    const stages = await this.prisma.projectRoadmapStage.findMany({
+      where: { projectId },
+      include: { _count: { select: { roadmapItems: true } } },
+    });
+    for (const stage of stages) {
+      if (stage._count.roadmapItems > 0 || !Array.isArray(stage.items) || !stage.items.length) continue;
+      const rawItems = stage.items as Array<{ roadmapTaskTemplateId?: string | null; title?: string; hours?: number; role?: string }>;
+      for (let idx = 0; idx < rawItems.length; idx++) {
+        const raw = rawItems[idx];
+        if (!raw?.title) continue;
+        const createdItem = await this.prisma.projectRoadmapItem.create({
+          data: {
+            projectId,
+            stageId: stage.id,
+            sourceTemplateItemId: raw.roadmapTaskTemplateId ?? null,
+            title: raw.title,
+            hours: Number(raw.hours) || 0,
+            role: raw.role ?? 'seo',
+            sortOrder: idx + 1,
+          },
+        });
+        await this.prisma.task.updateMany({
+          where: {
+            projectId,
+            roadmapStageId: stage.id,
+            roadmapItemId: null,
+            title: raw.title,
+          },
+          data: { roadmapItemId: createdItem.id },
+        });
+      }
+    }
   }
 
   private async ownedClient(tx: Prisma.TransactionClient, companyId: string, clientId: string) {
@@ -564,7 +1416,7 @@ export class ProjectsService {
     return template;
   }
 
-  /** Копирует этапы дорожной карты в ProjectRoadmapStage с привязкой к startDate и разворачивает задачи 1-го месяца. */
+  /** Копирует этапы дорожной карты в автономные ProjectRoadmapStage/Item и разворачивает задачи 1-го месяца. */
   private async copyRoadmapAndSpawnTasks(
     tx: Prisma.TransactionClient,
     actor: AuthPayload,
@@ -577,6 +1429,7 @@ export class ProjectsService {
     let count = 0;
     for (const stage of template.stages) {
       const periodMonth = addMonths(start, Math.max(0, stage.monthIndex - 1));
+      const planMonthStr = toPlanMonth(periodMonth);
       const items = stage.tasks.map((work) => ({
         roadmapTaskTemplateId: work.id,
         title: work.title,
@@ -595,16 +1448,31 @@ export class ProjectsService {
           items,
         },
       });
-      if (stage.monthIndex === firstMonth) {
-        for (const work of stage.tasks) {
+      for (let idx = 0; idx < stage.tasks.length; idx++) {
+        const work = stage.tasks[idx]!;
+        const createdItem = await tx.projectRoadmapItem.create({
+          data: {
+            projectId,
+            stageId: createdStage.id,
+            sourceTemplateItemId: work.id,
+            title: work.title,
+            hours: work.defaultHours,
+            role: work.assigneeRole ?? 'seo',
+            sortOrder: idx + 1,
+          },
+        });
+        if (stage.monthIndex === firstMonth) {
           await tx.task.create({
             data: {
               projectId,
               roadmapStageId: createdStage.id,
+              roadmapItemId: createdItem.id,
+              planMonth: planMonthStr,
               creatorId: actor.sub,
               title: work.title,
               description: stage.title,
               plannedHours: work.defaultHours,
+              deadline: planMonthStr ? monthEndDate(planMonthStr) : null,
               lifecycleStatus: TaskLifecycleStatus.PLANNED,
               isInReport: true,
             },
