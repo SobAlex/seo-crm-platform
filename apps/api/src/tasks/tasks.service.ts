@@ -7,7 +7,7 @@ import { normalizeAttachments, normalizeAttachmentsInput } from '../files/attach
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { resolveProjectId } from '../projects/slugs';
-import { CreateCommentDto, CreateTaskDto, UpdateTaskDto } from './dto';
+import { ChangeStatusDto, CreateCommentDto, CreateTaskDto, UpdateTaskDto } from './dto';
 
 @Injectable()
 export class TasksService {
@@ -15,6 +15,96 @@ export class TasksService {
     private readonly prisma: PrismaService,
     private readonly notifications: NotificationsService,
   ) {}
+
+  async changeStatus(actor: AuthPayload, taskId: string, dto: ChangeStatusDto) {
+    if (dto.action) {
+      return this.transition(actor, taskId, dto.action, dto.reason);
+    }
+    if (!dto.status) {
+      throw new BadRequestException('Укажите статус или переход');
+    }
+    return this.setStatus(actor, taskId, dto.status, dto.reason, dto.rework);
+  }
+
+  async setStatus(
+    actor: AuthPayload,
+    taskId: string,
+    rawNextStatus: TaskLifecycleStatus | 'REWORK',
+    reason?: string,
+    reworkFlag?: boolean,
+  ) {
+    const task = await this.load(actor, taskId);
+    const from = task.lifecycleStatus;
+    const nextStatus =
+      rawNextStatus === 'REWORK' ? TaskLifecycleStatus.IN_PROGRESS : rawNextStatus;
+    const isReturnToWork =
+      rawNextStatus === 'REWORK' ||
+      Boolean(reworkFlag) ||
+      (from === TaskLifecycleStatus.ON_REVIEW && nextStatus === TaskLifecycleStatus.IN_PROGRESS);
+    const wasInRework = from === TaskLifecycleStatus.IN_PROGRESS && Boolean(task.reviewComment);
+    if (from === nextStatus && isReturnToWork === wasInRework) {
+      return this.present(task);
+    }
+    const ctx = this.contextFor(actor, task);
+    assertCanWithContext(actor, 'task.update', ctx);
+    if (
+      from === TaskLifecycleStatus.DONE ||
+      nextStatus === TaskLifecycleStatus.DONE ||
+      from === TaskLifecycleStatus.ON_REVIEW ||
+      isReturnToWork
+    ) {
+      this.assertCanReview(actor, task, ctx);
+    }
+    const note = reason?.trim();
+    const data: Prisma.TaskUpdateInput = {
+      lifecycleStatus: nextStatus,
+      ...(isReturnToWork
+        ? { reviewComment: note || 'Возвращена на доработку' }
+        : nextStatus === TaskLifecycleStatus.DONE ||
+            nextStatus === TaskLifecycleStatus.PLANNED ||
+            nextStatus === TaskLifecycleStatus.ON_REVIEW ||
+            nextStatus === TaskLifecycleStatus.IN_PROGRESS
+          ? { reviewComment: null }
+          : note
+            ? { reviewComment: note }
+            : {}),
+    };
+    const updated = await this.prisma.task.update({
+      where: { id: task.id },
+      data,
+    });
+    await this.recordStatusHistory(task.id, actor.sub, from, nextStatus, note);
+    if (nextStatus === TaskLifecycleStatus.ON_REVIEW && task.creatorId && task.creatorId !== actor.sub) {
+      const actorName = await this.personName(actor.sub);
+      await this.notifications.createNotification({
+        companyId: task.project.companyId,
+        userId: task.creatorId,
+        type: NotificationType.TASK_SUBMITTED,
+        title: 'Задача на проверке',
+        message: `${actorName} сдал задачу «${task.title}».`,
+        link: `/tasks/${task.id}`,
+      });
+    } else if (nextStatus === TaskLifecycleStatus.DONE && task.assigneeId && task.assigneeId !== actor.sub) {
+      await this.notifications.createNotification({
+        companyId: task.project.companyId,
+        userId: task.assigneeId,
+        type: NotificationType.TASK_DONE,
+        title: 'Задача принята',
+        message: `Задача «${task.title}» принята и завершена.`,
+        link: `/tasks/${task.id}`,
+      });
+    } else if (isReturnToWork && task.assigneeId && task.assigneeId !== actor.sub) {
+      await this.notifications.createNotification({
+        companyId: task.project.companyId,
+        userId: task.assigneeId,
+        type: NotificationType.TASK_REWORK,
+        title: 'Задача возвращена',
+        message: `Задачу «${task.title}» вернули на доработку${note ? `: ${note}` : ''}`,
+        link: `/tasks/${task.id}`,
+      });
+    }
+    return this.present(updated);
+  }
 
   async transition(
     actor: AuthPayload,
@@ -60,8 +150,9 @@ export class TasksService {
     }
     const updated = await this.prisma.task.update({
       where: { id: task.id },
-      data: { lifecycleStatus: TaskLifecycleStatus.ON_REVIEW },
+      data: { lifecycleStatus: TaskLifecycleStatus.ON_REVIEW, reviewComment: null },
     });
+    await this.recordStatusHistory(task.id, actor.sub, task.lifecycleStatus, TaskLifecycleStatus.ON_REVIEW);
     if (task.creatorId && task.creatorId !== actor.sub) {
       const actorName = await this.personName(actor.sub);
       await this.notifications.createNotification({
@@ -82,8 +173,9 @@ export class TasksService {
     }
     const updated = await this.prisma.task.update({
       where: { id: task.id },
-      data: { lifecycleStatus: TaskLifecycleStatus.DONE },
+      data: { lifecycleStatus: TaskLifecycleStatus.DONE, reviewComment: null },
     });
+    await this.recordStatusHistory(task.id, actor.sub, task.lifecycleStatus, TaskLifecycleStatus.DONE);
     if (task.assigneeId && task.assigneeId !== actor.sub) {
       await this.notifications.createNotification({
         companyId: task.project.companyId,
@@ -107,6 +199,7 @@ export class TasksService {
       where: { id: task.id },
       data: { lifecycleStatus: TaskLifecycleStatus.IN_PROGRESS, reviewComment: note },
     });
+    await this.recordStatusHistory(task.id, actor.sub, task.lifecycleStatus, TaskLifecycleStatus.IN_PROGRESS, note);
     if (task.assigneeId && task.assigneeId !== actor.sub) {
       await this.notifications.createNotification({
         companyId: task.project.companyId,
@@ -162,37 +255,114 @@ export class TasksService {
       ...(filter?.planMonth ? { planMonth: filter.planMonth } : {}),
     };
 
-    const rows = await this.prisma.task.findMany({
-      where,
-      orderBy: { createdAt: 'desc' },
-      take: 500,
-      include: {
-        project: { select: { id: true, name: true } },
-        assignee: { select: { id: true, firstName: true, lastName: true } },
-        category: { select: { id: true, name: true, color: true } },
-        workflowStatus: { select: { id: true, name: true, sortOrder: true } },
-      },
+    const [rows, members] = await Promise.all([
+      this.prisma.task.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        take: 500,
+        include: {
+          project: { select: { id: true, name: true, domain: true } },
+          assignee: { select: { id: true, firstName: true, lastName: true, email: true } },
+          creator: { select: { id: true, firstName: true, lastName: true } },
+          category: { select: { id: true, name: true, color: true } },
+          workflowStatus: { select: { id: true, name: true, sortOrder: true } },
+          parentTask: {
+          select: {
+            id: true,
+            title: true,
+            lifecycleStatus: true,
+            reviewComment: true,
+            assignee: { select: { id: true, firstName: true, lastName: true } },
+          },
+        },
+          subtasks: {
+            orderBy: { createdAt: 'asc' },
+            select: {
+              id: true,
+              title: true,
+              lifecycleStatus: true,
+              deadline: true,
+              actualHours: true,
+              isInReport: true,
+              reviewComment: true,
+              categoryId: true,
+              category: { select: { name: true, color: true } },
+              workflowStatus: { select: { id: true, name: true } },
+              assignee: { select: { id: true, firstName: true, lastName: true } },
+              _count: { select: { comments: { where: { isReportNote: true } } } },
+            },
+          },
+          _count: {
+            select: {
+              comments: { where: { isReportNote: true } },
+            },
+          },
+        },
+      }),
+      this.prisma.companyMember.findMany({
+        where: { companyId: actor.companyId },
+        select: { userId: true, role: true },
+      }),
+    ]);
+    const roleMap = new Map(members.map((m) => [m.userId, m.role]));
+    return rows.map((row) => {
+      const assigneeName = row.assignee ? `${row.assignee.firstName} ${row.assignee.lastName}`.trim() : '';
+      const creatorName = row.creator ? `${row.creator.firstName} ${row.creator.lastName}`.trim() : '';
+      return {
+        ...this.present(row),
+        title: row.title,
+        projectId: row.project.id,
+        projectName: row.project.name,
+        project: { id: row.project.id, name: row.project.name, siteUrl: row.project.domain },
+        creatorId: row.creatorId,
+        creatorName,
+        creator: row.creator ? { id: row.creator.id, name: creatorName } : null,
+        categoryId: row.categoryId,
+        categoryName: row.category?.name ?? null,
+        categoryColor: row.category?.color ?? null,
+        workflowStatusId: row.workflowStatusId,
+        workflowStatusName: row.workflowStatus?.name ?? null,
+        workflowStatusOrder: row.workflowStatus?.sortOrder ?? null,
+        assigneeName,
+        assignee: row.assignee
+          ? {
+              id: row.assignee.id,
+              name: assigneeName,
+              email: row.assignee.email,
+              role: roleMap.get(row.assignee.id) ?? null,
+            }
+          : null,
+        parentId: row.parentTaskId,
+        parent: row.parentTask ? { id: row.parentTask.id, title: row.parentTask.title } : null,
+        subtasks: row.subtasks.map((sub) => ({
+          id: sub.id,
+          title: sub.title,
+          status: sub.lifecycleStatus,
+          deadline: sub.deadline,
+          actualHours: Number(sub.actualHours),
+          isInReport: sub.isInReport,
+          reviewComment: sub.reviewComment,
+          categoryId: sub.categoryId,
+          categoryName: sub.category?.name ?? null,
+          categoryColor: sub.category?.color ?? null,
+          workflowStatusId: sub.workflowStatus?.id ?? null,
+          workflowStatusName: sub.workflowStatus?.name ?? null,
+          reportCommentsCount: sub._count.comments,
+          assignee: sub.assignee
+            ? { id: sub.assignee.id, name: `${sub.assignee.firstName} ${sub.assignee.lastName}`.trim() }
+            : null,
+        })),
+        deadline: row.deadline,
+        planMonth: row.planMonth,
+        roadmapStageId: row.roadmapStageId,
+        roadmapItemId: row.roadmapItemId,
+        isInReport: row.isInReport,
+        reportCommentsCount: row._count.comments,
+        plannedHours: Number(row.plannedHours),
+        actualHours: Number(row.actualHours),
+        reviewComment: row.reviewComment,
+      };
     });
-    return rows.map((row) => ({
-      ...this.present(row),
-      title: row.title,
-      projectId: row.project.id,
-      projectName: row.project.name,
-      creatorId: row.creatorId,
-      categoryId: row.categoryId,
-      categoryName: row.category?.name ?? null,
-      categoryColor: row.category?.color ?? null,
-      workflowStatusId: row.workflowStatusId,
-      workflowStatusName: row.workflowStatus?.name ?? null,
-      workflowStatusOrder: row.workflowStatus?.sortOrder ?? null,
-      assigneeName: row.assignee ? `${row.assignee.firstName} ${row.assignee.lastName}`.trim() : '',
-      deadline: row.deadline,
-      planMonth: row.planMonth,
-      roadmapStageId: row.roadmapStageId,
-      roadmapItemId: row.roadmapItemId,
-      isInReport: row.isInReport,
-      plannedHours: Number(row.plannedHours),
-    }));
   }
 
   async get(actor: AuthPayload, id: string) {
@@ -204,27 +374,57 @@ export class TasksService {
           select: {
             id: true,
             name: true,
+            domain: true,
             companyId: true,
             members: { select: { userId: true } },
             roadmapStages: { orderBy: [{ monthIndex: 'asc' }, { sortOrder: 'asc' }], select: { id: true, title: true } },
           },
         },
-        assignee: { select: { id: true, firstName: true, lastName: true } },
+        assignee: { select: { id: true, firstName: true, lastName: true, email: true } },
         assignees: { select: { userId: true } },
         category: { select: { id: true, name: true, color: true } },
         workflowStatus: { select: { id: true, name: true, sortOrder: true } },
         creator: { select: { id: true, firstName: true, lastName: true } },
+        parentTask: {
+          select: {
+            id: true,
+            title: true,
+            lifecycleStatus: true,
+            reviewComment: true,
+            assignee: { select: { id: true, firstName: true, lastName: true } },
+          },
+        },
+        subtasks: {
+          orderBy: { createdAt: 'asc' },
+          select: {
+            id: true,
+            title: true,
+            lifecycleStatus: true,
+            deadline: true,
+            plannedHours: true,
+            actualHours: true,
+            assignee: { select: { id: true, firstName: true, lastName: true } },
+          },
+        },
         comments: { orderBy: { createdAt: 'asc' }, include: { author: { select: { firstName: true, lastName: true } } } },
+        statusHistory: {
+          orderBy: { createdAt: 'desc' },
+          take: 30,
+          include: { changedBy: { select: { firstName: true, lastName: true } } },
+        },
       },
     });
     if (!task) throw new NotFoundException('Задача не найдена');
     assertCanWithContext(actor, 'task.view', this.contextFor(actor, task));
+    const assigneeName = task.assignee ? `${task.assignee.firstName} ${task.assignee.lastName}`.trim() : '';
+    const creatorName = task.creator ? `${task.creator.firstName} ${task.creator.lastName}`.trim() : '';
     return {
       ...this.present(task),
       title: task.title,
       description: task.description,
       projectId: task.project.id,
       projectName: task.project.name,
+      project: { id: task.project.id, name: task.project.name, siteUrl: task.project.domain },
       categoryId: task.categoryId,
       categoryName: task.category?.name ?? null,
       categoryColor: task.category?.color ?? null,
@@ -242,8 +442,46 @@ export class TasksService {
       roadmapItemId: task.roadmapItemId,
       roadmapStages: task.project.roadmapStages,
       lifecycleStatus: task.lifecycleStatus,
-      assigneeName: task.assignee ? `${task.assignee.firstName} ${task.assignee.lastName}`.trim() : '',
-      creatorName: task.creator ? `${task.creator.firstName} ${task.creator.lastName}`.trim() : '',
+      assigneeName,
+      assignee: task.assignee ? { id: task.assignee.id, name: assigneeName, email: task.assignee.email } : null,
+      creatorId: task.creatorId,
+      creatorName,
+      creator: task.creator ? { id: task.creator.id, name: creatorName } : null,
+      parentId: task.parentTaskId,
+      parent: task.parentTask
+        ? {
+            id: task.parentTask.id,
+            title: task.parentTask.title,
+            status: task.parentTask.lifecycleStatus,
+            reviewComment: task.parentTask.reviewComment,
+            assignee: task.parentTask.assignee
+              ? {
+                  id: task.parentTask.assignee.id,
+                  name: `${task.parentTask.assignee.firstName} ${task.parentTask.assignee.lastName}`.trim(),
+                }
+              : null,
+          }
+        : null,
+      subtasks: task.subtasks.map((sub) => ({
+        id: sub.id,
+        title: sub.title,
+        status: sub.lifecycleStatus,
+        deadline: sub.deadline,
+        plannedHours: Number(sub.plannedHours),
+        actualHours: Number(sub.actualHours),
+        assignee: sub.assignee
+          ? { id: sub.assignee.id, name: `${sub.assignee.firstName} ${sub.assignee.lastName}`.trim() }
+          : null,
+      })),
+      createdAt: task.createdAt,
+      statusHistory: task.statusHistory.map((h) => ({
+        id: h.id,
+        oldStatus: h.oldStatus,
+        newStatus: h.newStatus,
+        reason: h.reason,
+        createdAt: h.createdAt,
+        changedByName: h.changedBy ? `${h.changedBy.firstName} ${h.changedBy.lastName}`.trim() : null,
+      })),
       comments: task.comments.map((comment) => ({
         id: comment.id,
         text: comment.text,
@@ -284,11 +522,18 @@ export class TasksService {
       throw new NotFoundException('Пункт дорожной карты не найден');
     }
     const wf = await this.resolveWorkflow(actor.companyId, dto.categoryId, dto.workflowStatusId);
+    const parentTaskId = await this.resolveParentTask(
+      actor.companyId,
+      project.id,
+      dto.parentTaskId ?? dto.parentId,
+    );
+    const initialStatus = dto.status ?? dto.lifecycleStatus ?? TaskLifecycleStatus.PLANNED;
     const task = await this.prisma.task.create({
       data: {
         projectId: project.id,
         creatorId: actor.sub,
         assigneeId: dto.assigneeId || null,
+        parentTaskId,
         roadmapStageId: dto.roadmapStageId || roadmapItem?.stageId || null,
         roadmapItemId: roadmapItem?.id ?? null,
         planMonth: dto.planMonth || (dto.deadline ? dto.deadline.slice(0, 7) : undefined) || null,
@@ -300,9 +545,10 @@ export class TasksService {
         plannedHours: dto.estimatedHours ?? 0,
         isInReport: dto.isInReport ?? false,
         reportNote: dto.reportNote?.trim() || null,
-        lifecycleStatus: TaskLifecycleStatus.PLANNED,
+        lifecycleStatus: initialStatus,
       },
     });
+    await this.recordStatusHistory(task.id, actor.sub, null, initialStatus);
     if (dto.assigneeId && dto.assigneeId !== actor.sub) {
       await this.notifications.createNotification({
         companyId: actor.companyId,
@@ -313,7 +559,7 @@ export class TasksService {
         link: `/tasks/${task.id}`,
       });
     }
-    return this.present(task);
+    return { ...this.present(task), parentId: task.parentTaskId };
   }
 
   async update(actor: AuthPayload, id: string, dto: UpdateTaskDto) {
@@ -325,6 +571,21 @@ export class TasksService {
       assertCanWithContext(actor, 'task.assign', ctx);
     }
     if (dto.assigneeId) await this.ensureMember(actor.companyId, dto.assigneeId);
+    const rawParentId = dto.parentTaskId !== undefined ? dto.parentTaskId : dto.parentId;
+    const resolvedParentId =
+      rawParentId !== undefined
+        ? await this.resolveParentTask(actor.companyId, current.projectId, rawParentId, current.id)
+        : undefined;
+    const nextStatus = dto.status ?? dto.lifecycleStatus;
+    if (nextStatus && nextStatus !== current.lifecycleStatus) {
+      if (
+        current.lifecycleStatus === TaskLifecycleStatus.DONE ||
+        nextStatus === TaskLifecycleStatus.DONE ||
+        current.lifecycleStatus === TaskLifecycleStatus.ON_REVIEW
+      ) {
+        this.assertCanReview(actor, current, ctx);
+      }
+    }
     const wf =
       dto.categoryId !== undefined || dto.workflowStatusId !== undefined
         ? await this.resolveWorkflow(
@@ -339,10 +600,12 @@ export class TasksService {
         title: dto.title?.trim() || undefined,
         description: dto.description === undefined ? undefined : dto.description.trim() || null,
         assigneeId: dto.assigneeId === undefined ? undefined : dto.assigneeId || null,
+        ...(resolvedParentId !== undefined ? { parentTaskId: resolvedParentId } : {}),
         roadmapStageId: dto.roadmapStageId === undefined ? undefined : dto.roadmapStageId || null,
         roadmapItemId: dto.roadmapItemId === undefined ? undefined : dto.roadmapItemId || null,
         planMonth: dto.planMonth === undefined ? undefined : dto.planMonth || null,
         ...(wf ? { categoryId: wf.categoryId, workflowStatusId: wf.workflowStatusId } : {}),
+        ...(nextStatus && nextStatus !== current.lifecycleStatus ? { lifecycleStatus: nextStatus } : {}),
         deadline: dto.deadline === undefined ? undefined : dto.deadline ? new Date(dto.deadline) : null,
         plannedHours: dto.estimatedHours,
         actualHours: dto.spentHours === undefined ? undefined : new Prisma.Decimal(dto.spentHours),
@@ -351,6 +614,9 @@ export class TasksService {
         reviewComment: dto.reviewComment === undefined ? undefined : dto.reviewComment.trim() || null,
       },
     });
+    if (nextStatus && nextStatus !== current.lifecycleStatus) {
+      await this.recordStatusHistory(task.id, actor.sub, current.lifecycleStatus, nextStatus);
+    }
     if (dto.assigneeId && dto.assigneeId !== actor.sub && dto.assigneeId !== current.assigneeId) {
       await this.notifications.createNotification({
         companyId: actor.companyId,
@@ -483,12 +749,62 @@ export class TasksService {
   private present(task: { id: string; lifecycleStatus: TaskLifecycleStatus; assigneeId: string | null }) {
     return { id: task.id, status: task.lifecycleStatus, assigneeId: task.assigneeId };
   }
+
+  private async resolveParentTask(
+    companyId: string,
+    projectId: string,
+    rawParentId?: string | null,
+    selfId?: string,
+  ): Promise<string | null> {
+    const parentId = rawParentId?.trim() || null;
+    if (!parentId) return null;
+    if (selfId && parentId === selfId) {
+      throw new BadRequestException('Задача не может быть родителем самой себя');
+    }
+    const parent = await this.prisma.task.findFirst({
+      where: { id: parentId, projectId, project: { companyId } },
+      select: { id: true, parentTaskId: true },
+    });
+    if (!parent) {
+      throw new BadRequestException('Родительская задача не найдена в выбранном проекте');
+    }
+    if (parent.parentTaskId) {
+      throw new BadRequestException('Подзадача не может иметь собственные подзадачи (допустим только 1 уровень вложенности)');
+    }
+    if (selfId) {
+      const childCount = await this.prisma.task.count({ where: { parentTaskId: selfId } });
+      if (childCount > 0) {
+        throw new BadRequestException('Задача с подзадачами не может стать подзадачей');
+      }
+    }
+    return parent.id;
+  }
+
+  private async recordStatusHistory(
+    taskId: string,
+    changedById: string | null,
+    oldStatus: TaskLifecycleStatus | null,
+    newStatus: TaskLifecycleStatus,
+    reason?: string | null,
+  ) {
+    await this.prisma.taskStatusHistory.create({
+      data: {
+        taskId,
+        changedById,
+        oldStatus,
+        newStatus,
+        reason: reason?.trim() || null,
+      },
+    });
+  }
 }
 
 type TaskRow = {
   id: string;
   title: string;
+  projectId: string;
   lifecycleStatus: TaskLifecycleStatus;
+  reviewComment: string | null;
   categoryId: string | null;
   creatorId: string | null;
   assigneeId: string | null;

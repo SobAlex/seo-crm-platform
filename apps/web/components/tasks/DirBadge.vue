@@ -42,13 +42,14 @@ const stage = computed(() => (dir.value && props.task.stage != null ? dir.value.
 <template>
   <span
     v-if="task.dirName"
-    class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-md text-[11px] font-medium bg-zinc-100 text-zinc-700 ring-1 ring-inset ring-zinc-200/70 whitespace-nowrap"
+    class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-md text-[11px] font-medium bg-zinc-100 text-zinc-700 ring-1 ring-inset ring-zinc-200/70 max-w-full min-w-0"
+    :title="task.workflowStatusName ? `${task.dirName} · ${task.workflowStatusName}` : task.dirName"
   >
     <span class="w-1.5 h-1.5 rounded-full shrink-0" :style="{ backgroundColor: dotColor(task.dirColor) }" />
-    {{ task.dirName }}{{ task.workflowStatusName ? ` · ${task.workflowStatusName}` : '' }}
+    <span class="truncate">{{ task.dirName }}{{ task.workflowStatusName ? ` · ${task.workflowStatusName}` : '' }}</span>
   </span>
-  <span v-else-if="!dir || !legacyDir" class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[11px] font-medium bg-zinc-100 text-zinc-500 whitespace-nowrap">Без направления</span>
-  <span v-else class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-md text-[11px] font-medium ring-1 ring-inset whitespace-nowrap" :class="CLS[legacyDir].badge">
-    <span class="w-1.5 h-1.5 rounded-full" :class="CLS[legacyDir].dot" />{{ dir.short }} · {{ stage }}
+  <span v-else-if="!dir || !legacyDir" class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[11px] font-medium bg-zinc-100 text-zinc-500 whitespace-nowrap max-w-full">Без направления</span>
+  <span v-else class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-md text-[11px] font-medium ring-1 ring-inset max-w-full min-w-0" :class="CLS[legacyDir].badge">
+    <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="CLS[legacyDir].dot" /><span class="truncate">{{ dir.short }} · {{ stage }}</span>
   </span>
 </template>

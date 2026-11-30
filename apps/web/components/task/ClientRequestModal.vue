@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Окно «Запросить у клиента» (#client-request-modal в task.html).
 const props = defineProps<{ modelValue: boolean }>()
-const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
+const emit = defineEmits<{ 'update:modelValue': [value: boolean]; submitted: [summary: string] }>()
 
 const open = computed({
   get: () => props.modelValue,
@@ -12,6 +12,11 @@ const NEEDS = ['Доступ к сервису', 'Согласование пр�
 const blank = () => ({ need: NEEDS[0]!, message: '', until: '' })
 const form = ref(blank())
 watch(open, v => { if (v) form.value = blank() })
+
+function handleSubmit() {
+  const summary = [form.value.need, form.value.message.trim()].filter(Boolean).join(': ')
+  emit('submitted', summary)
+}
 </script>
 
 <template>
@@ -19,7 +24,8 @@ watch(open, v => { if (v) form.value = blank() })
     v-model="open"
     title="Запросить у клиента"
     submit="Отправить запрос"
-    submit-toast="Запрос отправлен клиенту"
+    :submit-toast="false"
+    @submit="handleSubmit"
   >
     <UiField label="Что нужно от клиента">
       <USelect v-model="form.need" :options="NEEDS" />

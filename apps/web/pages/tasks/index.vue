@@ -2,17 +2,19 @@
 // tasks.html → Сетка 1 (Registry): строка 1 — личный фокус и вид (Доска / Список), строка 2 — фильтры и поиск.
 // Доска по глобальным статусам или по этапам выбранного направления, список с группами по статусам и массовым переводом.
 import {
-  DIRS, FLAGS, STATUSES, STATUS_NAME, WORKS,
-  isFlag, personName, stepsOf,
-  type BoardTask, type DirId, type TaskFlag, type TaskFocus, type TaskStatus
+  API_TO_STATUS, DIRS, FLAGS, STATUSES, STATUS_NAME, STATUS_TO_API, WORKS,
+  displayPersonName, isFlag, personName, stepsOf,
+  type BoardTask, type DirId, type TaskFlag, type TaskFocus, type TaskStatus, type TaskSubtaskSummary
 } from '~/types/tasks'
 
 definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'pm', 'employee', 'contractor'] })
 useHead({ title: 'Задачи — SEO Control' })
 
+const auth = useAuth()
 const { can, hasRole, role, user, isLead, seesWorkspace } = useRole()
 const notify = useNotify()
 const route = useRoute()
+const router = useRouter()
 
 interface WorkflowStageItem { id: string; name: string; sortOrder: number; isInitial: boolean; isDone: boolean }
 interface WorkflowCategoryItem { id: string; name: string; color: string; sortOrder: number; statuses: string[]; statusItems?: WorkflowStageItem[] }
@@ -24,7 +26,7 @@ const membersList = ref<{ id: string; name: string }[]>([])
 const tasksLoaded = ref(false)
 
 const STATUS_DOT: Record<TaskStatus, string> = {
-  planned: 'bg-zinc-400', progress: 'bg-blue-600', review: 'bg-amber-500', waiting: 'bg-violet-500', done: 'bg-emerald-500'
+  planned: 'bg-zinc-400', progress: 'bg-blue-600', review: 'bg-amber-500', waiting: 'bg-sky-500', done: 'bg-emerald-500'
 }
 const NAMED_HEX: Record<string, string> = {
   sky: '#0ea5e9', indigo: '#6366f1', violet: '#8b5cf6', emerald: '#10b981',
@@ -36,42 +38,89 @@ function hexColor(raw?: string | null) {
   return raw.startsWith('#') ? raw : (NAMED_HEX[raw] ?? '#64748b')
 }
 
-const me = computed(() => user.value.id)
+const me = computed(() => auth.user.value?.id || user.value.id)
 const isContractor = computed(() => role.value === 'contractor')
 const createTip = 'Подрядчик работает только с назначенными задачами'
 const canCreate = computed(() => can('task.create') && !hasRole(['contractor']))
 
-// Состояние тулбара: query-параметры ?project= ?direction= ?executor= ?view= ?work= задают стартовые фильтры.
+// Состояние тулбара: двусторонняя синхронизация с URL-параметрами (?view= ?focus= ?projectId= ?processId= ?status= ?assigneeId= ?search=).
 const qs = (k: string) => (typeof route.query[k] === 'string' ? (route.query[k] as string) : '')
 const focus = ref<TaskFocus>(isContractor.value ? 'exec' : 'all')
 const mode = ref<'board' | 'list'>('board')
 const project = ref('')
 const direction = ref('')
+const statusFilter = ref<TaskStatus | 'rework' | ''>('')
 const assignee = ref('')
 const q = ref('')
 const flag = ref<TaskFlag | ''>('')
 const work = ref('')
 const collapsed = ref<TaskStatus[]>(['done'])
+const collapsedParents = ref<Array<number | string>>([])
 const selected = ref<Array<number | string>>([])
+let syncingFromRoute = false
 
 function readQuery() {
-  project.value = qs('project')
-  direction.value = qs('direction')
-  assignee.value = qs('executor')
-  const view = qs('view')
-  flag.value = isFlag(view) ? view : ''
-  work.value = qs('work') in WORKS ? qs('work') : ''
+  syncingFromRoute = true
+  try {
+    const viewParam = qs('view')
+    if (viewParam === 'list' || viewParam === 'board') mode.value = viewParam
+    const focusParam = qs('focus')
+    if (!isContractor.value && (focusParam === 'all' || focusParam === 'exec' || focusParam === 'set')) {
+      focus.value = focusParam
+    }
+    project.value = qs('projectId') || qs('project')
+    direction.value = qs('processId') || qs('direction')
+    const st = qs('status')
+    statusFilter.value = st === 'rework' || STATUSES.some(s => s.id === st) ? (st as TaskStatus | 'rework') : ''
+    assignee.value = qs('assigneeId') || qs('executor')
+    q.value = qs('search')
+    const flagParam = qs('flag') || (isFlag(viewParam) ? viewParam : '')
+    flag.value = isFlag(flagParam) ? flagParam : ''
+    work.value = qs('work') in WORKS ? qs('work') : ''
+  } finally {
+    syncingFromRoute = false
+  }
 }
 readQuery()
 watch(() => route.query, readQuery)
+
+function buildQueryFromState(): Record<string, string> {
+  const next: Record<string, string> = {}
+  if (mode.value === 'list') next.view = 'list'
+  if (!isContractor.value && focus.value !== 'all') next.focus = focus.value
+  if (project.value) next.projectId = project.value
+  if (direction.value) next.processId = direction.value
+  if (statusFilter.value) next.status = statusFilter.value
+  if (pickPeople.value && assignee.value) next.assigneeId = assignee.value
+  const search = q.value.trim()
+  if (search) next.search = search
+  if (flag.value) next.flag = flag.value
+  if (work.value) next.work = work.value
+  return next
+}
+
+function syncUrlQuery() {
+  if (syncingFromRoute || !import.meta.client) return
+  const next = buildQueryFromState()
+  const currentEntries = Object.entries(route.query)
+    .filter(([, v]) => typeof v === 'string' && v.length > 0)
+    .sort(([a], [b]) => a.localeCompare(b))
+  const nextEntries = Object.entries(next).sort(([a], [b]) => a.localeCompare(b))
+  if (JSON.stringify(currentEntries) === JSON.stringify(nextEntries)) return
+  void router.replace({ query: next })
+}
 
 const FOCUS_KEY = computed(() => 'seo_tasks_focus_' + role.value)
 const MODE_KEY = 'seo_tasks_mode'
 onMounted(async () => {
   try {
-    const f = localStorage.getItem(FOCUS_KEY.value)
-    if (!isContractor.value && (f === 'all' || f === 'exec' || f === 'set')) focus.value = f
-    if (localStorage.getItem(MODE_KEY) === 'list') mode.value = 'list'
+    if (!qs('focus')) {
+      const f = localStorage.getItem(FOCUS_KEY.value)
+      if (!isContractor.value && (f === 'all' || f === 'exec' || f === 'set')) focus.value = f
+    }
+    if (qs('view') !== 'list' && qs('view') !== 'board') {
+      if (localStorage.getItem(MODE_KEY) === 'list') mode.value = 'list'
+    }
   } catch { /* ignore */ }
   try {
     const [rows, wfRows, prjRows, memRows] = await Promise.all([
@@ -81,6 +130,7 @@ onMounted(async () => {
         projectId: string
         projectName: string
         creatorId: string | null
+        creatorName?: string
         categoryId: string | null
         categoryName: string | null
         categoryColor: string | null
@@ -90,8 +140,15 @@ onMounted(async () => {
         status: string
         assigneeId: string | null
         assigneeName: string
+        assignee?: { id: string; name: string } | null
+        parentId?: string | null
+        parent?: { id: string; title: string } | null
+        subtasks?: TaskSubtaskSummary[]
         deadline: string | null
         isInReport: boolean
+        reportCommentsCount?: number
+        actualHours?: number
+        reviewComment?: string | null
       }>>('/api/tasks', { credentials: 'include' }),
       $fetch<WorkflowCategoryItem[]>('/api/templates/workflows', { credentials: 'include' }),
       $fetch<Array<{ id: string; name: string }>>('/api/projects', { credentials: 'include' }),
@@ -100,29 +157,38 @@ onMounted(async () => {
     workflows.value = wfRows
     projectsList.value = prjRows
     membersList.value = memRows
-    const statusMap: Record<string, BoardTask['status']> = {
-      PLANNED: 'planned', IN_PROGRESS: 'progress', ON_REVIEW: 'review', WAITING_CLIENT: 'waiting', DONE: 'done'
-    }
-    tasks.value = rows.map(row => ({
-      id: row.id,
-      title: row.title,
-      project: row.projectId,
-      projectLabel: row.projectName,
-      dir: row.categoryId ?? null,
-      dirName: row.categoryName,
-      dirColor: row.categoryColor,
-      workflowStatusId: row.workflowStatusId,
-      workflowStatusName: row.workflowStatusName,
-      assignee: row.assigneeId || '',
-      assigneeName: row.assigneeName || '',
-      co: [],
-      creator: row.creatorId || '',
-      acceptor: '',
-      status: statusMap[row.status] ?? 'planned',
-      stage: row.workflowStatusOrder ?? null,
-      due: row.deadline ? row.deadline.slice(0, 10) : null,
-      report: row.isInReport
-    }))
+    tasks.value = rows.map(row => {
+      const status = API_TO_STATUS[row.status] ?? 'planned'
+      const resolvedAssigneeName = row.assignee?.name || row.assigneeName || ''
+      return {
+        id: row.id,
+        title: row.title,
+        project: row.projectId,
+        projectLabel: row.projectName,
+        dir: row.categoryId ?? null,
+        dirName: row.categoryName,
+        dirColor: row.categoryColor,
+        workflowStatusId: row.workflowStatusId,
+        workflowStatusName: row.workflowStatusName,
+        assignee: row.assigneeId || '',
+        assigneeName: resolvedAssigneeName,
+        co: [],
+        creator: row.creatorId || '',
+        creatorName: row.creatorName || '',
+        acceptor: '',
+        status,
+        stage: row.workflowStatusOrder ?? null,
+        due: row.deadline ? row.deadline.slice(0, 10) : null,
+        report: row.isInReport,
+        reportCommentsCount: row.reportCommentsCount ?? 0,
+        returned: status === 'progress' && Boolean(row.reviewComment),
+        reviewComment: row.reviewComment ?? null,
+        parentId: row.parentId ?? null,
+        parent: row.parent ?? null,
+        subtasks: row.subtasks ?? [],
+        actualHours: row.actualHours ?? 0
+      }
+    })
   } catch (error) {
     tasks.value = []
     notify(apiErrorMessage(error), 'error')
@@ -133,6 +199,7 @@ onMounted(async () => {
 watch(focus, v => { try { localStorage.setItem(FOCUS_KEY.value, v) } catch { /* ignore */ } })
 watch(mode, v => { try { localStorage.setItem(MODE_KEY, v) } catch { /* ignore */ } })
 watch(isContractor, c => { if (c) focus.value = 'exec' })
+watch([mode, focus, project, direction, statusFilter, assignee, q, flag, work], syncUrlQuery, { flush: 'post' })
 const { confirm } = useConfirm()
 async function removeTask(task: BoardTask) {
   if (!(await confirm({ title: 'Удалить задачу?', text: task.title, ok: 'Удалить', toast: false }))) return
@@ -145,9 +212,12 @@ async function removeTask(task: BoardTask) {
   }
 }
 
-// Фильтрация: видимость по роли, фокус, фильтры тулбара, быстрый вид (?view=) и пункт дорожной карты (?work=).
+const canDeleteTask = (t: BoardTask) => can('task.delete', { isAuthor: t.creator === me.value })
+
+// Фильтрация: видимость по роли (при авторизации сервер уже фильтрует выдачу), фокус и фильтры тулбара.
 const isExec = (t: BoardTask) => t.assignee === me.value || t.co.includes(me.value) || (isContractor.value && Boolean(t.projectLabel))
 const visibleToMe = (t: BoardTask) => {
+  if (auth.user.value) return true
   if (!seesWorkspace() && !user.value.projects.includes(t.project)) return false
   return !isContractor.value || isExec(t)
 }
@@ -159,7 +229,10 @@ function matches(t: BoardTask, f: TaskFocus) {
   if (f === 'exec' && !isExec(t)) return false
   if (f === 'set' && !(t.creator === me.value && t.assignee !== me.value)) return false
   if (project.value && t.project !== project.value) return false
-  if (direction.value && t.dir !== direction.value) return false
+  if (direction.value === '__none__' && t.dir) return false
+  if (direction.value && direction.value !== '__none__' && t.dir !== direction.value) return false
+  if (statusFilter.value === 'rework' && !(t.status === 'progress' && Boolean(t.returned))) return false
+  if (statusFilter.value && statusFilter.value !== 'rework' && t.status !== statusFilter.value) return false
   if (pickPeople.value && assignee.value && t.assignee !== assignee.value && !t.co.includes(assignee.value)) return false
   const needle = q.value.trim().toLowerCase()
   if (needle && !t.title.toLowerCase().includes(needle)) return false
@@ -169,6 +242,16 @@ function matches(t: BoardTask, f: TaskFocus) {
 }
 const current = computed(() => tasks.value.filter(t => matches(t, focus.value)))
 
+const statusOptions = [
+  { value: '', label: 'Все статусы' },
+  { value: 'planned', label: 'Запланирована' },
+  { value: 'progress', label: 'В работе' },
+  { value: 'review', label: 'На проверке' },
+  { value: 'rework', label: 'На доработке' },
+  { value: 'waiting', label: 'Ждёт клиента' },
+  { value: 'done', label: 'Принята' }
+]
+
 const projectOptions = computed(() => {
   const map = new Map<string, string>()
   for (const p of projectsList.value) map.set(p.id, p.name)
@@ -176,7 +259,8 @@ const projectOptions = computed(() => {
   return [{ value: '', label: 'Все проекты' }, ...[...map.entries()].map(([value, label]) => ({ value, label }))]
 })
 const directionOptions = computed(() => [
-  { value: '', label: 'Все направления' },
+  { value: '', label: 'Все бизнес-процессы' },
+  { value: '__none__', label: 'Без бизнес-процесса' },
   ...workflows.value.map(w => ({ value: w.id, label: w.name }))
 ])
 const assigneeOptions = computed(() => {
@@ -186,7 +270,9 @@ const assigneeOptions = computed(() => {
   return [{ value: '', label: 'Вся команда' }, ...[...map.entries()].map(([value, label]) => ({ value, label }))]
 })
 watch([workflows, projectsList], () => {
-  if (direction.value && workflows.value.length && !workflows.value.some(w => w.id === direction.value)) direction.value = ''
+  if (direction.value && direction.value !== '__none__' && workflows.value.length && !workflows.value.some(w => w.id === direction.value)) {
+    direction.value = ''
+  }
 })
 const assigneeValue = computed({
   get: () => (personal.value ? me.value : assignee.value),
@@ -203,14 +289,42 @@ const focusOptions = computed(() => [
 ])
 const modeOptions = [{ value: 'board', label: 'Доска' }, { value: 'list', label: 'Список' }]
 
-const dirty = computed(() => !!(project.value || direction.value || assignee.value || q.value || flag.value || work.value))
+const dirty = computed(() => !!(project.value || direction.value || statusFilter.value || assignee.value || q.value || flag.value || work.value))
 function resetFilters() {
   project.value = ''
   direction.value = ''
+  statusFilter.value = ''
   assignee.value = ''
   q.value = ''
   flag.value = ''
   work.value = ''
+}
+
+type SortField = 'title' | 'project' | 'status' | 'assignee' | 'due'
+const sortBy = ref<SortField | null>(null)
+const sortDir = ref<'asc' | 'desc'>('asc')
+
+function toggleSort(field: SortField) {
+  if (sortBy.value !== field) {
+    sortBy.value = field
+    sortDir.value = 'asc'
+  } else if (sortDir.value === 'asc') {
+    sortDir.value = 'desc'
+  } else {
+    sortBy.value = null
+    sortDir.value = 'asc'
+  }
+}
+
+const STATUS_RANK = Object.fromEntries(STATUSES.map((s, i) => [s.id, i])) as Record<TaskStatus, number>
+function compareTasks(a: BoardTask, b: BoardTask, field: SortField, dir: 'asc' | 'desc'): number {
+  let cmp = 0
+  if (field === 'title') cmp = a.title.localeCompare(b.title, 'ru')
+  else if (field === 'project') cmp = (a.projectLabel || '').localeCompare(b.projectLabel || '', 'ru')
+  else if (field === 'assignee') cmp = displayPersonName(a.assignee, a.assigneeName).localeCompare(displayPersonName(b.assignee, b.assigneeName), 'ru')
+  else if (field === 'status') cmp = STATUS_RANK[a.status] - STATUS_RANK[b.status]
+  else if (field === 'due') cmp = (a.due || '9999-12-31').localeCompare(b.due || '9999-12-31')
+  return dir === 'asc' ? cmp : -cmp
 }
 
 const EMPTY: Record<TaskFocus, string> = {
@@ -247,10 +361,96 @@ const columns = computed<Column[]>(() => {
   }))
 })
 
-// Список: группы по статусам, свёрнутые группы, выбор строк и массовый перевод.
-const groups = computed(() => STATUSES
-  .map(s => ({ ...s, dot: STATUS_DOT[s.id], items: current.value.filter(t => t.status === s.id) }))
-  .filter(g => g.items.length))
+// Список: дерево подзадач внутри групп по статусам, сортировка, выбор строк и массовый перевод.
+const visibleIds = computed(() => new Set(current.value.map(t => t.id)))
+const allTasksById = computed(() => new Map(tasks.value.map(t => [t.id, t])))
+
+const childrenMap = computed(() => {
+  const map = new Map<number | string, BoardTask[]>()
+  for (const parent of tasks.value) {
+    const result: BoardTask[] = []
+    const seen = new Set<number | string>()
+    for (const sub of parent.subtasks ?? []) {
+      seen.add(sub.id)
+      const full = allTasksById.value.get(sub.id)
+      if (full) {
+        result.push(full)
+      } else {
+        const subStatus = API_TO_STATUS[sub.status] ?? 'planned'
+        result.push({
+          id: sub.id,
+          title: sub.title,
+          project: parent.project,
+          projectLabel: parent.projectLabel,
+          dir: sub.categoryId ?? null,
+          dirName: sub.categoryName ?? null,
+          dirColor: sub.categoryColor ?? null,
+          workflowStatusId: sub.workflowStatusId ?? null,
+          workflowStatusName: sub.workflowStatusName ?? null,
+          assignee: sub.assignee?.id || '',
+          assigneeName: sub.assignee?.name || '',
+          co: [],
+          creator: '',
+          acceptor: '',
+          status: subStatus,
+          stage: null,
+          due: sub.deadline ? String(sub.deadline).slice(0, 10) : null,
+          report: Boolean(sub.isInReport),
+          reportCommentsCount: sub.reportCommentsCount ?? 0,
+          returned: subStatus === 'progress' && Boolean(sub.reviewComment),
+          reviewComment: sub.reviewComment ?? null,
+          parentId: String(parent.id),
+          parent: { id: String(parent.id), title: parent.title },
+          subtasks: [],
+          actualHours: sub.actualHours ?? 0
+        })
+      }
+    }
+    for (const t of tasks.value) {
+      if (t.parentId === parent.id && !seen.has(t.id)) {
+        seen.add(t.id)
+        result.push(t)
+      }
+    }
+    if (sortBy.value && sortBy.value !== 'status') {
+      const field = sortBy.value
+      const dir = sortDir.value
+      result.sort((a, b) => compareTasks(a, b, field, dir))
+    }
+    if (result.length) map.set(parent.id, result)
+  }
+  return map
+})
+
+function subtaskStatsFor(t: BoardTask): { done: number; total: number } | null {
+  if (t.subtasks?.length) {
+    return { done: t.subtasks.filter(s => s.status === 'DONE').length, total: t.subtasks.length }
+  }
+  const kids = childrenMap.value.get(t.id)
+  if (!kids?.length) return null
+  return { done: kids.filter(k => k.status === 'done').length, total: kids.length }
+}
+
+function toggleParent(id: number | string) {
+  collapsedParents.value = collapsedParents.value.includes(id)
+    ? collapsedParents.value.filter(x => x !== id)
+    : [...collapsedParents.value, id]
+}
+
+const groups = computed(() => {
+  const orderedStatuses = sortBy.value === 'status' && sortDir.value === 'desc' ? [...STATUSES].reverse() : STATUSES
+  return orderedStatuses
+    .map(s => {
+      const items = current.value.filter(t => t.status === s.id && !(t.parentId && visibleIds.value.has(t.parentId)))
+      if (sortBy.value && sortBy.value !== 'status') {
+        const field = sortBy.value
+        const dir = sortDir.value
+        items.sort((a, b) => compareTasks(a, b, field, dir))
+      }
+      return { ...s, dot: STATUS_DOT[s.id], items }
+    })
+    .filter(g => g.items.length)
+})
 function toggleGroup(id: TaskStatus) {
   collapsed.value = collapsed.value.includes(id) ? collapsed.value.filter(x => x !== id) : [...collapsed.value, id]
 }
@@ -273,7 +473,7 @@ const canAccept = (t: BoardTask) => can('task.review') && (isLead.value || role.
 const acceptorName = (t: BoardTask) => (t.acceptor ? personName(t.acceptor) : 'постановщик')
 const fail = (msg: string) => { notify(msg, 'error'); return false }
 
-function moveGlobal(t: BoardTask, to: TaskStatus, quiet = false): boolean {
+async function moveGlobal(t: BoardTask, to: TaskStatus, quiet = false): Promise<boolean> {
   const from = t.status
   if (from === to) return false
   if (from === 'done') return fail('Принятые задачи не перемещаются')
@@ -283,6 +483,13 @@ function moveGlobal(t: BoardTask, to: TaskStatus, quiet = false): boolean {
     if (from !== 'review') return fail('Сначала задачу нужно передать на проверку')
   }
   if (from === 'review' && to !== 'done' && !acceptable) return fail('Вернуть из проверки может постановщик')
+
+  const prevStatus = t.status
+  const prevReturned = t.returned
+  const prevStage = t.stage
+  const prevWait = t.wait
+  const prevReviewDays = t.reviewDays
+
   const s = stepsOf(t)
   t.status = to
   t.returned = from === 'review' && to === 'progress'
@@ -292,13 +499,31 @@ function moveGlobal(t: BoardTask, to: TaskStatus, quiet = false): boolean {
   if (to === 'done' && s) t.stage = s.length - 1
   if (to === 'waiting') t.wait = 0
   if (to === 'review') t.reviewDays = 0
-  if (!quiet) {
-    let msg = '«' + t.title + '» → ' + STATUS_NAME[to]
-    if (to === 'review') msg += ' · принимает ' + acceptorName(t)
-    if (t.returned) msg = '«' + t.title + '» отправлена на доработку · исполнитель уведомлён'
-    notify(msg, t.returned ? 'warning' : (to === 'done' ? 'success' : undefined))
+
+  try {
+    if (typeof t.id === 'string' && t.id) {
+      await $fetch(`/api/tasks/${t.id}/status`, {
+        method: 'PATCH',
+        credentials: 'include',
+        body: { status: STATUS_TO_API[to] }
+      })
+    }
+    if (!quiet) {
+      let msg = '«' + t.title + '» → ' + STATUS_NAME[to]
+      if (to === 'review') msg += ' · принимает ' + acceptorName(t)
+      if (t.returned) msg = '«' + t.title + '» отправлена на доработку · исполнитель уведомлён'
+      notify(msg, t.returned ? 'warning' : (to === 'done' ? 'success' : undefined))
+    }
+    return true
+  } catch (error) {
+    t.status = prevStatus
+    t.returned = prevReturned
+    t.stage = prevStage
+    t.wait = prevWait
+    t.reviewDays = prevReviewDays
+    if (!quiet) notify(apiErrorMessage(error), 'error')
+    return false
   }
-  return true
 }
 
 function moveWorkflowStage(t: BoardTask, statusId: string) {
@@ -380,17 +605,18 @@ function onDrop(e: DragEvent, key: string) {
   onDragEnd()
   if (key.startsWith('wf:')) moveWorkflowStage(t, key.slice(3))
   else if (key.startsWith('stage:')) moveLocal(t, +key.slice(6))
-  else moveGlobal(t, key as TaskStatus)
+  else void moveGlobal(t, key as TaskStatus)
 }
 
 // Массовый перевод выбранных задач в статус.
 const bulkTo = ref('')
 const bulkOptions = STATUSES.map(s => ({ value: s.id, label: s.name }))
-watch(bulkTo, to => {
+watch(bulkTo, async to => {
   if (!to) return
   const status = to as TaskStatus
-  const picked = tasks.value.filter(t => selected.value.includes(t.id))
-  const done = picked.filter(t => t.status !== status && moveGlobal(t, status, true)).length
+  const picked = tasks.value.filter(t => selected.value.includes(t.id) && t.status !== status)
+  const results = await Promise.all(picked.map(t => moveGlobal(t, status, true)))
+  const done = results.filter(Boolean).length
   if (done) notify(done + ' ' + plural(done, ['задача', 'задачи', 'задач']) + ' → ' + STATUS_NAME[status], 'success')
   if (done < picked.length && done > 0) notify('Часть задач не перенесена: их статус меняет постановщик или они уже в этом статусе', 'warning')
   selected.value = []
@@ -426,6 +652,7 @@ const SEL = 'w-full sm:w-auto'
       <div class="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto sm:flex-1 min-w-0">
         <USelect v-model="project" :options="projectOptions" size="xs" aria-label="Проект" :class="SEL" />
         <USelect v-model="direction" :options="directionOptions" size="xs" aria-label="Направление" :class="SEL" />
+        <USelect v-model="statusFilter" :options="statusOptions" size="xs" aria-label="Статус" :class="SEL" />
         <AccessGate :allowed="pickPeople" :tip="assigneeTip">
           <USelect v-model="assigneeValue" :options="assigneeOptions" size="xs" aria-label="Исполнитель" :disabled="!pickPeople" :title="pickPeople ? 'Исполнитель' : assigneeTip" :data-deny-tip="pickPeople ? undefined : assigneeTip" :class="SEL" />
         </AccessGate>
@@ -481,6 +708,7 @@ const SEL = 'w-full sm:w-auto'
               :me="me"
               :local="col.local"
               :dragging="fadedId === t.id"
+              :can-delete="canDeleteTask(t)"
               @dragstart="onDragStart($event, t)"
               @dragend="onDragEnd"
               @remove="removeTask(t)"
@@ -495,15 +723,40 @@ const SEL = 'w-full sm:w-auto'
           <table class="w-full text-sm">
             <thead>
               <tr class="border-b border-black/[0.04] text-[11px] font-medium text-zinc-400 uppercase tracking-wider bg-zinc-50/50">
-                <th class="px-4 py-3 w-[88px] text-left">
-                  <label class="inline-flex items-center gap-2 cursor-pointer normal-case tracking-normal"><input type="checkbox" :checked="allChecked" :indeterminate="someChecked" class="w-4 h-4 rounded border-zinc-300 accent-[#0071e3]" aria-label="Выбрать все" @change="toggleAll(($event.target as HTMLInputElement).checked)">ID</label>
+                <th class="pl-4 pr-2 py-3 w-10 text-left">
+                  <input type="checkbox" :checked="allChecked" :indeterminate="someChecked" class="w-4 h-4 rounded border-zinc-300 accent-[#0071e3] cursor-pointer" aria-label="Выбрать все" @change="toggleAll(($event.target as HTMLInputElement).checked)">
                 </th>
-                <th class="px-4 py-3 text-left">Задача</th>
-                <th class="px-4 py-3 text-left">Проект</th>
-                <th class="px-4 py-3 text-left">Направление и этап</th>
-                <th class="px-4 py-3 text-left">Статус</th>
-                <th class="px-4 py-3 text-left">Исполнитель</th>
-                <th class="px-4 py-3 text-left">Дедлайн</th>
+                <th class="px-4 py-3 text-left">
+                  <button type="button" class="inline-flex items-center gap-1 hover:text-zinc-700 transition uppercase tracking-wider" @click="toggleSort('title')">
+                    <span>Задача</span>
+                    <span v-if="sortBy === 'title'" class="text-accent">{{ sortDir === 'asc' ? '↑' : '↓' }}</span>
+                  </button>
+                </th>
+                <th class="px-4 py-3 text-left">
+                  <button type="button" class="inline-flex items-center gap-1 hover:text-zinc-700 transition uppercase tracking-wider" @click="toggleSort('project')">
+                    <span>Проект</span>
+                    <span v-if="sortBy === 'project'" class="text-accent">{{ sortDir === 'asc' ? '↑' : '↓' }}</span>
+                  </button>
+                </th>
+                <th class="px-4 py-3 text-left">Бизнес-процесс и этап</th>
+                <th class="px-4 py-3 text-left">
+                  <button type="button" class="inline-flex items-center gap-1 hover:text-zinc-700 transition uppercase tracking-wider" @click="toggleSort('status')">
+                    <span>Статус</span>
+                    <span v-if="sortBy === 'status'" class="text-accent">{{ sortDir === 'asc' ? '↑' : '↓' }}</span>
+                  </button>
+                </th>
+                <th class="px-4 py-3 text-left">
+                  <button type="button" class="inline-flex items-center gap-1 hover:text-zinc-700 transition uppercase tracking-wider" @click="toggleSort('assignee')">
+                    <span>Исполнитель</span>
+                    <span v-if="sortBy === 'assignee'" class="text-accent">{{ sortDir === 'asc' ? '↑' : '↓' }}</span>
+                  </button>
+                </th>
+                <th class="px-4 py-3 text-left">
+                  <button type="button" class="inline-flex items-center gap-1 hover:text-zinc-700 transition uppercase tracking-wider" @click="toggleSort('due')">
+                    <span>Дедлайн</span>
+                    <span v-if="sortBy === 'due'" class="text-accent">{{ sortDir === 'asc' ? '↑' : '↓' }}</span>
+                  </button>
+                </th>
                 <th class="px-4 py-3 text-center">В отчёт</th>
               </tr>
             </thead>
@@ -522,7 +775,29 @@ const SEL = 'w-full sm:w-auto'
                   </td>
                 </tr>
                 <template v-if="!collapsed.includes(g.id)">
-                  <TasksRow v-for="t in g.items" :key="t.id" :task="t" :me="me" :selected="selected.includes(t.id)" @toggle="toggleRow(t.id, $event)" />
+                  <template v-for="t in g.items" :key="t.id">
+                    <TasksRow
+                      :task="t"
+                      :me="me"
+                      :selected="selected.includes(t.id)"
+                      :orphaned-subtask="Boolean(t.parentId && !visibleIds.has(t.parentId))"
+                      :subtask-stats="subtaskStatsFor(t)"
+                      :subtasks-expanded="!collapsedParents.includes(t.id)"
+                      @toggle="toggleRow(t.id, $event)"
+                      @toggle-children="toggleParent(t.id)"
+                    />
+                    <template v-if="!collapsedParents.includes(t.id) && childrenMap.get(t.id)?.length">
+                      <TasksRow
+                        v-for="sub in childrenMap.get(t.id)"
+                        :key="sub.id"
+                        :task="sub"
+                        :me="me"
+                        :selected="selected.includes(sub.id)"
+                        :is-subtask="true"
+                        @toggle="toggleRow(sub.id, $event)"
+                      />
+                    </template>
+                  </template>
                 </template>
               </template>
             </tbody>

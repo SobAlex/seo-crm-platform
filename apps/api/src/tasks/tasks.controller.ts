@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { AuthPayload } from '../auth/auth.types';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { ChangeStatusDto, CreateCommentDto, CreateTaskDto, TransitionTaskDto, UpdateTaskDto } from './dto';
@@ -33,9 +33,19 @@ export class TasksController {
     return this.tasks.update(req.user, id, dto);
   }
 
+  @Patch(':id')
+  patchUpdate(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Body() dto: UpdateTaskDto) {
+    return this.tasks.update(req.user, id, dto);
+  }
+
   @Put(':id/status')
   status(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Body() dto: ChangeStatusDto) {
-    return this.tasks.transition(req.user, id, dto.action, dto.reason);
+    return this.tasks.changeStatus(req.user, id, dto);
+  }
+
+  @Patch(':id/status')
+  patchStatus(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Body() dto: ChangeStatusDto) {
+    return this.tasks.changeStatus(req.user, id, dto);
   }
 
   @Post(':id/comments')

@@ -28,16 +28,25 @@ const projects = ref<{ value: string; label: string }[]>([])
 const members = ref<{ value: string; label: string }[]>([])
 const workflows = ref<{ id: string; name: string }[]>([])
 const projectStages = ref<{ value: string; label: string }[]>([])
+const projectTasks = ref<{ id: string; title: string }[]>([])
 const saving = ref(false)
 
+const CREATE_STATUS_OPTIONS: { value: 'PLANNED' | 'IN_PROGRESS' | 'WAITING_CLIENT'; label: string; dot: string; activeCls: string }[] = [
+  { value: 'PLANNED', label: 'Запланирована', dot: 'bg-zinc-400', activeCls: 'bg-zinc-900 text-white border-zinc-900' },
+  { value: 'IN_PROGRESS', label: 'В работе', dot: 'bg-blue-600', activeCls: 'bg-blue-600 text-white border-blue-600' },
+  { value: 'WAITING_CLIENT', label: 'Ждёт клиента', dot: 'bg-sky-500', activeCls: 'bg-sky-600 text-white border-sky-600' }
+]
+
 const qWork = typeof route.query.work === 'string' && route.query.work in WORKS ? route.query.work : ''
+const qProject = typeof route.query.project === 'string' ? route.query.project : ''
+const qParent = typeof route.query.parentId === 'string' ? route.query.parentId : ''
 const defaultDue = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10)
 const form = reactive({
   project: '',
   categoryId: '',
   month: 'Июнь 2025',
   roadmap: qWork,
-  parent: '',
+  parent: qParent,
   title: '',
   description: '',
   role: 'employee',
@@ -49,7 +58,7 @@ const form = reactive({
   amount: '',
   estimate: '',
   due: defaultDue,
-  status: 'Запланирована',
+  status: 'PLANNED' as 'PLANNED' | 'IN_PROGRESS' | 'WAITING_CLIENT',
   report: false,
   reportNote: ''
 })
@@ -59,20 +68,33 @@ const workflowOptions = computed(() => [
   ...workflows.value.map(w => ({ value: w.id, label: w.name }))
 ])
 
-async function loadProjectStages(projectId: string) {
+const parentOptions = computed(() => [
+  { value: '', label: '— Это самостоятельная задача —' },
+  ...projectTasks.value.map(t => ({ value: t.id, label: t.title }))
+])
+
+async function loadProjectContext(projectId: string) {
   if (!projectId) {
     projectStages.value = []
+    projectTasks.value = []
     return
   }
-  try {
-    const row = await $fetch<{ roadmapStages?: { id: string; title: string }[] }>(`/api/projects/${projectId}`, { credentials: 'include' })
-    projectStages.value = (row.roadmapStages ?? []).map(s => ({ value: s.id, label: s.title }))
-  } catch {
-    projectStages.value = []
-  }
+  const [stageRes, taskRes] = await Promise.allSettled([
+    $fetch<{ roadmapStages?: { id: string; title: string }[] }>(`/api/projects/${projectId}`, { credentials: 'include' }),
+    $fetch<Array<{ id: string; title: string; parentId?: string | null }>>('/api/tasks', { query: { projectId }, credentials: 'include' })
+  ])
+  projectStages.value = stageRes.status === 'fulfilled'
+    ? (stageRes.value.roadmapStages ?? []).map(s => ({ value: s.id, label: s.title }))
+    : []
+  projectTasks.value = taskRes.status === 'fulfilled'
+    ? taskRes.value.filter(t => !t.parentId).map(t => ({ id: t.id, title: t.title }))
+    : []
 }
 
-watch(() => form.project, id => { void loadProjectStages(id) })
+watch(() => form.project, (id, prev) => {
+  if (prev && id !== prev) form.parent = ''
+  void loadProjectContext(id)
+})
 
 onMounted(async () => {
   try {
@@ -84,9 +106,9 @@ onMounted(async () => {
     projects.value = projectRows.map(row => ({ value: row.id, label: row.name }))
     members.value = people.map(row => ({ value: row.id, label: `${row.name}` }))
     workflows.value = wfRows
-    form.project = projects.value[0]?.value ?? ''
+    form.project = (qProject && projects.value.some(p => p.value === qProject)) ? qProject : (projects.value[0]?.value ?? '')
     form.executor = members.value[0]?.value ?? ''
-    if (form.project) void loadProjectStages(form.project)
+    if (form.project) void loadProjectContext(form.project)
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
   }
@@ -113,13 +135,13 @@ async function submit() {
         title: form.title.trim(),
         description: form.description.trim(),
         projectId: form.project,
+        parentId: form.parent || undefined,
         categoryId: form.categoryId || undefined,
         roadmapStageId: form.roadmap || undefined,
         assigneeId: form.executor || undefined,
         deadline: form.due || undefined,
         estimatedHours: form.estimate ? Number(form.estimate) : undefined,
-        isInReport: form.report,
-        reportNote: form.reportNote.trim() || undefined
+        status: form.status
       }
     })
     notify('Задача создана и назначена исполнителю', 'success')
@@ -171,7 +193,7 @@ async function submit() {
             </UiField>
 
             <UiField label="Родительская задача" opt="если это подзадача" class="md:col-span-2">
-              <USelect v-model="form.parent" :options="[{ value: '', label: '— Это самостоятельная задача —' }, 'Аудит технический', 'Сбор семантики', 'Перелинковка']" />
+              <USelect v-model="form.parent" :options="parentOptions" />
             </UiField>
 
             <UiField label="Название задачи" class="md:col-span-2">
@@ -233,15 +255,22 @@ async function submit() {
             <UiField label="Срок">
               <UInput v-model="form.due" type="date" />
             </UiField>
-            <UiField label="Статус" class="sm:col-span-2 md:col-span-1">
-              <USelect v-model="form.status" :options="['Запланирована', 'В работе', 'Ждёт клиента']" />
-            </UiField>
-            <label class="sm:col-span-2 md:col-span-3 flex items-center gap-2.5 text-sm text-zinc-700">
-              <input v-model="form.report" type="checkbox" class="w-4 h-4 rounded border-zinc-300 text-accent focus:ring-accent accent-accent">
-              В отчёт
-            </label>
-            <UiField v-if="form.report" label="Заметка к отчёту" class="md:col-span-3">
-              <UInput v-model="form.reportNote" placeholder="Что увидит клиент в отчёте" />
+            <UiField label="Статус" class="sm:col-span-2 md:col-span-3">
+              <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Статус новой задачи">
+                <button
+                  v-for="opt in CREATE_STATUS_OPTIONS"
+                  :key="opt.value"
+                  type="button"
+                  role="radio"
+                  :aria-checked="form.status === opt.value"
+                  class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border text-xs font-medium transition"
+                  :class="form.status === opt.value ? opt.activeCls : 'bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-50'"
+                  @click="form.status = opt.value"
+                >
+                  <span class="w-1.5 h-1.5 rounded-full" :class="form.status === opt.value ? 'bg-white' : opt.dot" />
+                  <span>{{ opt.label }}</span>
+                </button>
+              </div>
             </UiField>
           </div>
         </section>

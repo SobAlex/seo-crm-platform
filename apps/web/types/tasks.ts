@@ -2,10 +2,29 @@
 // Tailwind не сканирует types/, поэтому классы цветов живут в components/tasks и pages/tasks.
 
 export type TaskStatus = 'planned' | 'progress' | 'review' | 'waiting' | 'done'
+export type ApiTaskStatus = 'PLANNED' | 'IN_PROGRESS' | 'ON_REVIEW' | 'WAITING_CLIENT' | 'DONE'
 export type DirId = 'audit' | 'semantic' | 'onpage' | 'offpage' | 'content' | 'dev'
 export type TaskFocus = 'all' | 'exec' | 'set'
 export type TaskFlag = 'attention' | 'review' | 'overdue' | 'waiting'
 export type DueTone = 'wait' | 'none' | 'done' | 'over' | 'soon' | 'ok'
+
+export interface TaskSubtaskSummary {
+  id: string
+  title: string
+  status: string
+  deadline: string | null
+  actualHours: number
+  plannedHours?: number
+  isInReport?: boolean
+  reviewComment?: string | null
+  categoryId?: string | null
+  categoryName?: string | null
+  categoryColor?: string | null
+  workflowStatusId?: string | null
+  workflowStatusName?: string | null
+  reportCommentsCount?: number
+  assignee: { id: string; name: string } | null
+}
 
 export interface BoardTask {
   id: number | string
@@ -19,20 +38,33 @@ export interface BoardTask {
   assignee: string
   co: string[]
   creator: string
+  creatorName?: string
   acceptor: string
   status: TaskStatus
   /** Индекс локального этапа направления (null — работа ещё не начата). */
   stage: number | null
   due: string | null
   report: boolean
+  reportCommentsCount?: number
   prio?: 'high'
   returned?: boolean
+  reviewComment?: string | null
   reviewDays?: number
   wait?: number
   /** Пункт дорожной карты (?work= из project.html). */
   work?: string
   projectLabel?: string
   assigneeName?: string
+  parentId?: string | null
+  parent?: {
+    id: string
+    title: string
+    status?: string
+    reviewComment?: string | null
+    assignee?: { id: string; name: string } | null
+  } | null
+  subtasks?: TaskSubtaskSummary[]
+  actualHours?: number
 }
 
 export const PEOPLE: Record<string, [string, string]> = {
@@ -54,14 +86,16 @@ export const DIRS: Record<DirId, { name: string; short: string; steps: string[] 
 export const isDir = (v: unknown): v is DirId => typeof v === 'string' && v in DIRS
 
 /** Глобальный жизненный цикл задачи — одинаков для всех направлений. */
-export const STATUSES: { id: TaskStatus; name: string; board?: string }[] = [
-  { id: 'planned', name: 'Запланирована' },
-  { id: 'progress', name: 'В работе' },
-  { id: 'review', name: 'На проверке', board: 'На проверке / Ждёт приёмки' },
-  { id: 'waiting', name: 'Ждёт клиента' },
-  { id: 'done', name: 'Принята' }
+export const STATUSES: { id: TaskStatus; api: ApiTaskStatus; name: string; board?: string }[] = [
+  { id: 'planned', api: 'PLANNED', name: 'Запланирована' },
+  { id: 'progress', api: 'IN_PROGRESS', name: 'В работе' },
+  { id: 'review', api: 'ON_REVIEW', name: 'На проверке', board: 'На проверке / Ждёт приёмки' },
+  { id: 'waiting', api: 'WAITING_CLIENT', name: 'Ждёт клиента' },
+  { id: 'done', api: 'DONE', name: 'Принята' }
 ]
 export const STATUS_NAME = Object.fromEntries(STATUSES.map(s => [s.id, s.name])) as Record<TaskStatus, string>
+export const API_TO_STATUS: Record<string, TaskStatus> = Object.fromEntries(STATUSES.map(s => [s.api, s.id])) as Record<string, TaskStatus>
+export const STATUS_TO_API: Record<TaskStatus, ApiTaskStatus> = Object.fromEntries(STATUSES.map(s => [s.id, s.api])) as Record<TaskStatus, ApiTaskStatus>
 
 /** Пункты дорожной карты (task-form.html → «Пункт дорожной карты»). */
 export const WORKS: Record<string, string> = {
@@ -76,6 +110,23 @@ const TODAY = Date.UTC(2025, 5, 18)
 
 export const personName = (id: string) => (PEOPLE[id] ?? [id || '—'])[0]
 export const personInitials = (id: string) => (PEOPLE[id] ?? ['', '?'])[1]
+
+export function displayPersonName(id?: string | null, name?: string | null): string {
+  const clean = name?.trim()
+  if (clean) return clean
+  if (id && id in PEOPLE) return PEOPLE[id]![0]
+  return 'Не назначен'
+}
+
+export function displayPersonInitials(id?: string | null, name?: string | null): string {
+  const clean = name?.trim()
+  if (clean) {
+    const parts = clean.split(/\s+/).filter(Boolean)
+    return ((parts[0]?.[0] ?? '') + (parts[1]?.[0] ?? '')).toUpperCase() || '?'
+  }
+  if (id && id in PEOPLE) return PEOPLE[id]![1]
+  return '—'
+}
 export const daysTo = (iso: string) => Math.round((Date.parse(iso + 'T00:00:00Z') - TODAY) / 864e5)
 const ddmm = (iso: string) => iso.slice(8, 10) + '.' + iso.slice(5, 7)
 export const isOverdue = (t: BoardTask) => !!t.due && t.status !== 'done' && t.status !== 'waiting' && daysTo(t.due) < 0

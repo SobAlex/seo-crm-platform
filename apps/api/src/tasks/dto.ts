@@ -1,6 +1,9 @@
+import { TaskLifecycleStatus } from '@prisma/client';
 import { Type } from 'class-transformer';
 import { IsArray, IsBoolean, IsIn, IsNumber, IsOptional, IsString, Matches, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
 import { AttachmentDto } from '../files/attachments';
+
+const LIFECYCLE_STATUSES = Object.values(TaskLifecycleStatus);
 
 export class TransitionTaskDto {
   @IsIn(['submit', 'accept', 'rework', 'assign'], { message: 'Укажите действие' })
@@ -70,6 +73,22 @@ export class CreateTaskDto {
   @IsOptional()
   @IsString()
   reportNote?: string;
+
+  @IsOptional()
+  @IsString()
+  parentId?: string;
+
+  @IsOptional()
+  @IsString()
+  parentTaskId?: string;
+
+  @IsOptional()
+  @IsIn(LIFECYCLE_STATUSES, { message: 'Укажите корректный статус задачи' })
+  status?: TaskLifecycleStatus;
+
+  @IsOptional()
+  @IsIn(LIFECYCLE_STATUSES, { message: 'Укажите корректный статус задачи' })
+  lifecycleStatus?: TaskLifecycleStatus;
 }
 
 export class UpdateTaskDto {
@@ -133,11 +152,36 @@ export class UpdateTaskDto {
   @IsOptional()
   @IsString()
   reviewComment?: string;
+
+  @IsOptional()
+  @IsString()
+  parentId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  parentTaskId?: string | null;
+
+  @IsOptional()
+  @IsIn(LIFECYCLE_STATUSES, { message: 'Укажите корректный статус задачи' })
+  status?: TaskLifecycleStatus;
+
+  @IsOptional()
+  @IsIn(LIFECYCLE_STATUSES, { message: 'Укажите корректный статус задачи' })
+  lifecycleStatus?: TaskLifecycleStatus;
 }
 
 export class ChangeStatusDto {
+  @ValidateIf((dto: ChangeStatusDto) => !dto.status)
   @IsIn(['submit', 'accept', 'rework'], { message: 'Укажите переход статуса' })
-  action!: 'submit' | 'accept' | 'rework';
+  action?: 'submit' | 'accept' | 'rework';
+
+  @ValidateIf((dto: ChangeStatusDto) => !dto.action)
+  @IsIn([...LIFECYCLE_STATUSES, 'REWORK'], { message: 'Укажите корректный статус задачи' })
+  status?: TaskLifecycleStatus | 'REWORK';
+
+  @IsOptional()
+  @IsBoolean()
+  rework?: boolean;
 
   @ValidateIf((dto: ChangeStatusDto) => dto.action === 'rework')
   @IsString()
