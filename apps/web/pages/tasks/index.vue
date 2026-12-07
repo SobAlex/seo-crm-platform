@@ -43,13 +43,13 @@ const isContractor = computed(() => role.value === 'contractor')
 const createTip = 'Подрядчик работает только с назначенными задачами'
 const canCreate = computed(() => can('task.create') && !hasRole(['contractor']))
 
-// Состояние тулбара: двусторонняя синхронизация с URL-параметрами (?view= ?focus= ?projectId= ?processId= ?status= ?assigneeId= ?search=).
+// Состояние тулбара: двусторонняя синхронизация с URL-параметрами (?view= ?focus= ?projectId= ?processId= ?stageId= ?assigneeId= ?search=).
 const qs = (k: string) => (typeof route.query[k] === 'string' ? (route.query[k] as string) : '')
 const focus = ref<TaskFocus>(isContractor.value ? 'exec' : 'all')
 const mode = ref<'board' | 'list'>('board')
 const project = ref('')
 const direction = ref('')
-const statusFilter = ref<TaskStatus | 'rework' | ''>('')
+const workflowStageFilter = ref('')
 const assignee = ref('')
 const q = ref('')
 const flag = ref<TaskFlag | ''>('')
@@ -58,6 +58,12 @@ const collapsed = ref<TaskStatus[]>(['done'])
 const collapsedParents = ref<Array<number | string>>([])
 const selected = ref<Array<number | string>>([])
 let syncingFromRoute = false
+
+const activeWorkflow = computed(() => workflows.value.find(w => w.id === direction.value) ?? null)
+
+watch(direction, () => {
+  if (!syncingFromRoute) workflowStageFilter.value = ''
+}, { flush: 'sync' })
 
 function readQuery() {
   syncingFromRoute = true
@@ -70,8 +76,7 @@ function readQuery() {
     }
     project.value = qs('projectId') || qs('project')
     direction.value = qs('processId') || qs('direction')
-    const st = qs('status')
-    statusFilter.value = st === 'rework' || STATUSES.some(s => s.id === st) ? (st as TaskStatus | 'rework') : ''
+    workflowStageFilter.value = qs('stageId') || qs('workflowStatusId')
     assignee.value = qs('assigneeId') || qs('executor')
     q.value = qs('search')
     const flagParam = qs('flag') || (isFlag(viewParam) ? viewParam : '')
@@ -90,7 +95,7 @@ function buildQueryFromState(): Record<string, string> {
   if (!isContractor.value && focus.value !== 'all') next.focus = focus.value
   if (project.value) next.projectId = project.value
   if (direction.value) next.processId = direction.value
-  if (statusFilter.value) next.status = statusFilter.value
+  if (direction.value && direction.value !== '__none__' && workflowStageFilter.value) next.stageId = workflowStageFilter.value
   if (pickPeople.value && assignee.value) next.assigneeId = assignee.value
   const search = q.value.trim()
   if (search) next.search = search
@@ -199,7 +204,7 @@ onMounted(async () => {
 watch(focus, v => { try { localStorage.setItem(FOCUS_KEY.value, v) } catch { /* ignore */ } })
 watch(mode, v => { try { localStorage.setItem(MODE_KEY, v) } catch { /* ignore */ } })
 watch(isContractor, c => { if (c) focus.value = 'exec' })
-watch([mode, focus, project, direction, statusFilter, assignee, q, flag, work], syncUrlQuery, { flush: 'post' })
+watch([mode, focus, project, direction, workflowStageFilter, assignee, q, flag, work], syncUrlQuery, { flush: 'post' })
 const { confirm } = useConfirm()
 async function removeTask(task: BoardTask) {
   if (!(await confirm({ title: 'Удалить задачу?', text: task.title, ok: 'Удалить', toast: false }))) return
@@ -231,8 +236,7 @@ function matches(t: BoardTask, f: TaskFocus) {
   if (project.value && t.project !== project.value) return false
   if (direction.value === '__none__' && t.dir) return false
   if (direction.value && direction.value !== '__none__' && t.dir !== direction.value) return false
-  if (statusFilter.value === 'rework' && !(t.status === 'progress' && Boolean(t.returned))) return false
-  if (statusFilter.value && statusFilter.value !== 'rework' && t.status !== statusFilter.value) return false
+  if (activeWorkflow.value && workflowStageFilter.value && t.workflowStatusId !== workflowStageFilter.value) return false
   if (pickPeople.value && assignee.value && t.assignee !== assignee.value && !t.co.includes(assignee.value)) return false
   const needle = q.value.trim().toLowerCase()
   if (needle && !t.title.toLowerCase().includes(needle)) return false
@@ -241,16 +245,6 @@ function matches(t: BoardTask, f: TaskFocus) {
   return true
 }
 const current = computed(() => tasks.value.filter(t => matches(t, focus.value)))
-
-const statusOptions = [
-  { value: '', label: 'Все статусы' },
-  { value: 'planned', label: 'Запланирована' },
-  { value: 'progress', label: 'В работе' },
-  { value: 'review', label: 'На проверке' },
-  { value: 'rework', label: 'На доработке' },
-  { value: 'waiting', label: 'Ждёт клиента' },
-  { value: 'done', label: 'Принята' }
-]
 
 const projectOptions = computed(() => {
   const map = new Map<string, string>()
@@ -263,6 +257,12 @@ const directionOptions = computed(() => [
   { value: '__none__', label: 'Без бизнес-процесса' },
   ...workflows.value.map(w => ({ value: w.id, label: w.name }))
 ])
+const workflowStageOptions = computed(() => {
+  const wf = activeWorkflow.value
+  if (!wf) return []
+  const items = wf.statusItems?.length ? wf.statusItems : []
+  return [{ value: '', label: 'Все этапы' }, ...items.map(s => ({ value: s.id, label: s.name }))]
+})
 const assigneeOptions = computed(() => {
   const map = new Map<string, string>()
   for (const m of membersList.value) map.set(m.id, m.name + (m.id === me.value ? ' (я)' : ''))
@@ -272,6 +272,9 @@ const assigneeOptions = computed(() => {
 watch([workflows, projectsList], () => {
   if (direction.value && direction.value !== '__none__' && workflows.value.length && !workflows.value.some(w => w.id === direction.value)) {
     direction.value = ''
+    workflowStageFilter.value = ''
+  } else if (workflowStageFilter.value && activeWorkflow.value && !(activeWorkflow.value.statusItems ?? []).some(s => s.id === workflowStageFilter.value)) {
+    workflowStageFilter.value = ''
   }
 })
 const assigneeValue = computed({
@@ -289,18 +292,18 @@ const focusOptions = computed(() => [
 ])
 const modeOptions = [{ value: 'board', label: 'Доска' }, { value: 'list', label: 'Список' }]
 
-const dirty = computed(() => !!(project.value || direction.value || statusFilter.value || assignee.value || q.value || flag.value || work.value))
+const dirty = computed(() => !!(project.value || direction.value || workflowStageFilter.value || assignee.value || q.value || flag.value || work.value))
 function resetFilters() {
   project.value = ''
   direction.value = ''
-  statusFilter.value = ''
+  workflowStageFilter.value = ''
   assignee.value = ''
   q.value = ''
   flag.value = ''
   work.value = ''
 }
 
-type SortField = 'title' | 'project' | 'status' | 'assignee' | 'due'
+type SortField = 'title' | 'project' | 'assignee' | 'due'
 const sortBy = ref<SortField | null>(null)
 const sortDir = ref<'asc' | 'desc'>('asc')
 
@@ -316,13 +319,11 @@ function toggleSort(field: SortField) {
   }
 }
 
-const STATUS_RANK = Object.fromEntries(STATUSES.map((s, i) => [s.id, i])) as Record<TaskStatus, number>
 function compareTasks(a: BoardTask, b: BoardTask, field: SortField, dir: 'asc' | 'desc'): number {
   let cmp = 0
   if (field === 'title') cmp = a.title.localeCompare(b.title, 'ru')
   else if (field === 'project') cmp = (a.projectLabel || '').localeCompare(b.projectLabel || '', 'ru')
   else if (field === 'assignee') cmp = displayPersonName(a.assignee, a.assigneeName).localeCompare(displayPersonName(b.assignee, b.assigneeName), 'ru')
-  else if (field === 'status') cmp = STATUS_RANK[a.status] - STATUS_RANK[b.status]
   else if (field === 'due') cmp = (a.due || '9999-12-31').localeCompare(b.due || '9999-12-31')
   return dir === 'asc' ? cmp : -cmp
 }
@@ -332,8 +333,6 @@ const EMPTY: Record<TaskFocus, string> = {
   exec: 'Задач, где вы исполнитель или соисполнитель, по этим фильтрам нет',
   set: 'Задач, которые вы поставили другим, по этим фильтрам нет'
 }
-
-const activeWorkflow = computed(() => workflows.value.find(w => w.id === direction.value) ?? null)
 
 // Доска: колонки статусов или этапов выбранного направления.
 const COL = 'w-[82vw] sm:w-[320px] lg:w-auto lg:min-w-0 shrink-0 snap-start rounded-2xl bg-black/[0.04] p-2 flex flex-col'
@@ -412,7 +411,7 @@ const childrenMap = computed(() => {
         result.push(t)
       }
     }
-    if (sortBy.value && sortBy.value !== 'status') {
+    if (sortBy.value) {
       const field = sortBy.value
       const dir = sortDir.value
       result.sort((a, b) => compareTasks(a, b, field, dir))
@@ -438,11 +437,10 @@ function toggleParent(id: number | string) {
 }
 
 const groups = computed(() => {
-  const orderedStatuses = sortBy.value === 'status' && sortDir.value === 'desc' ? [...STATUSES].reverse() : STATUSES
-  return orderedStatuses
+  return STATUSES
     .map(s => {
       const items = current.value.filter(t => t.status === s.id && !(t.parentId && visibleIds.value.has(t.parentId)))
-      if (sortBy.value && sortBy.value !== 'status') {
+      if (sortBy.value) {
         const field = sortBy.value
         const dir = sortDir.value
         items.sort((a, b) => compareTasks(a, b, field, dir))
@@ -651,8 +649,15 @@ const SEL = 'w-full sm:w-auto'
     <template #filters>
       <div class="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto sm:flex-1 min-w-0">
         <USelect v-model="project" :options="projectOptions" size="xs" aria-label="Проект" :class="SEL" />
-        <USelect v-model="direction" :options="directionOptions" size="xs" aria-label="Направление" :class="SEL" />
-        <USelect v-model="statusFilter" :options="statusOptions" size="xs" aria-label="Статус" :class="SEL" />
+        <USelect v-model="direction" :options="directionOptions" size="xs" aria-label="Бизнес-процесс" :class="SEL" />
+        <USelect
+          v-if="activeWorkflow && workflowStageOptions.length > 1"
+          v-model="workflowStageFilter"
+          :options="workflowStageOptions"
+          size="xs"
+          aria-label="Этап бизнес-процесса"
+          :class="SEL"
+        />
         <AccessGate :allowed="pickPeople" :tip="assigneeTip">
           <USelect v-model="assigneeValue" :options="assigneeOptions" size="xs" aria-label="Исполнитель" :disabled="!pickPeople" :title="pickPeople ? 'Исполнитель' : assigneeTip" :data-deny-tip="pickPeople ? undefined : assigneeTip" :class="SEL" />
         </AccessGate>
@@ -738,13 +743,6 @@ const SEL = 'w-full sm:w-auto'
                     <span v-if="sortBy === 'project'" class="text-accent">{{ sortDir === 'asc' ? '↑' : '↓' }}</span>
                   </button>
                 </th>
-                <th class="px-4 py-3 text-left">Бизнес-процесс и этап</th>
-                <th class="px-4 py-3 text-left">
-                  <button type="button" class="inline-flex items-center gap-1 hover:text-zinc-700 transition uppercase tracking-wider" @click="toggleSort('status')">
-                    <span>Статус</span>
-                    <span v-if="sortBy === 'status'" class="text-accent">{{ sortDir === 'asc' ? '↑' : '↓' }}</span>
-                  </button>
-                </th>
                 <th class="px-4 py-3 text-left">
                   <button type="button" class="inline-flex items-center gap-1 hover:text-zinc-700 transition uppercase tracking-wider" @click="toggleSort('assignee')">
                     <span>Исполнитель</span>
@@ -757,13 +755,12 @@ const SEL = 'w-full sm:w-auto'
                     <span v-if="sortBy === 'due'" class="text-accent">{{ sortDir === 'asc' ? '↑' : '↓' }}</span>
                   </button>
                 </th>
-                <th class="px-4 py-3 text-center">В отчёт</th>
               </tr>
             </thead>
             <tbody>
               <template v-for="g in groups" :key="g.id">
                 <tr class="border-b border-zinc-100">
-                  <td colspan="8" class="bg-zinc-50/80 px-4 py-2 font-semibold text-xs text-zinc-700">
+                  <td colspan="5" class="bg-zinc-50/80 px-4 py-2 font-semibold text-xs text-zinc-700">
                     <button type="button" :aria-expanded="!collapsed.includes(g.id)" class="w-full flex items-center gap-2 text-left hover:text-zinc-900 transition" @click="toggleGroup(g.id)">
                       <span class="inline-flex transition" :class="!collapsed.includes(g.id) && 'rotate-90'">
                         <svg class="w-4 h-4 text-zinc-400 transition" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" /></svg>

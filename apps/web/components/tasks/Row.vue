@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Строка задачи в табличном списке с поддержкой вложенных подзадач и реальных ФИО.
-import { TASK_PROJECTS, displayPersonName, dueOf, isDir, type BoardTask, type DueTone } from '~/types/tasks'
+import { TASK_PROJECTS, displayPersonName, dueOf, stepsOf, type BoardTask, type DueTone } from '~/types/tasks'
 
 const props = withDefaults(defineProps<{
   task: BoardTask
@@ -26,10 +26,24 @@ const TONE: Record<DueTone, string> = {
   soon: 'text-amber-700',
   ok: 'text-zinc-600'
 }
+const NAMED_HEX: Record<string, string> = {
+  sky: '#0ea5e9', indigo: '#6366f1', violet: '#8b5cf6', emerald: '#10b981',
+  teal: '#14b8a6', amber: '#f59e0b', orange: '#f97316', pink: '#ec4899',
+  rose: '#f43f5e', blue: '#3b82f6', cyan: '#06b6d4', slate: '#64748b', zinc: '#71717a'
+}
 
 const dd = computed(() => dueOf(props.task))
-const extra = computed(() => (props.task.status === 'review' && props.task.reviewDays ? props.task.reviewDays + ' дн.' : ''))
 const assigneeLabel = computed(() => displayPersonName(props.task.assignee, props.task.assigneeName))
+const workflowStageLabel = computed(() => {
+  if (props.task.workflowStatusName) return props.task.workflowStatusName
+  if (props.task.stage != null) return stepsOf(props.task)?.[props.task.stage] ?? ''
+  return ''
+})
+const stageDotColor = computed(() => {
+  const raw = props.task.dirColor
+  if (!raw) return ''
+  return raw.startsWith('#') ? raw : (NAMED_HEX[raw] ?? '')
+})
 const TD = 'px-4 py-3.5 text-xs text-ink align-middle'
 </script>
 
@@ -55,6 +69,9 @@ const TD = 'px-4 py-3.5 text-xs text-ink align-middle'
       <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span v-if="isSubtask" class="text-zinc-400 font-medium select-none" aria-hidden="true">↳</span>
         <NuxtLink :to="`/tasks/${task.id}`" class="font-medium hover:underline">{{ task.title }}</NuxtLink>
+        <TasksTags :task="task" :me="me" />
+      </div>
+      <div v-if="(subtaskStats && subtaskStats.total > 0) || workflowStageLabel" class="flex flex-wrap items-center gap-1.5 mt-1">
         <button
           v-if="subtaskStats && subtaskStats.total > 0"
           type="button"
@@ -66,7 +83,13 @@ const TD = 'px-4 py-3.5 text-xs text-ink align-middle'
           <span>↳</span>
           <span>{{ subtaskStats.done }}/{{ subtaskStats.total }}</span>
         </button>
-        <TasksTags :task="task" :me="me" />
+        <span
+          v-if="workflowStageLabel"
+          class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-zinc-100 text-[11px] font-medium text-zinc-600"
+        >
+          <span v-if="stageDotColor" class="w-1.5 h-1.5 rounded-full shrink-0" :style="{ backgroundColor: stageDotColor }" />
+          <span>{{ workflowStageLabel }}</span>
+        </span>
       </div>
       <div v-if="orphanedSubtask && task.parent" class="text-[11px] text-zinc-400 mt-0.5">
         Подзадача от: <NuxtLink :to="`/tasks/${task.parent.id}`" class="hover:text-zinc-600 hover:underline">{{ task.parent.title }}</NuxtLink>
@@ -74,27 +97,11 @@ const TD = 'px-4 py-3.5 text-xs text-ink align-middle'
     </td>
     <td :class="[TD, 'whitespace-nowrap']"><NuxtLink :to="`/tasks?project=${task.project}`" class="hover:underline">{{ task.projectLabel || TASK_PROJECTS[task.project] || 'Проект' }}</NuxtLink></td>
     <td :class="TD">
-      <TasksDirBadge v-if="task.dirName || isDir(task.dir)" :task="task" />
-      <span v-else class="text-zinc-400">—</span>
-    </td>
-    <td :class="[TD, 'whitespace-nowrap']"><TasksStatusChip :status="task.status" :returned="task.returned" :extra="extra" /></td>
-    <td :class="TD">
       <span class="flex items-center gap-2"><TasksAvatars :task="task" /><span class="whitespace-nowrap" :class="assigneeLabel === 'Не назначен' ? 'text-zinc-400' : 'text-ink'">{{ assigneeLabel }}</span><span v-if="task.co.length" class="text-xs text-zinc-500 tabular-nums">+{{ task.co.length }}</span></span>
     </td>
     <td :class="[TD, 'whitespace-nowrap tabular-nums']">
       <div class="font-medium" :class="TONE[dd.tone]">{{ dd.text }}</div>
       <div v-if="dd.sub" class="text-[11px]" :class="TONE[dd.tone]">{{ dd.sub }}</div>
-    </td>
-    <td :class="[TD, 'text-center whitespace-nowrap']">
-      <span
-        v-if="task.report"
-        class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700"
-      >{{ task.reportCommentsCount ? `В отчёте · ${task.reportCommentsCount} комм.` : 'В отчёте' }}</span>
-      <span
-        v-else-if="(task.reportCommentsCount ?? 0) > 0"
-        class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-zinc-100 text-zinc-700"
-      >{{ task.reportCommentsCount }} комм. в отчёт</span>
-      <span v-else class="text-zinc-400">—</span>
     </td>
   </tr>
 </template>
