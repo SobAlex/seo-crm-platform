@@ -115,15 +115,17 @@ export class AnalyticsService {
     };
 
     for (const plan of plans) {
+      if (plan.targetTraffic == null && plan.targetLeads == null && plan.targetTop10 == null) continue;
       const row = ensure(plan.periodMonth);
-      row.planTraffic = plan.targetTraffic;
-      row.planLeads = plan.targetLeads;
+      row.planTraffic = plan.targetTraffic ?? 0;
+      row.planLeads = plan.targetLeads ?? 0;
       row.planTop10 = asNumber(plan.targetTop10);
     }
     for (const fact of facts) {
+      if (fact.factTraffic == null && fact.factLeads == null && fact.factTop10 == null) continue;
       const row = ensure(fact.periodMonth);
-      row.factTraffic = fact.factTraffic;
-      row.factLeads = fact.factLeads;
+      row.factTraffic = fact.factTraffic ?? 0;
+      row.factLeads = fact.factLeads ?? 0;
       row.factTop10 = asNumber(fact.factTop10);
     }
 
@@ -135,11 +137,12 @@ export class AnalyticsService {
     let mode: 'live' | 'fallback' = 'fallback';
     const source = await this.prisma.projectSource.findUnique({ where: { projectId: project.id } });
     if (source?.metrikaCounter && focus) {
+      const stored = facts.find((fact) => monthKey(fact.periodMonth) === focus.key);
       const from = new Date(`${focus.key}-01T00:00:00.000Z`);
       const to = monthEnd(from);
       const [traffic, leads] = await Promise.all([
-        this.metrika.getTraffic(source.metrikaCounter, from, to).catch(() => null),
-        this.metrika.getLeads(source.metrikaCounter, source.goalIds, from, to).catch(() => null),
+        stored?.factTraffic == null ? this.metrika.getTraffic(project.id, source.metrikaCounter, from, to).catch(() => null) : null,
+        stored?.factLeads == null ? this.metrika.getLeads(project.id, source.metrikaCounter, source.goalIds, from, to).catch(() => null) : null,
       ]);
       if (traffic != null) {
         focus.factTraffic = traffic;

@@ -24,6 +24,17 @@ const VALID_SERVICES = new Set<IntegrationService>([
   IntegrationService.AMOCRM,
 ]);
 
+function presentConfig(config: Prisma.JsonValue) {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) return {};
+  const { account, projectIds, projectsCount, apiKeyLast4 } = config;
+  return {
+    ...(typeof account === 'string' && { account }),
+    ...(Array.isArray(projectIds) && { projectIds: projectIds.filter((id): id is string => typeof id === 'string') }),
+    ...(typeof projectsCount === 'number' && { projectsCount }),
+    ...(typeof apiKeyLast4 === 'string' && apiKeyLast4.length === 4 && { apiKeyLast4 }),
+  };
+}
+
 @Controller('api/integrations')
 @UseGuards(JwtAuthGuard)
 export class IntegrationsController {
@@ -39,7 +50,7 @@ export class IntegrationsController {
       id: row.id,
       service: row.serviceType,
       status: row.status,
-      config: row.config ?? {},
+      config: presentConfig(row.config),
       lastSyncedAt: row.lastSyncedAt,
     }));
   }
@@ -74,7 +85,7 @@ export class IntegrationsController {
       id: saved.id,
       service: saved.serviceType,
       status: saved.status,
-      config: saved.config ?? {},
+      config: presentConfig(saved.config),
       lastSyncedAt: saved.lastSyncedAt,
     };
   }

@@ -27,26 +27,26 @@ function isoDay(date: Date): string {
 export class YandexMetrikaDriver implements AnalyticsProvider {
   constructor(private readonly prisma: PrismaService) {}
 
-  async getTraffic(counterId: string, from: Date, to: Date): Promise<number | null> {
-    const token = await this.resolveToken(counterId);
+  async getTraffic(projectId: string, counterId: string, from: Date, to: Date): Promise<number | null> {
+    const token = await this.resolveToken(projectId, counterId);
     if (!token) return null;
     return this.fetchTotals(token, counterId, 'ym:s:visits', from, to);
   }
 
-  async getLeads(counterId: string, goalIds: string[], from: Date, to: Date): Promise<number | null> {
+  async getLeads(projectId: string, counterId: string, goalIds: string[], from: Date, to: Date): Promise<number | null> {
     const goals = goalIds.filter((id) => /^\d+$/.test(id));
     if (!goals.length) return null;
-    const token = await this.resolveToken(counterId);
+    const token = await this.resolveToken(projectId, counterId);
     if (!token) return null;
     const metrics = goals.map((id) => `ym:s:goal${id}reaches`).join(',');
     return this.fetchTotals(token, counterId, metrics, from, to);
   }
 
-  private async resolveToken(counterId: string): Promise<string | null> {
+  private async resolveToken(projectId: string, counterId: string): Promise<string | null> {
     const counter = counterId.trim();
     if (!counter) return null;
     const source = await this.prisma.projectSource.findFirst({
-      where: { metrikaCounter: counter },
+      where: { projectId, metrikaCounter: counter },
       include: { project: { select: { companyId: true } } },
     });
     if (!source) return null;
@@ -58,7 +58,7 @@ export class YandexMetrikaDriver implements AnalyticsProvider {
         },
       },
     });
-    if (!integration || integration.status === IntegrationStatus.DISCONNECTED) return null;
+    if (!integration || integration.status !== IntegrationStatus.CONNECTED) return null;
     return readToken(integration.config);
   }
 
