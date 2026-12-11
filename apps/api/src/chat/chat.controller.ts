@@ -1,11 +1,11 @@
 import { Body, Controller, Get, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
 import { AuthPayload } from '../auth/auth.types';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
 import { ChatService } from './chat.service';
 import { CreateChatMessageDto, CreateGroupRoomDto, DirectRoomDto, UpdateGroupRoomDto } from './dto';
 
 @Controller('api/chat')
-@UseGuards(JwtAuthGuard)
+@UseGuards(WorkspaceAuthGuard)
 export class ChatController {
   constructor(private readonly chat: ChatService) {}
 

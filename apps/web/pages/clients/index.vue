@@ -2,7 +2,7 @@
 // clients.html → Сетка 1 (Registry): фокус «Сотрудничество», поиск, реестр клиентов с брифом и проектами.
 import type { BriefSent, ClientBriefSummary, DirectoryClient } from '~/types/clients'
 
-definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'pm'] })
+definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager'] })
 useHead({ title: 'Клиенты — SEO Control' })
 
 const { can } = useRole()
@@ -81,7 +81,7 @@ const STATUS_MAP: Record<ApiClient['status'], Coop> = { ACTIVE: 'active', PAUSED
 
 async function loadClientsList() {
   try {
-    const rows = await $fetch<ApiClient[]>('/api/clients', { credentials: 'include' })
+    const rows = await crmFetch<ApiClient[]>('/api/clients', { credentials: 'include' })
     clients.value = rows.map(row => ({
       id: row.slug || row.id,
       name: row.name,
@@ -108,7 +108,7 @@ const { confirm } = useConfirm()
 async function removeClient(client: ClientRow) {
   if (!(await confirm({ title: 'Удалить клиента?', text: client.name, ok: 'Удалить', toast: false }))) return
   try {
-    await $fetch(`/api/clients/${client.id}`, { method: 'DELETE', credentials: 'include' })
+    await crmFetch(`/api/clients/${client.id}`, { method: 'DELETE', credentials: 'include' })
     clients.value = clients.value.filter(row => row.id !== client.id)
     notify('Клиент удалён', 'success')
   } catch (error) {
@@ -137,7 +137,7 @@ async function copyBriefLink(c: ClientRow) {
   try { await navigator.clipboard?.writeText(url) } catch { /* ignore */ }
   if (c.brief.id && c.brief.status === 'DRAFT') {
     try {
-      await $fetch(`/api/briefs/${c.brief.id}/send`, { method: 'POST', credentials: 'include' })
+      await crmFetch(`/api/briefs/${c.brief.id}/send`, { method: 'POST', credentials: 'include' })
       c.brief.status = 'SENT'
       c.brief.state = 'sent'
     } catch { /* ignore */ }
@@ -148,7 +148,7 @@ async function copyBriefLink(c: ClientRow) {
 async function createBriefLink(c: ClientRow) {
   if (!can('client.manage')) return
   try {
-    const created = await $fetch<{ id: string; status: 'DRAFT' | 'SENT' | 'COMPLETED'; publicToken: string }>(
+    const created = await crmFetch<{ id: string; status: 'DRAFT' | 'SENT' | 'COMPLETED'; publicToken: string }>(
       `/api/briefs/client/${c.id}`,
       { method: 'POST', credentials: 'include' }
     )

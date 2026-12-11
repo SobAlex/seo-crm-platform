@@ -107,10 +107,10 @@ async function refreshLibrary() {
   const openPlanIds = new Set(plans.value.filter(p => p.open).map(p => p.id))
   try {
     const [typeRows, mapRows, planRows, wfRows] = await Promise.all([
-      $fetch<ApiType[]>('/api/templates/types', { credentials: 'include' }),
-      $fetch<ApiRoadmap[]>('/api/templates/roadmaps', { credentials: 'include' }),
-      $fetch<ApiPlan[]>('/api/templates/plans', { credentials: 'include' }),
-      $fetch<ApiWorkflow[]>('/api/templates/workflows', { credentials: 'include' })
+      crmFetch<ApiType[]>('/api/templates/types', { credentials: 'include' }),
+      crmFetch<ApiRoadmap[]>('/api/templates/roadmaps', { credentials: 'include' }),
+      crmFetch<ApiPlan[]>('/api/templates/plans', { credentials: 'include' }),
+      crmFetch<ApiWorkflow[]>('/api/templates/workflows', { credentials: 'include' })
     ])
     types.value = typeRows.map(row => ({ id: row.id, name: row.name, color: row.color, desc: row.description }))
     roadmaps.value = mapRows.map((row, idx) => ({
@@ -143,7 +143,7 @@ const typeEditOpen = ref(false)
 const editType = ref<ProjectType | null>(null)
 async function onTypeCreated(t: { name: string; desc: string; color: TypeColor }) {
   try {
-    const saved = await $fetch<ApiType>('/api/templates/types', {
+    const saved = await crmFetch<ApiType>('/api/templates/types', {
       method: 'POST', credentials: 'include', body: { name: t.name, description: t.desc, color: t.color }
     })
     types.value.push({ id: saved.id, name: saved.name, color: saved.color || t.color, desc: saved.description })
@@ -158,7 +158,7 @@ function openTypeEdit(t: ProjectType) {
 }
 async function onTypeSaved(t: ProjectType) {
   try {
-    await $fetch(`/api/templates/types/${t.id}`, {
+    await crmFetch(`/api/templates/types/${t.id}`, {
       method: 'PUT', credentials: 'include', body: { name: t.name, description: t.desc, color: t.color }
     })
     typeEditOpen.value = false
@@ -170,7 +170,7 @@ async function onTypeSaved(t: ProjectType) {
 }
 async function removeType(id: string) {
   try {
-    await $fetch(`/api/templates/types/${id}`, { method: 'DELETE', credentials: 'include' })
+    await crmFetch(`/api/templates/types/${id}`, { method: 'DELETE', credentials: 'include' })
     types.value = types.value.filter(t => t.id !== id)
     roadmaps.value = roadmaps.value.filter(r => r.type !== id)
   } catch (error) {
@@ -192,7 +192,7 @@ const target = ref<{
 
 async function duplicateRoadmap(rm: Roadmap) {
   try {
-    const copy = await $fetch<ApiRoadmap>(`/api/templates/roadmaps/${rm.id}/duplicate`, { method: 'POST', credentials: 'include' })
+    const copy = await crmFetch<ApiRoadmap>(`/api/templates/roadmaps/${rm.id}/duplicate`, { method: 'POST', credentials: 'include' })
     const mapped = { ...mapRoadmap(copy, 0), open: true, ring: true }
     roadmaps.value.splice(roadmaps.value.indexOf(rm) + 1, 0, mapped)
     notify(`Создана копия: ${mapped.name}`, 'success')
@@ -207,7 +207,7 @@ function openRoadmapEdit(rm: Roadmap) {
 async function onRoadmapSaved(patch: { type: string; name: string; desc: string }) {
   if (!target.value) return
   try {
-    await $fetch(`/api/templates/roadmaps/${target.value.roadmap.id}`, {
+    await crmFetch(`/api/templates/roadmaps/${target.value.roadmap.id}`, {
       method: 'PUT', credentials: 'include', body: { projectTypeId: patch.type, name: patch.name }
     })
     roadmapEditOpen.value = false
@@ -219,7 +219,7 @@ async function onRoadmapSaved(patch: { type: string; name: string; desc: string 
 }
 async function removeRoadmap(rm: Roadmap) {
   try {
-    await $fetch(`/api/templates/roadmaps/${rm.id}`, { method: 'DELETE', credentials: 'include' })
+    await crmFetch(`/api/templates/roadmaps/${rm.id}`, { method: 'DELETE', credentials: 'include' })
     roadmaps.value = roadmaps.value.filter(r => r.id !== rm.id)
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
@@ -227,7 +227,7 @@ async function removeRoadmap(rm: Roadmap) {
 }
 async function removeDirection(rm: Roadmap, dirId: string) {
   try {
-    await $fetch(`/api/templates/stages/${dirId}`, { method: 'DELETE', credentials: 'include' })
+    await crmFetch(`/api/templates/stages/${dirId}`, { method: 'DELETE', credentials: 'include' })
     rm.directions = rm.directions.filter(d => d.id !== dirId)
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
@@ -235,7 +235,7 @@ async function removeDirection(rm: Roadmap, dirId: string) {
 }
 async function removeWork(rm: Roadmap, dirId: string, workId: string) {
   try {
-    await $fetch(`/api/templates/works/${workId}`, { method: 'DELETE', credentials: 'include' })
+    await crmFetch(`/api/templates/works/${workId}`, { method: 'DELETE', credentials: 'include' })
     const d = rm.directions.find(x => x.id === dirId)
     if (d) d.works = d.works.filter(w => w.id !== workId)
   } catch (error) {
@@ -254,7 +254,7 @@ async function onDirectionAdded(name: string) {
   const roadmap = target.value?.roadmap
   if (!roadmap || !name) return
   try {
-    await $fetch(`/api/templates/roadmaps/${roadmap.id}/stages`, {
+    await crmFetch(`/api/templates/roadmaps/${roadmap.id}/stages`, {
       method: 'POST', credentials: 'include', body: { title: name }
     })
     directionOpen.value = false
@@ -267,7 +267,7 @@ async function onDirectionAdded(name: string) {
 async function onDirectionUpdated(dirId: string, payload: { title: string; sortOrder: number }) {
   if (!target.value?.roadmap) return
   try {
-    await $fetch(`/api/templates/roadmaps/directions/${dirId}`, {
+    await crmFetch(`/api/templates/roadmaps/directions/${dirId}`, {
       method: 'PATCH', credentials: 'include', body: payload
     })
     directionOpen.value = false
@@ -288,7 +288,7 @@ function openWorkEdit(rm: Roadmap, dirId: string, item: RoadmapWork) {
 async function onWorkAdded(dirId: string, work: { title: string; role: 'seo' | 'pm' | 'contractor'; hours: number }) {
   if (!work.title) return
   try {
-    await $fetch(`/api/templates/stages/${dirId}/works`, {
+    await crmFetch(`/api/templates/stages/${dirId}/works`, {
       method: 'POST', credentials: 'include', body: work
     })
     workOpen.value = false
@@ -301,7 +301,7 @@ async function onWorkAdded(dirId: string, work: { title: string; role: 'seo' | '
 async function onWorkUpdated(workId: string, payload: { stageId: string; title: string; role: 'seo' | 'pm' | 'contractor'; hours: number }) {
   if (!target.value?.roadmap) return
   try {
-    await $fetch(`/api/templates/roadmaps/works/${workId}`, {
+    await crmFetch(`/api/templates/roadmaps/works/${workId}`, {
       method: 'PATCH', credentials: 'include', body: payload
     })
     workOpen.value = false
@@ -313,17 +313,17 @@ async function onWorkUpdated(workId: string, payload: { stageId: string; title: 
 }
 async function onRoadmapCreated(rm: { type: string; name: string; desc: string; directions: RoadmapDirection[] }) {
   try {
-    const saved = await $fetch<{ id: string }>('/api/templates/roadmaps', {
+    const saved = await crmFetch<{ id: string }>('/api/templates/roadmaps', {
       method: 'POST', credentials: 'include', body: { projectTypeId: rm.type, name: rm.name }
     })
     const directions: RoadmapDirection[] = []
     for (const direction of rm.directions) {
-      const stage = await $fetch<{ id: string }>(`/api/templates/roadmaps/${saved.id}/stages`, {
+      const stage = await crmFetch<{ id: string }>(`/api/templates/roadmaps/${saved.id}/stages`, {
         method: 'POST', credentials: 'include', body: { title: direction.name }
       })
       const works = []
       for (const work of direction.works) {
-        const created = await $fetch<{ id: string; title: string; role: string; hours: number }>(`/api/templates/stages/${stage.id}/works`, {
+        const created = await crmFetch<{ id: string; title: string; role: string; hours: number }>(`/api/templates/stages/${stage.id}/works`, {
           method: 'POST', credentials: 'include', body: { title: work.title, role: work.role, hours: work.hours }
         })
         works.push({ id: created.id, title: created.title, role: asRole(created.role), hours: created.hours })
@@ -361,7 +361,7 @@ function openWorkflowEdit(wf: ApiWorkflow) {
 }
 async function onWorkflowCreated(payload: { name: string; color: string }) {
   try {
-    await $fetch<ApiWorkflow>('/api/templates/workflows', {
+    await crmFetch<ApiWorkflow>('/api/templates/workflows', {
       method: 'POST', credentials: 'include', body: { name: payload.name, color: payload.color }
     })
     workflowFormOpen.value = false
@@ -374,7 +374,7 @@ async function onWorkflowCreated(payload: { name: string; color: string }) {
 }
 async function onWorkflowUpdated(id: string, payload: { name: string; color: string; sortOrder: number }) {
   try {
-    await $fetch<ApiWorkflow>(`/api/templates/workflows/${id}`, {
+    await crmFetch<ApiWorkflow>(`/api/templates/workflows/${id}`, {
       method: 'PATCH', credentials: 'include', body: payload
     })
     workflowFormOpen.value = false
@@ -387,7 +387,7 @@ async function onWorkflowUpdated(id: string, payload: { name: string; color: str
 }
 async function removeWorkflow(wf: ApiWorkflow) {
   try {
-    await $fetch(`/api/templates/workflows/${wf.id}`, { method: 'DELETE', credentials: 'include' })
+    await crmFetch(`/api/templates/workflows/${wf.id}`, { method: 'DELETE', credentials: 'include' })
     await refreshLibrary()
     notify(`Бизнес-процесс «${wf.name}» удалён`, 'success')
   } catch (error) {
@@ -399,11 +399,11 @@ async function onWorkflowSaved(statuses: string[]) {
   const existing = workflowRows.value.find(w => w.id === workflowTargetId.value || w.name === name)
   try {
     if (existing) {
-      await $fetch<ApiWorkflow>(`/api/templates/workflows/${existing.id}`, {
+      await crmFetch<ApiWorkflow>(`/api/templates/workflows/${existing.id}`, {
         method: 'PUT', credentials: 'include', body: { name: existing.name, statuses }
       })
     } else {
-      await $fetch<ApiWorkflow>('/api/templates/workflows', {
+      await crmFetch<ApiWorkflow>('/api/templates/workflows', {
         method: 'POST', credentials: 'include', body: { name, statuses }
       })
     }
@@ -431,7 +431,7 @@ const editPlan = ref<{ id: string; draft: PlanDraft } | null>(null)
 
 async function duplicatePlan(p: MonthPlan) {
   try {
-    const copy = await $fetch<ApiPlan>(`/api/templates/plans/${p.id}/duplicate`, {
+    const copy = await crmFetch<ApiPlan>(`/api/templates/plans/${p.id}/duplicate`, {
       method: 'POST',
       credentials: 'include'
     })
@@ -450,7 +450,7 @@ async function onPlanSaved(d: PlanDraft) {
   const id = editPlan.value?.id
   if (!id) return
   try {
-    await $fetch<ApiPlan>(`/api/templates/plans/${id}`, {
+    await crmFetch<ApiPlan>(`/api/templates/plans/${id}`, {
       method: 'PUT',
       credentials: 'include',
       body: {
@@ -474,7 +474,7 @@ async function onPlanSaved(d: PlanDraft) {
 }
 async function onPlanCreated(d: PlanDraft) {
   try {
-    const saved = await $fetch<ApiPlan>('/api/templates/plans', {
+    const saved = await crmFetch<ApiPlan>('/api/templates/plans', {
       method: 'POST',
       credentials: 'include',
       body: {
@@ -497,7 +497,7 @@ async function onPlanCreated(d: PlanDraft) {
 }
 async function removePlan(p: MonthPlan) {
   try {
-    await $fetch(`/api/templates/plans/${p.id}`, { method: 'DELETE', credentials: 'include' })
+    await crmFetch(`/api/templates/plans/${p.id}`, { method: 'DELETE', credentials: 'include' })
     plans.value = plans.value.filter(x => x.id !== p.id)
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
@@ -505,7 +505,7 @@ async function removePlan(p: MonthPlan) {
 }
 async function addPlanRow(p: MonthPlan, row: PlanRow) {
   try {
-    const saved = await $fetch<ApiPlanRow>(`/api/templates/plans/${p.id}/items`, {
+    const saved = await crmFetch<ApiPlanRow>(`/api/templates/plans/${p.id}/items`, {
       method: 'POST',
       credentials: 'include',
       body: {
@@ -523,7 +523,7 @@ async function addPlanRow(p: MonthPlan, row: PlanRow) {
 }
 async function removeRow(p: MonthPlan, rowId: string) {
   try {
-    await $fetch(`/api/templates/plan-items/${rowId}`, { method: 'DELETE', credentials: 'include' })
+    await crmFetch(`/api/templates/plan-items/${rowId}`, { method: 'DELETE', credentials: 'include' })
     p.rows = p.rows.filter(r => r.id !== rowId)
   } catch (error) {
     notify(apiErrorMessage(error), 'error')

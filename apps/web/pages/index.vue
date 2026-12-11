@@ -2,7 +2,7 @@
 // index.html → Сетка 1 (Registry): фильтр приёмки в тулбаре, приветствие, «На приёмке» и «Требует внимания».
 import type { HomeSortKey, HomeTask } from '~/types/home'
 
-definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'pm', 'employee'] })
+definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist'] })
 useHead({ title: 'Главная — SEO Control' })
 
 const { can, user, role, roleLabel, isLead, seesWorkspace } = useRole()

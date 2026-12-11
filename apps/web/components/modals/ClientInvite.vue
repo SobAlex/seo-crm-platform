@@ -11,7 +11,7 @@ const emit = defineEmits<{
   invited: [detail: { client: string; email: string; contact: string; projects: string[] }]
 }>()
 
-const { can } = useRole()
+const { can, canGrant } = useRole()
 const notify = useNotify()
 
 const open = computed({
@@ -44,7 +44,6 @@ const form = ref({
 
 const selectedClient = computed(() => clients.value.find(c => c.id === form.value.client))
 const clientOptions = computed(() => clients.value.map(c => ({ value: c.id, label: c.name })))
-const projectList = computed(() => selectedClient.value?.projects ?? [])
 
 function applyClientSelection(c: ApiClientRow | undefined, useExplicitPrefill = false) {
   if (!c) return
@@ -60,7 +59,7 @@ function applyClientSelection(c: ApiClientRow | undefined, useExplicitPrefill = 
 async function loadClients() {
   loading.value = true
   try {
-    const rows = await $fetch<ApiClientRow[]>('/api/clients', { credentials: 'include' })
+    const rows = await crmFetch<ApiClientRow[]>('/api/clients', { credentials: 'include' })
     clients.value = rows
     const match = props.prefillClient
       ? rows.find(c => c.id === props.prefillClient || c.slug === props.prefillClient)
@@ -86,11 +85,8 @@ watch(() => form.value.client, (id, prev) => {
   applyClientSelection(clients.value.find(c => c.id === id), false)
 })
 
-watch(() => form.value.all, (all) => {
-  if (all) form.value.projects = projectList.value.map(p => p.id)
-})
-
 async function submit() {
+  if (pending.value || !form.value.client) return
   const email = form.value.email.trim()
   if (!email) {
     notify('Укажите email контакта', 'error')
@@ -102,16 +98,21 @@ async function submit() {
 
   pending.value = true
   try {
-    await $fetch('/api/invites', {
+    const result = await crmFetch<{ delivery: string; message: string }>('/api/invites', {
       method: 'POST',
       credentials: 'include',
       body: {
         email,
         role: 'client',
+        clientId: form.value.client,
         firstName,
         lastName
       }
     })
+    if (result.delivery !== 'submitted') {
+      notify(result.message, 'error')
+      return
+    }
     emit('invited', {
       client: selectedClient.value?.name ?? '',
       email,
@@ -119,7 +120,7 @@ async function submit() {
       projects: form.value.projects
     })
     open.value = false
-    notify('Приглашение отправлено', 'success')
+    notify(result.message, 'success')
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
   } finally {
@@ -132,9 +133,9 @@ async function submit() {
   <UiSheet
     v-model="open"
     title="Пригласить клиента в портал"
-    subtitle="Клиент получит ссылку для входа и доступ к просмотру результатов, дорожной карты и согласования задач"
+    subtitle="Приглашение связывает аккаунт с выбранной карточкой клиента."
     :submit="pending ? 'Отправка…' : 'Отправить приглашение'"
-    :submit-allowed="can('users.invite') && !pending"
+    :submit-allowed="can('users.invite') && canGrant('client') && !pending"
     :submit-tip="TIP_SYSTEM"
     manual
     @submit="submit"
@@ -149,23 +150,6 @@ async function submit() {
       <UiField label="Имя контакта">
         <UInput v-model="form.contact" placeholder="Сергей Волков" />
       </UiField>
-    </div>
-    <UiField v-if="projectList.length" label="Проекты" hint="Клиент увидит только выбранные проекты — в режиме просмотра">
-      <div class="rounded-2xl border border-zinc-200 p-4 space-y-3">
-        <label class="flex items-start gap-2.5 text-sm cursor-pointer">
-          <input v-model="form.all" type="checkbox" name="all_projects" class="mt-0.5 w-4 h-4 rounded border-zinc-300 accent-accent">
-          <span>Все проекты клиента</span>
-        </label>
-        <div class="border-t border-zinc-100 pt-3 space-y-2">
-          <label v-for="p in projectList" :key="p.id" class="flex items-start gap-2.5 text-sm cursor-pointer" :class="form.all && 'opacity-50'">
-            <input v-model="form.projects" type="checkbox" name="projects" :value="p.id" :disabled="form.all" class="mt-0.5 w-4 h-4 rounded border-zinc-300 accent-accent">
-            <span>{{ p.name }}</span>
-          </label>
-        </div>
-      </div>
-    </UiField>
-    <div class="rounded-2xl bg-zinc-50 px-4 py-3 text-xs text-zinc-600 leading-relaxed">
-      Роль при приглашении: <strong>Клиент</strong> (<code class="text-zinc-700">client</code>) — результаты, дорожная карта, принятые отчёты и задачи на согласовании. Внутренние часы и ставки скрыты.
     </div>
   </UiSheet>
 </template>

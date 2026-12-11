@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Req, UseGuards } from '@nestjs/common';
 import { AuthPayload } from '../auth/auth.types';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
 import {
   CreateWorkflowDto,
   MonthlyPlanDto,
@@ -17,7 +17,7 @@ import {
 import { TemplatesService } from './templates.service';
 
 @Controller('api/templates')
-@UseGuards(JwtAuthGuard)
+@UseGuards(WorkspaceAuthGuard)
 export class TemplatesController {
   constructor(private readonly templates: TemplatesService) {}
 

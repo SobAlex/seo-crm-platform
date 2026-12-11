@@ -6,7 +6,7 @@ import { COMMENTS_KEY, commentDraftToText, esc, fmtCommentTime, fmtH, mapApiComm
 import { API_TO_STATUS, STATUS_NAME, STATUS_TO_API, displayPersonInitials, type TaskStatus, type TaskSubtaskSummary } from '~/types/tasks'
 import { MONTHS } from '~/utils/proto'
 
-definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'pm', 'employee', 'contractor'] })
+definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist', 'contractor'] })
 useHead({ title: 'Задача — SEO Control' })
 
 const auth = useAuth()
@@ -306,7 +306,7 @@ async function onSend(d: CommentDraft) {
   const id = taskApiId()
   if (id && remoteLoaded.value) {
     try {
-      const saved = await $fetch<ApiCommentPayload>(`/api/tasks/${id}/comments`, {
+      const saved = await crmFetch<ApiCommentPayload>(`/api/tasks/${id}/comments`, {
         method: 'POST',
         credentials: 'include',
         body: { text, isInReport: !!d.report, hours: d.hours || undefined, attachments }
@@ -333,7 +333,7 @@ async function onSend(d: CommentDraft) {
     files: d.files, report: d.report, hours: d.hours || undefined
   })
   if (id && text) {
-    void $fetch(`/api/tasks/${id}/comments`, {
+    void crmFetch(`/api/tasks/${id}/comments`, {
       method: 'POST',
       credentials: 'include',
       body: { text, isInReport: !!d.report, hours: d.hours || undefined, attachments }
@@ -624,7 +624,7 @@ async function saveTaskFields() {
   taskSaving.value = true
   try {
     const sameCategory = taskEdit.categoryId === taskMeta.categoryId
-    await $fetch(`/api/tasks/${id}`, {
+    await crmFetch(`/api/tasks/${id}`, {
       method: 'PUT',
       credentials: 'include',
       body: {
@@ -659,7 +659,7 @@ async function quickUpdateWorkflowStatus(stepId: string) {
 
   inlineAttrSaving.value = true
   try {
-    await $fetch(`/api/tasks/${id}`, {
+    await crmFetch(`/api/tasks/${id}`, {
       method: 'PATCH',
       credentials: 'include',
       body: {
@@ -683,7 +683,7 @@ async function quickUpdateAssignee(nextAssigneeId: string) {
   if (!id || !remoteLoaded.value || nextAssigneeId === taskMeta.assigneeId) return
   inlineAttrSaving.value = true
   try {
-    await $fetch(`/api/tasks/${id}`, {
+    await crmFetch(`/api/tasks/${id}`, {
       method: 'PATCH',
       credentials: 'include',
       body: { assigneeId: nextAssigneeId || '' }
@@ -713,7 +713,7 @@ async function quickUpdateDeadline(nextDeadline: string) {
   if (nextDeadline === currentIso) return
   inlineAttrSaving.value = true
   try {
-    await $fetch(`/api/tasks/${id}`, {
+    await crmFetch(`/api/tasks/${id}`, {
       method: 'PATCH',
       credentials: 'include',
       body: { deadline: nextDeadline || '' }
@@ -817,7 +817,7 @@ async function applyLoadedTask(row: ApiTaskDetail) {
 async function reloadTask() {
   const id = taskApiId()
   if (!id || id === 'tsk_gsc') return
-  const row = await $fetch<ApiTaskDetail>(`/api/tasks/${id}`, { credentials: 'include' })
+  const row = await crmFetch<ApiTaskDetail>(`/api/tasks/${id}`, { credentials: 'include' })
   await applyLoadedTask(row)
 }
 
@@ -831,7 +831,7 @@ async function changeTaskStatus(to: TaskStatus, rework = false, reason?: string)
   }
   statusUpdating.value = true
   try {
-    await $fetch(`/api/tasks/${id}/status`, {
+    await crmFetch(`/api/tasks/${id}/status`, {
       method: 'PATCH',
       credentials: 'include',
       body: {
@@ -861,7 +861,7 @@ async function createSubtask() {
   if (!id || !taskMeta.projectId) return
   subtaskSaving.value = true
   try {
-    await $fetch('/api/tasks', {
+    await crmFetch('/api/tasks', {
       method: 'POST',
       credentials: 'include',
       body: {
@@ -897,16 +897,16 @@ onMounted(async () => {
   }
   try {
     const [row, people, wfRows] = await Promise.all([
-      $fetch<ApiTaskDetail>(`/api/tasks/${id}`, { credentials: 'include' }),
-      $fetch<Array<{ id: string; name: string }>>('/api/members', { credentials: 'include' }),
-      $fetch<Array<{ id: string; name: string; statusItems?: { id: string; name: string; isInitial?: boolean }[] }>>('/api/templates/workflows', { credentials: 'include' })
+      crmFetch<ApiTaskDetail>(`/api/tasks/${id}`, { credentials: 'include' }),
+      crmFetch<Array<{ id: string; name: string }>>('/api/members', { credentials: 'include' }),
+      crmFetch<Array<{ id: string; name: string; statusItems?: { id: string; name: string; isInitial?: boolean }[] }>>('/api/templates/workflows', { credentials: 'include' })
     ])
     workflowsList.value = wfRows
     taskAssignees.value = people.map(person => ({ value: person.id, label: person.name }))
     taskCategories.value = [{ value: '', label: '— Без процесса —' }, ...wfRows.map(w => ({ value: w.id, label: w.name }))]
     await applyLoadedTask(row)
     if (row.projectId) {
-      void $fetch<{ members?: Array<{ userId: string; name: string }> }>(`/api/projects/${row.projectId}`, { credentials: 'include' })
+      void crmFetch<{ members?: Array<{ userId: string; name: string }> }>(`/api/projects/${row.projectId}`, { credentials: 'include' })
         .then(prj => {
           projectMembers.value = (prj.members ?? []).map(m => ({ value: m.userId, label: m.name }))
         })

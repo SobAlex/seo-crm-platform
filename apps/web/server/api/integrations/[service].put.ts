@@ -5,6 +5,6 @@ export default defineEventHandler(async (event) => {
   return upstream(`/api/integrations/${service}`, {
     method: 'PUT',
     body: await readBody(event),
-    headers: authCookieHeader(event)
+    headers: bffHeaders(event)
   })
 })

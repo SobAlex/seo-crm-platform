@@ -51,7 +51,7 @@ async function submit() {
   if (!props.item || !planMonth.value || saving.value) return
   saving.value = true
   try {
-    await $fetch(`/api/projects/${props.projectId}/roadmap-items/${props.item.id}/schedule`, {
+    await crmFetch(`/api/projects/${props.projectId}/roadmap-items/${props.item.id}/schedule`, {
       method: 'POST',
       credentials: 'include',
       body: {

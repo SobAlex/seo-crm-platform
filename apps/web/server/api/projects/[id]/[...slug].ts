@@ -11,6 +11,6 @@ export default defineEventHandler(async (event) => {
     method,
     query: getQuery(event),
     body: hasBody ? await readBody(event) : undefined,
-    headers: authCookieHeader(event)
+    headers: bffHeaders(event)
   })
 })

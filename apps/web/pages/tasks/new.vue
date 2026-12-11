@@ -2,7 +2,7 @@
 // task-form.html → Сетка 3 (Form): основное, участники, сроки и оценка.
 import { WORKS } from '~/types/tasks'
 
-definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'pm', 'employee'] })
+definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist'] })
 useHead({ title: 'Создать задачу — SEO Control' })
 
 const { can, user } = useRole()
@@ -18,8 +18,8 @@ const ROADMAP: { group: string; items: { value: string; label: string }[] }[] = 
 
 const ROLE_OPTIONS = [
   { value: 'seo-lead', label: 'Руководитель SEO' },
-  { value: 'pm', label: 'Менеджер проекта' },
-  { value: 'employee', label: 'SEO-специалист' },
+  { value: 'account_manager', label: 'Менеджер проекта' },
+  { value: 'seo_specialist', label: 'SEO-специалист' },
   { value: 'contractor', label: 'Подрядчик' }
 ]
 const CO = ['А. Петров', 'И. Дронов', 'П. Лебедев', 'М. Ким']
@@ -49,7 +49,7 @@ const form = reactive({
   parent: qParent,
   title: '',
   description: '',
-  role: 'employee',
+  role: 'seo_specialist',
   executor: '',
   co: [] as string[],
   acceptor: 'Постановщик — вы',
@@ -80,8 +80,8 @@ async function loadProjectContext(projectId: string) {
     return
   }
   const [stageRes, taskRes] = await Promise.allSettled([
-    $fetch<{ roadmapStages?: { id: string; title: string }[] }>(`/api/projects/${projectId}`, { credentials: 'include' }),
-    $fetch<Array<{ id: string; title: string; parentId?: string | null }>>('/api/tasks', { query: { projectId }, credentials: 'include' })
+    crmFetch<{ roadmapStages?: { id: string; title: string }[] }>(`/api/projects/${projectId}`, { credentials: 'include' }),
+    crmFetch<Array<{ id: string; title: string; parentId?: string | null }>>('/api/tasks', { query: { projectId }, credentials: 'include' })
   ])
   projectStages.value = stageRes.status === 'fulfilled'
     ? (stageRes.value.roadmapStages ?? []).map(s => ({ value: s.id, label: s.title }))
@@ -99,9 +99,9 @@ watch(() => form.project, (id, prev) => {
 onMounted(async () => {
   try {
     const [projectRows, people, wfRows] = await Promise.all([
-      $fetch<Array<{ id: string; name: string }>>('/api/projects', { credentials: 'include' }),
-      $fetch<Array<{ id: string; name: string; role: string }>>('/api/members', { credentials: 'include' }),
-      $fetch<Array<{ id: string; name: string }>>('/api/templates/workflows', { credentials: 'include' })
+      crmFetch<Array<{ id: string; name: string }>>('/api/projects', { credentials: 'include' }),
+      crmFetch<Array<{ id: string; name: string; role: string }>>('/api/members', { credentials: 'include' }),
+      crmFetch<Array<{ id: string; name: string }>>('/api/templates/workflows', { credentials: 'include' })
     ])
     projects.value = projectRows.map(row => ({ value: row.id, label: row.name }))
     members.value = people.map(row => ({ value: row.id, label: `${row.name}` }))
@@ -128,7 +128,7 @@ async function submit() {
   }
   saving.value = true
   try {
-    const saved = await $fetch<{ id: string }>('/api/tasks', {
+    const saved = await crmFetch<{ id: string }>('/api/tasks', {
       method: 'POST',
       credentials: 'include',
       body: {

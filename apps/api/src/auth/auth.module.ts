@@ -1,22 +1,18 @@
-import { Module } from '@nestjs/common';
-import { JwtModule } from '@nestjs/jwt';
-import { PassportModule } from '@nestjs/passport';
+import { Global, Module } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
+import { MailModule } from '../mail/mail.module';
+import { AccountTokensService } from './account-tokens.service';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
-import { JwtAuthGuard } from './jwt-auth.guard';
-import { JwtStrategy } from './jwt.strategy';
+import { BffGuard } from './bff.guard';
+import { SessionService } from './session.service';
+import { WorkspaceAuthGuard } from './workspace-auth.guard';
 
+@Global()
 @Module({
-  imports: [
-    PassportModule.register({ defaultStrategy: 'jwt' }),
-    JwtModule.registerAsync({
-      useFactory: () => ({
-        secret: process.env.JWT_SECRET || 'dev-seo-control-secret',
-      }),
-    }),
-  ],
+  imports: [MailModule],
   controllers: [AuthController],
-  providers: [AuthService, JwtStrategy, JwtAuthGuard],
-  exports: [AuthService, JwtAuthGuard],
+  providers: [AuthService, SessionService, AccountTokensService, WorkspaceAuthGuard, { provide: APP_GUARD, useClass: BffGuard }],
+  exports: [SessionService, AccountTokensService, WorkspaceAuthGuard],
 })
 export class AuthModule {}

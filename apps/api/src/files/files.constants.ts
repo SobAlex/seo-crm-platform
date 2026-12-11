@@ -4,7 +4,7 @@ import { extname, join } from 'node:path';
 export function resolveUploadsDir(): string {
   const cwd = process.cwd();
   const base = existsSync(join(cwd, 'prisma')) ? cwd : join(cwd, 'apps', 'api');
-  const dir = join(base, 'uploads');
+  const dir = process.env.CRM_UPLOADS_DIR || join(base, 'uploads');
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   return dir;
 }

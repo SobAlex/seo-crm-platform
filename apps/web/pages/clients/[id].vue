@@ -3,7 +3,7 @@
 import { clientMono, type ClientBriefSummary, type ClientUpdated } from '~/types/clients'
 import { commentDraftToText, mapApiCommentRow, type ApiCommentPayload, type CommentDraft, type TaskComment } from '~/types/task'
 
-definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'pm'] })
+definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager'] })
 useHead({ title: 'Клиент — SEO Control' })
 
 const { can, user } = useRole()
@@ -63,7 +63,7 @@ async function saveContact() {
       phone: contactForm.value.phone.trim() || undefined
     }
     if (contactEditingId.value) {
-      const saved = await $fetch<{ id: string; name: string; position: string | null; email: string | null; phone: string | null; isPrimary: boolean }>(
+      const saved = await crmFetch<{ id: string; name: string; position: string | null; email: string | null; phone: string | null; isPrimary: boolean }>(
         `/api/clients/${id}/contacts/${contactEditingId.value}`,
         { method: 'PUT', credentials: 'include', body }
       )
@@ -72,7 +72,7 @@ async function saveContact() {
       if (idx >= 0) contacts.value[idx] = next
       notify('Контакт обновлён', 'success')
     } else {
-      const saved = await $fetch<{ id: string; name: string; position: string | null; email: string | null; phone: string | null; isPrimary: boolean }>(
+      const saved = await crmFetch<{ id: string; name: string; position: string | null; email: string | null; phone: string | null; isPrimary: boolean }>(
         `/api/clients/${id}/contacts`,
         { method: 'POST', credentials: 'include', body }
       )
@@ -91,7 +91,7 @@ async function removeContact(contactId: string) {
   const target = contacts.value.find(c => c.id === contactId)
   if (!(await confirm({ title: 'Удалить контакт?', text: target?.name || 'Контакт будет удалён из карточки клиента', ok: 'Удалить', toast: false }))) return
   try {
-    await $fetch(`/api/clients/${route.params.id}/contacts/${contactId}`, { method: 'DELETE', credentials: 'include' })
+    await crmFetch(`/api/clients/${route.params.id}/contacts/${contactId}`, { method: 'DELETE', credentials: 'include' })
     contacts.value = contacts.value.filter(c => c.id !== contactId)
     notify('Контакт удалён', 'success')
     await loadClient()
@@ -115,7 +115,7 @@ async function loadClient() {
   const id = String(route.params.id)
   try { logo.value = localStorage.getItem(`seo_client_logo_${id}`) || '' } catch { /* ignore */ }
   try {
-    const row = await $fetch<{
+    const row = await crmFetch<{
       id: string
       name: string
       inn: string | null
@@ -179,7 +179,7 @@ async function onSendComment(d: CommentDraft) {
   if (!text && !attachments.length) return
   const id = client.value.id || String(route.params.id)
   try {
-    const saved = await $fetch<ApiCommentPayload>(`/api/clients/${id}/comments`, {
+    const saved = await crmFetch<ApiCommentPayload>(`/api/clients/${id}/comments`, {
       method: 'POST',
       credentials: 'include',
       body: { text, attachments }
@@ -217,7 +217,7 @@ async function copyBriefLink() {
   try { await navigator.clipboard?.writeText(briefLink.value) } catch { /* ignore */ }
   if (clientBrief.value.id && clientBrief.value.status === 'DRAFT') {
     try {
-      await $fetch(`/api/briefs/${clientBrief.value.id}/send`, { method: 'POST', credentials: 'include' })
+      await crmFetch(`/api/briefs/${clientBrief.value.id}/send`, { method: 'POST', credentials: 'include' })
       clientBrief.value.status = 'SENT'
       clientBrief.value.state = 'sent'
     } catch { /* ignore */ }
@@ -233,7 +233,7 @@ async function sendBriefByEmail() {
   }
   briefSendingEmail.value = true
   try {
-    const res = await $fetch<{ status: 'DRAFT' | 'SENT' | 'COMPLETED'; sentToEmail: string }>(
+    const res = await crmFetch<{ status: 'DRAFT' | 'SENT' | 'COMPLETED'; sentToEmail: string }>(
       `/api/briefs/${clientBrief.value.id}/send-email`,
       {
         method: 'POST',
@@ -256,7 +256,7 @@ async function createClientBrief() {
   briefCreating.value = true
   try {
     const id = client.value.id || String(route.params.id)
-    const created = await $fetch<{ id: string; status: 'DRAFT' | 'SENT' | 'COMPLETED'; publicToken: string }>(
+    const created = await crmFetch<{ id: string; status: 'DRAFT' | 'SENT' | 'COMPLETED'; publicToken: string }>(
       `/api/briefs/client/${id}`,
       { method: 'POST', credentials: 'include' }
     )
@@ -280,7 +280,7 @@ async function onDocumentsUploaded(files: UploadedFilePayload[]) {
   const id = client.value.id || String(route.params.id)
   for (const uploaded of files) {
     try {
-      const saved = await $fetch<ClientDocRow>(`/api/clients/${id}/documents`, {
+      const saved = await crmFetch<ClientDocRow>(`/api/clients/${id}/documents`, {
         method: 'POST',
         credentials: 'include',
         body: {
@@ -304,7 +304,7 @@ async function removeDoc(docId: string) {
   if (!(await confirm({ title: 'Удалить документ?', text: target?.originalName || target?.title || 'Файл будет удалён без возможности восстановления', ok: 'Удалить', toast: false }))) return
   const id = client.value.id || String(route.params.id)
   try {
-    await $fetch(`/api/clients/${id}/documents/${docId}`, { method: 'DELETE', credentials: 'include' })
+    await crmFetch(`/api/clients/${id}/documents/${docId}`, { method: 'DELETE', credentials: 'include' })
     docs.value = docs.value.filter(d => d.id !== docId)
     notify('Документ удалён', 'success')
   } catch (error) {

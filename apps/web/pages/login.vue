@@ -1,10 +1,9 @@
 <script setup lang="ts">
-// login.html → чистый экран входа. Успешный вход ставит JWT-cookie и открывает проекты.
 definePageMeta({ layout: 'auth' })
 useHead({ title: 'Вход — SEO Control' })
 
-const { login } = useAuth()
-const notify = useNotify()
+const { login, workspaces } = useAuth()
+const route = useRoute()
 
 const form = ref<HTMLFormElement | null>(null)
 const email = ref('')
@@ -14,6 +13,7 @@ const pending = ref(false)
 const error = ref('')
 
 async function submit() {
+  if (pending.value) return
   if (!form.value?.checkValidity()) {
     form.value?.reportValidity()
     return
@@ -22,8 +22,12 @@ async function submit() {
   error.value = ''
   try {
     await login(email.value.trim(), password.value, remember.value)
-    notify('Успешный вход', 'success')
-    await navigateTo('/projects')
+    if (route.query.continue === 'workspace') {
+      await navigateTo('/session/resume', { external: true })
+      return
+    }
+    const companies = await workspaces()
+    await navigateTo(companies.length === 1 ? companies[0]!.href : '/workspaces', { external: companies.length === 1 })
   } catch (err) {
     error.value = apiErrorMessage(err)
   } finally {
@@ -50,7 +54,7 @@ async function submit() {
               <input v-model="remember" type="checkbox" name="remember" class="w-4 h-4 rounded border-zinc-300 accent-accent">
               <span>Запомнить меня</span>
             </label>
-            <a href="#" class="text-sm text-accent hover:underline shrink-0" @click.prevent>Забыли пароль?</a>
+            <NuxtLink to="/forgot-password" class="text-sm text-accent hover:underline shrink-0">Забыли пароль?</NuxtLink>
           </div>
           <p v-if="error" class="text-sm text-red-600" role="alert">{{ error }}</p>
           <UButton type="submit" size="md" block :loading="pending" :disabled="pending" :ui="{ rounded: 'rounded-full' }">Войти</UButton>

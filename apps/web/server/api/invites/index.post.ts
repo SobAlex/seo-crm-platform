@@ -5,6 +5,6 @@ export default defineEventHandler(async (event) => {
   return upstream('/api/invites', {
     method: 'POST',
     body,
-    headers: authCookieHeader(event)
+    headers: bffHeaders(event)
   })
 })

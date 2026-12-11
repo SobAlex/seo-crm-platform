@@ -59,7 +59,7 @@ watch(() => form.value.employee, emp => {
 watch(open, async v => {
   if (!v) return
   try {
-    members.value = await $fetch<ApiMemberRow[]>('/api/members', { credentials: 'include' })
+    members.value = await crmFetch<ApiMemberRow[]>('/api/members', { credentials: 'include' })
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
   }
@@ -103,10 +103,10 @@ async function submit() {
       comment: form.value.comment.trim() || undefined
     }
     if (props.prefill?.id) {
-      await $fetch(`/api/vacations/${props.prefill.id}`, { method: 'PUT', credentials: 'include', body })
+      await crmFetch(`/api/vacations/${props.prefill.id}`, { method: 'PUT', credentials: 'include', body })
       notify('Отпуск обновлён', 'success')
     } else {
-      await $fetch('/api/vacations', { method: 'POST', credentials: 'include', body })
+      await crmFetch('/api/vacations', { method: 'POST', credentials: 'include', body })
       const emp = members.value.find(m => m.id === form.value.employee)
       notify(`Отпуск оформлен${emp ? `: ${shortName(emp.name)}` : ''}`, 'success')
     }

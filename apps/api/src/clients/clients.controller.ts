@@ -1,11 +1,11 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Req, UseGuards } from '@nestjs/common';
 import { AuthPayload } from '../auth/auth.types';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
 import { ClientsService } from './clients.service';
 import { ClientContactDto, ClientDocumentDto, ClientDto, CreateClientCommentDto } from './dto';
 
 @Controller('api/clients')
-@UseGuards(JwtAuthGuard)
+@UseGuards(WorkspaceAuthGuard)
 export class ClientsController {
   constructor(private readonly clients: ClientsService) {}
 

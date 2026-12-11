@@ -1,0 +1,406 @@
+import { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { randomBytes } from 'node:crypto';
+import request from 'supertest';
+import type { App } from 'supertest/types';
+import { AppModule } from '../src/app.module';
+import { challengeFor, digest, workspaceHost } from '../src/auth/auth-config';
+import { requestValidation } from '../src/auth/input-validation';
+import { MailService, type InviteMail } from '../src/mail/mail.service';
+import { PrismaService } from '../src/prisma/prisma.service';
+
+jest.setTimeout(30_000);
+
+const isolation = process.env.CRM_E2E_ISOLATED === '1' ? describe : describe.skip;
+const nonce = randomBytes(5).toString('hex');
+const secret = randomBytes(32).toString('hex');
+const pass = 'Stage6-E2E-credential';
+const mailbox = new Map<string, string>();
+const slug = (name: string) => name + '-' + nonce;
+const email = (name: string) => slug(name) + '@example.test';
+const randomToken = () => randomBytes(32).toString('base64url');
+let smtpWorks = true;
+
+type Tenant = { email: string; slug: string; id: string; userId: string; global: string; workspace: string; host: string };
+
+isolation('Stage 6 authorization against disposable PostgreSQL', () => {
+  let app: INestApplication<App>;
+  let prisma: PrismaService;
+  let a: Tenant;
+  let b: Tenant;
+  let sharedInB: string;
+  const savedEnv = { ...process.env };
+
+  beforeAll(async () => {
+    const db = new URL(process.env.DATABASE_URL ?? '');
+    if (!/^\/(?:stage5_|stage6_)/.test(db.pathname) || !['localhost', '127.0.0.1'].includes(db.hostname)) {
+      throw new Error('Use a disposable local stage6_* database');
+    }
+    Object.assign(process.env, {
+      CRM_BFF_SECRET: secret, CRM_CENTRAL_ORIGIN: 'https://crm.test:3443', CRM_WORKSPACE_ZONE: 'crm.test',
+      CRM_DEPLOYMENT: 'isolated-test', CRM_REGISTRATION_PLAN: 'trial', CRM_TRIAL_VERSION: '1',
+    });
+    const module = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(MailService).useValue({
+        sendAccountLink: (to: string, url: string) => capture(to, url),
+        sendInvite: (to: string, data: InviteMail) => capture(to, data.inviteUrl),
+      }).compile();
+    app = module.createNestApplication({ logger: false });
+    app.useGlobalPipes(requestValidation());
+    await app.init();
+    prisma = app.get(PrismaService);
+    a = await register('alpha');
+    b = await register('beta');
+  }, 30_000);
+
+  afterAll(async () => {
+    await app?.close();
+    process.env = savedEnv;
+  });
+
+  function capture(to: string, url: string) {
+    if (smtpWorks) mailbox.set(to, new URLSearchParams(new URL(url).hash.slice(1)).get('token')!);
+    return Promise.resolve(smtpWorks);
+  }
+
+  function call(method: 'get' | 'post' | 'patch' | 'put' | 'delete', path: string, token = '', host = 'crm.test:3443') {
+    return request(app.getHttpServer())[method](path)
+      .set('x-crm-bff', secret).set('x-crm-host', host)
+      .set('x-crm-session', token).set('x-crm-rate-source', nonce);
+  }
+
+  function begin(address: string, space: string, token = '') {
+    return call('post', '/api/auth/register-company', token)
+      .send({ email: address, slug: space, companyName: 'CRM ' + space, firstName: 'Анна', lastName: 'Тест' });
+  }
+
+  function finish(token: string) {
+    return call('post', '/api/auth/register-confirm').send({ token, password: pass });
+  }
+
+  async function issue(global: string, host: string, returnPath = '/') {
+    const verifier = randomToken();
+    const state = randomToken();
+    const result = await call('post', '/api/auth/workspace-authorize', global)
+      .send({ target: host, state, challenge: challengeFor(verifier), returnPath }).expect(201);
+    const url = new URL(result.body.redirect);
+    return { code: url.searchParams.get('code')!, verifier, state, callback: url.origin + url.pathname };
+  }
+
+  function exchange(host: string, body: Awaited<ReturnType<typeof issue>>) {
+    return call('post', '/api/auth/workspace-exchange', '', host).send(body);
+  }
+
+  async function enter(global: string, host: string) {
+    return (await exchange(host, await issue(global, host)).expect(201)).body.sessionToken as string;
+  }
+
+  async function register(name: string) {
+    const address = email(name);
+    const space = slug(name);
+    await begin(address, space).expect(201);
+    const confirmation = mailbox.get(address)!;
+    const result = await finish(confirmation).expect(201);
+    const global = result.body.sessionToken as string;
+    const host = workspaceHost(space);
+    const workspace = await enter(global, host);
+    const { body } = await call('get', '/api/auth/me', workspace, host).expect(200);
+    return { email: address, slug: space, id: body.companyId, userId: body.id, global, workspace, host };
+  }
+
+  function invite(tenant: Tenant, address: string, role: string, clientId?: string) {
+    return call('post', '/api/invites', tenant.workspace, tenant.host).send({ email: address, role, clientId });
+  }
+
+  function accept(token: string, global?: string) {
+    return call('post', '/api/auth/register-by-invite', global).send(global
+      ? { token } : { token, password: pass, firstName: 'Новый', lastName: 'Участник' });
+  }
+
+  it('uses normalized verified account, one owner and a versioned maximum Trial', async () => {
+    const user = await prisma.user.findUniqueOrThrow({ where: { id: a.userId } });
+    expect(user).toMatchObject({ email: a.email, registrationOrigin: 'SELF_SERVICE' });
+    expect(user.companyCreatedAt && user.emailVerifiedAt).toBeTruthy();
+    const bill = (await call('get', '/api/billing/current', a.workspace, a.host).expect(200)).body;
+    expect(bill).toMatchObject({ planCode: 'trial', planVersion: 1, entitlements: ['ai', 'integrations'],
+      maxProjects: 100, maxMembers: 100, daysLeft: 14, autoRenew: false });
+    expect(await prisma.subscriptionPeriod.count({ where: { subscription: { companyId: a.id } } })).toBe(1);
+    expect((await call('get', '/api/auth/workspaces', a.global)).body).toHaveLength(1);
+    await call('post', '/api/auth/slug-suggestions').send({ companyName: 'Ромашка SEO' }).expect(201)
+      .expect(({ body }) => expect(body.suggestions).toContain('romashka-seo'));
+    await call('post', '/api/auth/slug-suggestions').send({ companyName: 'Admin' }).expect(201)
+      .expect(({ body }) => expect(body.suggestions[0]).toBe('admin-2'));
+    await begin(email('reserved'), 'admin').expect(400);
+    await begin(email('collision'), a.slug).expect(409);
+    await begin(a.email.toUpperCase(), slug('second'), a.global).expect(201);
+    expect(mailbox.has(a.email.toUpperCase())).toBe(false);
+    expect(await prisma.workspaceSlug.count({ where: { slug: slug('second') } })).toBe(0);
+    await call('post', '/api/auth/register-company').send({
+      email: email('tamper'), companyName: 'Ввод', firstName: 'А', lastName: 'Б', slug: slug('tamper'),
+      plan: 'internal-test',
+    }).expect(400);
+  });
+
+  it('rolls competing registrations back and consumes confirmation once', async () => {
+    const address = email('race');
+    const space = slug('race-company');
+    await begin(address, space).expect(201);
+    const raw = mailbox.get(address)!;
+    const results = await Promise.all([finish(raw), finish(raw)]);
+    expect(results.map(r => r.status).sort()).toEqual([201, 400]);
+    expect(await prisma.user.count({ where: { email: address } })).toBe(1);
+    expect(await prisma.subscription.count({ where: { company: { workspaceSlug: { slug: space } } } })).toBe(1);
+
+    const contested = slug('contested');
+    const contenders = [email('contender-one'), email('contender-two')];
+    for (const address of contenders) await begin(address, contested).expect(201);
+    const outcomes = await Promise.all(contenders.map(address => finish(mailbox.get(address)!)));
+    expect(outcomes.map(r => r.status).sort()).toEqual([201, 409]);
+    expect(await prisma.user.count({ where: { email: { in: contenders } } })).toBe(1);
+    expect(await prisma.subscription.count({ where: { company: { workspaceSlug: { slug: contested } } } })).toBe(1);
+
+    const failed = email('rollback');
+    await begin(failed, slug('rollback')).expect(201);
+    process.env.CRM_TRIAL_VERSION = '4000';
+    try {
+      await finish(mailbox.get(failed)!).expect(500);
+      expect(await prisma.user.count({ where: { email: failed } })).toBe(0);
+      expect(await prisma.workspaceSlug.count({ where: { slug: slug('rollback') } })).toBe(0);
+      expect((await prisma.accountEmailToken.findFirstOrThrow({ where: { email: failed } })).usedAt).toBeNull();
+    } finally {
+      process.env.CRM_TRIAL_VERSION = '1';
+    }
+  });
+
+  it('keeps independent roles for an owner invited to another company', async () => {
+    const original = await prisma.user.findUniqueOrThrow({ where: { id: a.userId } });
+    const created = await invite(b, a.email.toUpperCase(), 'pm').expect(201);
+    expect(created.body).toMatchObject({ role: 'account_manager', delivery: 'submitted', email: a.email });
+    expect(created.body).not.toHaveProperty('tokenDigest');
+    const raw = mailbox.get(a.email)!;
+    await accept(raw, b.global).expect(403);
+    await accept(raw, a.global).expect(201);
+    await accept(raw, a.global).expect(404);
+    sharedInB = await enter(a.global, b.host);
+    expect((await call('get', '/api/auth/me', a.workspace, a.host)).body).toMatchObject({ role: 'owner', companyId: a.id });
+    expect((await call('get', '/api/auth/me', sharedInB, b.host)).body).toMatchObject({ role: 'account_manager', companyId: b.id });
+    expect((await call('get', '/api/auth/workspaces', a.global)).body.map((row: { slug: string }) => row.slug).sort())
+      .toEqual([a.slug, b.slug].sort());
+    expect(await prisma.user.findUniqueOrThrow({ where: { id: a.userId } })).toEqual(original);
+    await call('get', '/api/auth/me', sharedInB, a.host).expect(401);
+    await call('get', '/api/auth/me', a.workspace, b.host).expect(401);
+  });
+
+  it('isolates workspace exchange by verifier, state, callback, host, time and single use', async () => {
+    await call('post', '/api/auth/workspace-authorize', b.global).send({
+      target: a.host, challenge: randomToken(), state: randomToken(), returnPath: '/',
+    }).expect(404);
+    await call('get', '/api/auth/workspace-host', '', workspaceHost(slug('unknown'))).expect(404);
+    const flow = await issue(a.global, a.host);
+    await exchange(a.host, { ...flow, state: randomToken() }).expect(401);
+    await exchange(a.host, { ...flow, verifier: randomToken() }).expect(401);
+    await exchange(a.host, { ...flow, callback: 'https://' + b.host + '/session/callback' }).expect(401);
+    await exchange(b.host, flow).expect(401);
+    const uses = await Promise.all([exchange(a.host, flow), exchange(a.host, flow)]);
+    expect(uses.map(row => row.status).sort()).toEqual([201, 401]);
+    const expired = await issue(a.global, a.host);
+    await prisma.workspaceCode.update({ where: { digest: digest(expired.code) }, data: { expiresAt: new Date(0) } });
+    await exchange(a.host, expired).expect(401);
+    await request(app.getHttpServer()).get('/api/projects').set('x-crm-host', a.host)
+      .set('x-forwarded-host', a.host).set('Cookie', 'auth_token=old').expect(404);
+    await call('get', '/api/projects', 'old', a.host).set('Authorization', 'Bearer old').expect(401);
+    await call('post', '/api/auth/dev-switch-role').send({ role: 'owner' }).expect(404);
+  });
+
+  it('applies changes immediately and never restores an old workspace credential', async () => {
+    const lookup = jest.spyOn(prisma.workspaceSession, 'findUnique')
+      .mockRejectedValueOnce(new Error('Membership persistence unavailable'));
+    try {
+      await call('get', '/api/projects', sharedInB, b.host).expect(500)
+        .expect(({ body }) => expect(body).not.toHaveProperty('companyId'));
+    } finally { lookup.mockRestore(); }
+    await call('patch', '/api/members/' + a.userId, b.workspace, b.host).send({ role: 'employee' }).expect(200);
+    expect((await call('get', '/api/auth/me', sharedInB, b.host)).body.role).toBe('seo_specialist');
+    const pending = await issue(a.global, b.host);
+    await call('patch', '/api/members/' + a.userId, b.workspace, b.host).send({ accessState: 'blocked' }).expect(200);
+    await call('get', '/api/auth/me', sharedInB, b.host).expect(401);
+    await call('get', '/api/auth/me', a.workspace, a.host).expect(200);
+    await invite(b, a.email, 'contractor').expect(201);
+    await accept(mailbox.get(a.email)!, a.global).expect(403);
+    await call('patch', '/api/members/' + a.userId, b.workspace, b.host).send({ accessState: 'active' }).expect(200);
+    await exchange(b.host, pending).expect(401);
+    await call('get', '/api/auth/me', sharedInB, b.host).expect(401);
+    sharedInB = await enter(a.global, b.host);
+    expect((await call('get', '/api/auth/me', sharedInB, b.host)).body.role).toBe('seo_specialist');
+  });
+
+  it('revokes old, expired and replaced invites and races a single acceptance', async () => {
+    const address = email('contractor');
+    await invite(a, address, 'contractor').expect(201);
+    const replaced = mailbox.get(address)!;
+    const next = await invite(a, address, 'contractor').expect(201);
+    const revoked = mailbox.get(address)!;
+    await accept(replaced).expect(404);
+    await call('delete', '/api/invites/' + next.body.id, a.workspace, a.host).expect(200);
+    await accept(revoked).expect(404);
+    const expiring = await invite(a, address, 'contractor').expect(201);
+    await prisma.invitation.update({ where: { id: expiring.body.id }, data: { expiresAt: new Date(0) } });
+    await accept(mailbox.get(address)!).expect(404);
+    await invite(a, address, 'contractor').expect(201);
+    const raw = mailbox.get(address)!;
+    const responses = await Promise.all([accept(raw), accept(raw)]);
+    expect(responses.map(row => row.status).sort()).toEqual([201, 404]);
+    const session = responses.find(row => row.status === 201)!.body.sessionToken;
+    const tenant = await enter(session, a.host);
+    await call('get', '/api/tasks/assigned', tenant, a.host).expect(200);
+    await call('get', '/api/projects', tenant, a.host).expect(403);
+    await call('get', '/api/tasks', tenant, a.host).expect(403);
+    const invited = await prisma.user.findUniqueOrThrow({ where: { email: address } });
+    expect(invited.registrationOrigin).toBe('INVITATION');
+    expect(invited.companyCreatedAt).toBeNull();
+    await begin(address, slug('forbidden-company'), session).expect(201);
+    expect(await prisma.workspaceSlug.count({ where: { slug: slug('forbidden-company') } })).toBe(0);
+  });
+
+  it('links independent client cards without leaking access to tenant APIs', async () => {
+    const cards = await Promise.all([a, b].map(tenant =>
+      prisma.client.create({ data: { companyId: tenant.id, name: 'Client ' + tenant.slug } })));
+    const address = email('client');
+    await invite(a, address, 'client', cards[1].id).expect(404);
+    await invite(a, address, 'client').expect(400);
+    await invite(a, address, 'client', cards[0].id).expect(201);
+    const response = await accept(mailbox.get(address)!).expect(201);
+    const userGlobal = response.body.sessionToken;
+    await invite(b, address, 'client', cards[1].id).expect(201);
+    await accept(mailbox.get(address)!, userGlobal).expect(201);
+    const user = await prisma.user.findUniqueOrThrow({ where: { email: address } });
+    const links = await prisma.client.findMany({ where: { portalUserId: user.id }, select: { id: true } });
+    expect(links.map(({ id }) => id).sort()).toEqual(cards.map(({ id }) => id).sort());
+    const aClient = await enter(userGlobal, a.host);
+    const bClient = await enter(userGlobal, b.host);
+    for (const [tenant, client] of [[a, aClient], [b, bClient]] as const) {
+      expect((await call('get', '/api/auth/me', client, tenant.host)).body.role).toBe('client');
+      await call('get', '/api/clients', client, tenant.host).expect(403);
+      await call('get', '/api/reports', client, tenant.host).expect(403);
+      await call('get', '/api/billing/current', client, tenant.host).expect(403);
+    }
+    await call('patch', '/api/members/' + user.id, a.workspace, a.host)
+      .send({ role: 'seo_specialist' }).expect(200);
+    expect((await prisma.client.findUniqueOrThrow({ where: { id: cards[0].id } })).portalUserId).toBeNull();
+    expect((await prisma.client.findUniqueOrThrow({ where: { id: cards[1].id } })).portalUserId).toBe(user.id);
+    await call('patch', '/api/members/' + user.id, a.workspace, a.host)
+      .send({ role: 'client', clientId: cards[1].id }).expect(404);
+    expect((await call('get', '/api/auth/me', aClient, a.host)).body.role).toBe('seo_specialist');
+    await call('patch', '/api/members/' + user.id, a.workspace, a.host)
+      .send({ role: 'client', clientId: cards[0].id }).expect(200);
+    expect((await call('get', '/api/auth/me', aClient, a.host)).body.role).toBe('client');
+    expect(await prisma.subscription.count({ where: { companyId: { in: [a.id, b.id] } } })).toBe(2);
+  });
+
+  it('checks both leadership boundaries, all seven roles and owner transfer', async () => {
+    for (const role of ['seo_head', 'mgr_head'] as const) {
+      const address = email(role.replace('_', '-'));
+      await invite(b, address, role).expect(201);
+      const { body } = await accept(mailbox.get(address)!).expect(201);
+      const tenant = await enter(body.sessionToken, b.host);
+      const profile = (await call('get', '/api/auth/me', tenant, b.host).expect(200)).body;
+      expect(profile.role).toBe(role);
+      const otherRole = role === 'seo_head' ? 'account_manager' : 'seo_specialist';
+      const allowedRole = role === 'seo_head' ? 'seo_specialist' : 'account_manager';
+      await invite({ ...b, workspace: tenant }, email('out-of-scope'), otherRole).expect(403);
+      await invite({ ...b, workspace: tenant }, email('lead-' + allowedRole.replace('_', '-')), allowedRole).expect(201);
+      await call('patch', '/api/members/' + b.userId, tenant, b.host).send({ accessState: 'inactive' }).expect(403);
+      await call('patch', '/api/members/' + profile.id, tenant, b.host).send({ role: 'owner' }).expect(403);
+    }
+    await invite(b, email('unknown-role'), 'toString').expect(400);
+    const blockOwner = () => call('patch', '/api/members/' + b.userId, b.workspace, b.host).send({ isActive: false });
+    const denied = await Promise.all([blockOwner(), blockOwner()]);
+    expect(denied.map(row => row.status)).toEqual([403, 403]);
+    await call('patch', '/api/members/' + b.userId, a.workspace, a.host).send({ role: 'seo_head' }).expect(404);
+    await call('post', '/api/members/transfer-ownership', b.workspace, b.host)
+      .send({ userId: a.userId, previousOwnerRole: 'mgr_head', currentPassword: 'wrong' }).expect(403);
+    const transfer = () => call('post', '/api/members/transfer-ownership', b.workspace, b.host)
+      .send({ userId: a.userId, previousOwnerRole: 'mgr_head', currentPassword: pass });
+    const transfers = await Promise.all([transfer(), transfer()]);
+    expect(transfers.map(row => row.status).sort()).toEqual([201, 403]);
+    expect(await prisma.companyMember.count({ where: { companyId: b.id, role: 'owner', isActive: true } })).toBe(1);
+    expect((await call('get', '/api/auth/me', sharedInB, b.host)).body.role).toBe('owner');
+  });
+
+  it('keeps the internal plan unlimited and session lifetimes independent', async () => {
+    delete process.env.CRM_DEPLOYMENT;
+    process.env.CRM_REGISTRATION_PLAN = 'internal-test';
+    const address = email('misconfigured');
+    await begin(address, slug('misconfigured')).expect(201);
+    await finish(mailbox.get(address)!).expect(500);
+    expect(await prisma.user.count({ where: { email: address } })).toBe(0);
+    process.env.CRM_DEPLOYMENT = 'isolated-test';
+    try {
+      const internal = await register('internal');
+      await call('get', '/api/billing/current', internal.workspace, internal.host).expect(200).expect(({ body }) =>
+        expect(body).toMatchObject({ planCode: 'internal-test', maxProjects: null, maxMembers: null,
+          expiresAt: null, daysLeft: null, entitlements: ['ai', 'integrations'] }));
+      const globalRow = await prisma.globalSession.findUniqueOrThrow({ where: { digest: digest(internal.global) } });
+      expect(globalRow.expiresAt.getTime() - globalRow.createdAt.getTime()).toBe(7 * 24 * 60 * 60 * 1000);
+      await prisma.workspaceSession.update({ where: { digest: digest(internal.workspace) }, data: { seenAt: new Date(0) } });
+      await call('get', '/api/auth/me', internal.workspace, internal.host).expect(401);
+      await call('get', '/api/auth/me', internal.global).expect(200);
+      await prisma.subscription.update({ where: { companyId: internal.id }, data: {
+        startsAt: new Date('2025-01-01'), expiresAt: new Date('2025-01-02'), maxProjects: 0, maxMembers: 0,
+        pricingPlanVersionId: null,
+      } });
+      const fresh = await enter(internal.global, internal.host);
+      await call('get', '/api/billing/current', fresh, internal.host).expect(200).expect(({ body }) =>
+        expect(body).toMatchObject({ status: 'EXPIRED', maxProjects: 0, maxMembers: 0 }));
+      expect(await prisma.subscriptionPeriod.count({ where: { subscription: { companyId: internal.id } } })).toBe(2);
+    } finally { process.env.CRM_REGISTRATION_PLAN = 'trial'; }
+  });
+
+  it('keeps global identity independent of memberships and revokes only the current device on logout', async () => {
+    const device = (await call('post', '/api/auth/login').send({ email: a.email, password: pass }).expect(201)).body.sessionToken;
+    expect((await call('get', '/api/auth/sessions', device).expect(200)).body.length).toBeGreaterThanOrEqual(2);
+    await call('post', '/api/auth/logout', a.workspace, a.host).expect(201);
+    await call('get', '/api/auth/me', a.global).expect(401);
+    await call('get', '/api/auth/me', sharedInB, b.host).expect(401);
+    await call('get', '/api/auth/me', device).expect(200);
+    const emptyAddress = email('without-membership');
+    const existing = await prisma.user.findUniqueOrThrow({ where: { id: a.userId } });
+    await prisma.user.create({ data: { email: emptyAddress, passwordHash: existing.passwordHash, firstName: 'No', lastName: 'Workspace' } });
+    const emptyGlobal = (await call('post', '/api/auth/login').send({ email: emptyAddress, password: pass }).expect(201)).body.sessionToken;
+    await call('get', '/api/auth/workspaces', emptyGlobal).expect(200).expect([]);
+  });
+
+  it('updates global profile, confirms an email change and resets password with neutral recovery responses', async () => {
+    const device = (await call('post', '/api/auth/login').send({ email: b.email, password: pass }).expect(201)).body.sessionToken;
+    await call('put', '/api/auth/profile', device).send({ firstName: 'Глобальное имя' }).expect(200);
+    await call('put', '/api/auth/profile', device).send({ role: 'owner', plan: 'internal-test' }).expect(400);
+    const replacement = email('updated-email');
+    await call('post', '/api/auth/email-change', device).send({ email: replacement, currentPassword: pass }).expect(201);
+    await call('post', '/api/auth/email-confirm', device).send({ token: mailbox.get(replacement) }).expect(201);
+    await call('get', '/api/auth/me', device).expect(401);
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: b.userId } })).companyCreatedAt).toBeTruthy();
+    const account = (await call('post', '/api/auth/login').send({ email: replacement, password: pass }).expect(201)).body.sessionToken;
+
+    const response = await call('post', '/api/auth/forgot-password').send({ email: replacement }).expect(201);
+    const other = await call('post', '/api/auth/forgot-password').send({ email: email('nobody') }).expect(201);
+    expect(response.body).toEqual(other.body);
+    const stale = mailbox.get(replacement)!;
+    smtpWorks = false;
+    try {
+      const failure = await call('post', '/api/auth/forgot-password').send({ email: replacement }).expect(201);
+      expect(failure.body).toEqual(other.body);
+      expect(mailbox.get(replacement)).toBe(stale);
+    } finally { smtpWorks = true; }
+    await call('post', '/api/auth/reset-password').send({ token: stale, password: pass }).expect(400);
+    await call('post', '/api/auth/forgot-password').send({ email: replacement }).expect(201);
+    const expiring = mailbox.get(replacement)!;
+    await prisma.accountEmailToken.update({ where: { digest: digest(expiring) }, data: { expiresAt: new Date(0) } });
+    await call('post', '/api/auth/reset-password').send({ token: expiring, password: pass }).expect(400);
+    await call('post', '/api/auth/forgot-password').send({ email: replacement }).expect(201);
+    const latest = mailbox.get(replacement)!;
+    await call('post', '/api/auth/reset-password').send({ token: latest, password: pass + '-reset' }).expect(201);
+    await call('post', '/api/auth/reset-password').send({ token: latest, password: pass }).expect(400);
+    await call('get', '/api/auth/me', account).expect(401);
+    await call('post', '/api/auth/login').send({ email: replacement, password: pass + '-reset' }).expect(201);
+  });
+});

@@ -44,7 +44,7 @@ const list = ref<HTMLElement | null>(null)
 async function loadBrief() {
   loading.value = true
   try {
-    const res = await $fetch<{
+    const res = await crmFetch<{
       id: string
       title: string
       questions: { id: string; question: string; description: string; fieldType: string; options: string[]; isRequired: boolean }[]
@@ -120,7 +120,7 @@ async function saveBrief() {
   }
   saving.value = true
   try {
-    const saved = await $fetch<{
+    const saved = await crmFetch<{
       title: string
       questions: { id: string; question: string; description: string; fieldType: string; options: string[]; isRequired: boolean }[]
     }>('/api/templates/brief', {

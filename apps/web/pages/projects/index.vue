@@ -3,7 +3,7 @@
 import { MONTHS_SHORT } from '~/constants/directory'
 import type { MetricSeries } from '~/types/ui'
 
-definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'pm', 'employee'] })
+definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist'] })
 useHead({ title: 'Проекты — SEO Control' })
 
 const { can } = useRole()
@@ -349,7 +349,7 @@ async function loadOverview() {
       if (chartFromMonth.value) query.fromMonth = chartFromMonth.value
       if (chartToMonth.value) query.toMonth = chartToMonth.value
     }
-    const data = await $fetch<OverviewPayload>('/api/projects/analytics/overview', {
+    const data = await crmFetch<OverviewPayload>('/api/projects/analytics/overview', {
       query,
       credentials: 'include'
     })
@@ -361,7 +361,7 @@ async function loadOverview() {
 
 async function loadProjects() {
   try {
-    const list = await $fetch<ApiProjectListItem[]>('/api/projects', {
+    const list = await crmFetch<ApiProjectListItem[]>('/api/projects', {
       query: { kpiMonth: kpiMonth.value, scope: apiScope.value },
       credentials: 'include'
     })

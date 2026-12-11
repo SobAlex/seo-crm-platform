@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Карточка участника компании: загрузка, роль, отдел, норма, ставка (сохраняется в PostgreSQL via PATCH /api/members/:id).
-import type { Role } from '@crm/access'
+import { canDeactivateRole, isRole, type Role } from '@crm/access'
 
 export interface EmployeeModalMember {
   id: string
@@ -13,6 +13,8 @@ export interface EmployeeModalMember {
   monthlyHoursQuota: number
   projects: { id: string; name: string }[]
   spentHours: number
+  clientId?: string | null
+  accessState: 'active' | 'inactive' | 'blocked'
 }
 
 const props = defineProps<{
@@ -24,7 +26,8 @@ const emit = defineEmits<{
   saved: []
 }>()
 
-const { can } = useRole()
+const { can, role, canGrant } = useRole()
+const auth = useAuth()
 const notify = useNotify()
 const { confirm } = useConfirm()
 
@@ -49,24 +52,13 @@ const DEPT_OPTIONS = [
   { value: '—', label: 'Без отдела' }
 ]
 
-const TO_ACCESS_ROLE: Record<string, Role> = {
-  owner: 'owner',
-  seo_head: 'seo_head',
-  mgr_head: 'mgr_head',
-  pm: 'account_manager',
-  account_manager: 'account_manager',
-  employee: 'seo_specialist',
-  seo_specialist: 'seo_specialist',
-  contractor: 'contractor',
-  client: 'client'
-}
-
 const p = computed(() => props.member ?? {
   id: '',
   name: 'Сотрудник',
   email: '',
   phone: '',
-  role: 'employee',
+  role: '',
+  accessState: 'inactive' as const,
   department: 'SEO',
   hourlyRate: null,
   monthlyHoursQuota: 160,
@@ -78,40 +70,57 @@ const initials = computed(() => p.value.name.split(' ').map(s => s[0]).join('').
 const cap = computed(() => p.value.monthlyHoursQuota || 160)
 const barWidth = computed(() => Math.min(100, Math.round((p.value.spentHours / cap.value) * 100)) + '%')
 const isOwnerSeat = computed(() => p.value.role === 'owner')
-const canChange = computed(() => can('users.assign_role'))
+const canEdit = computed(() => {
+  const target = p.value.role
+  return isRole(target) && canGrant(target) && p.value.id !== auth.user.value?.id
+})
+const canChange = computed(() => canEdit.value && can('users.assign_role'))
+const canManageAccess = computed(() => isRole(p.value.role) && can('users.deactivate') && canDeactivateRole(role.value, p.value.role))
 
 const ROLE_TIP = 'Только владелец компании может менять роли сотрудников'
-const BLOCK_TIP = 'Блокировка участников доступна только владельцу компании'
 
-const form = ref({ role: 'seo_specialist' as Role, dept: 'SEO', week: '40', rate: '' })
+const form = ref({ role: '' as Role | '', dept: 'SEO', week: '40', rate: '', clientId: '' })
 const saving = ref(false)
 watch(open, v => {
   if (!v || !props.member) return
   const m = props.member
   form.value = {
-    role: TO_ACCESS_ROLE[m.role] ?? 'seo_specialist',
+    role: isRole(m.role) ? m.role : '',
     dept: m.department === 'Менеджеры' ? 'Аккаунтинг' : (m.department || 'SEO'),
     week: String(Math.max(1, Math.round((m.monthlyHoursQuota || 160) / 4))),
-    rate: m.hourlyRate != null ? String(m.hourlyRate) : ''
+    rate: m.hourlyRate != null ? String(m.hourlyRate) : '',
+    clientId: m.clientId ?? ''
   }
 }, { immediate: true })
 
+const cardOptions = ref<{ value: string; label: string }[]>([])
+const loadingCards = ref(false)
+watch(() => open.value && canChange.value && form.value.role === 'client', async (wanted) => {
+  if (!wanted) return
+  loadingCards.value = true
+  try {
+    const cards = await crmFetch<{ id: string; name: string }[]>('/api/clients')
+    cardOptions.value = cards.map(card => ({ value: card.id, label: card.name }))
+  } catch (err) { notify(apiErrorMessage(err), 'error') } finally { loadingCards.value = false }
+})
+
 async function submit() {
-  if (!props.member) return
+  if (!props.member || saving.value || !canEdit.value) return
   saving.value = true
   try {
     const quota = Math.max(4, (Number(form.value.week) || 40) * 4)
-    const body: Record<string, unknown> = {
-      department: form.value.dept,
-      monthlyHoursQuota: quota
-    }
+    const body: Record<string, unknown> = { department: form.value.dept }
     if (!isOwnerSeat.value && form.value.role !== 'owner' && canChange.value) {
       body.role = form.value.role
     }
-    if (can('finance.cost.view') && form.value.rate !== '') {
-      body.hourlyRate = Number(form.value.rate)
+    if (canChange.value && form.value.role === 'client' && form.value.clientId !== p.value.clientId && form.value.clientId) {
+      body.clientId = form.value.clientId
     }
-    await $fetch(`/api/members/${props.member.id}`, {
+    if (can('finance.cost.view') && p.value.role !== 'client' && form.value.role !== 'client') {
+      body.monthlyHoursQuota = quota
+      body.hourlyRate = form.value.rate ? Number(form.value.rate) : null
+    }
+    await crmFetch(`/api/members/${props.member.id}`, {
       method: 'PATCH',
       credentials: 'include',
       body
@@ -126,30 +135,26 @@ async function submit() {
   }
 }
 
-async function block() {
-  if (!props.member) return
-  if (!(await confirm({
-    title: `Заблокировать участника ${props.member.name}?`,
-    text: 'Участник потеряет доступ к рабочему пространству.',
-    ok: 'Подтвердить'
-  }))) return
+async function changeAccess(state: EmployeeModalMember['accessState']) {
+  if (!props.member || saving.value || !canManageAccess.value) return
+  const labels = { active: 'Восстановить доступ', blocked: 'Заблокировать участника', inactive: 'Деактивировать участника' }
+  if (!await confirm({ title: labels[state] + '?', text: props.member.name, ok: 'Подтвердить' })) return
+  saving.value = true
   try {
-    await $fetch(`/api/members/${props.member.id}`, {
-      method: 'PATCH',
-      credentials: 'include',
-      body: { isActive: false }
-    })
-    open.value = false
+    await crmFetch(`/api/members/${props.member.id}`, { method: 'PATCH', body: { accessState: state } })
     emit('saved')
-    notify('Участник заблокирован', 'success')
+    open.value = false
+    notify('Состояние доступа обновлено', 'success')
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
+  } finally {
+    saving.value = false
   }
 }
 </script>
 
 <template>
-  <UiSheet v-model="open" :title="p.name" subtitle="Карточка участника компании" :submit="saving ? 'Сохранение…' : 'Сохранить'" :submit-allowed="!saving" manual @submit="submit">
+  <UiSheet v-model="open" :title="p.name" subtitle="Карточка участника компании" :submit="saving ? 'Сохранение…' : 'Сохранить'" :submit-allowed="!saving && canEdit" manual @submit="submit">
     <div class="flex items-center gap-3">
       <span class="w-11 h-11 rounded-full bg-zinc-900 text-white text-xs font-semibold flex items-center justify-center shrink-0">{{ initials }}</span>
       <div class="min-w-0">
@@ -175,10 +180,13 @@ async function block() {
       </AccessGate>
       <p class="text-[11px] text-zinc-400 mt-1">{{ isOwnerSeat ? 'Владелец компании один — роль изменить нельзя.' : 'Роль определяет доступ к разделам, финансам и клиентским отчётам.' }}</p>
     </div>
+    <UiField v-if="canChange && form.role === 'client'" label="Клиентская карточка">
+      <USelect v-model="form.clientId" :options="cardOptions" placeholder="Выберите карточку" :disabled="loadingCards" :required="p.role !== 'client'" />
+    </UiField>
     <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-      <UiField label="Отдел"><USelect v-model="form.dept" :options="DEPT_OPTIONS" /></UiField>
-      <UiField label="Часов в неделю" req><UInput v-model="form.week" type="number" min="1" max="60" required /></UiField>
-      <UiField v-if="can('finance.cost.view')" label="Ставка, ₽/ч"><UInput v-model="form.rate" type="number" min="0" step="100" /></UiField>
+      <UiField label="Отдел"><USelect v-model="form.dept" :options="DEPT_OPTIONS" :disabled="!canEdit" /></UiField>
+      <UiField v-if="can('finance.cost.view') && p.role !== 'client'" label="Часов в неделю" req><UInput v-model="form.week" type="number" min="1" max="60" required /></UiField>
+      <UiField v-if="can('finance.cost.view') && p.role !== 'client'" label="Ставка, ₽/ч"><UInput v-model="form.rate" type="number" min="0" step="100" /></UiField>
     </div>
     <UiField label="Проекты">
       <div class="flex flex-wrap gap-1.5">
@@ -186,10 +194,10 @@ async function block() {
         <span v-if="!p.projects.length" class="text-xs text-zinc-500">Нет назначенных проектов</span>
       </div>
     </UiField>
-    <div v-if="!isOwnerSeat" class="pt-2 border-t border-zinc-100 flex justify-end">
-      <AccessGate :allowed="can('users.deactivate')" :tip="BLOCK_TIP">
-        <button type="button" :disabled="!can('users.deactivate')" :data-deny-tip="can('users.deactivate') ? undefined : BLOCK_TIP" class="h-9 px-4 rounded-full bg-white border border-red-200 text-xs font-medium text-red-600 hover:bg-red-50 transition disabled:opacity-50 disabled:cursor-not-allowed" @click="block">Заблокировать</button>
-      </AccessGate>
+    <div v-if="canManageAccess" class="pt-2 border-t border-zinc-100 flex flex-wrap gap-2 justify-end">
+      <UButton v-if="p.accessState !== 'active'" color="white" :disabled="saving" @click="changeAccess('active')">Восстановить доступ</UButton>
+      <UButton v-if="p.accessState === 'active'" color="white" :disabled="saving" @click="changeAccess('inactive')">Деактивировать</UButton>
+      <UButton v-if="p.accessState !== 'blocked'" color="red" variant="outline" :disabled="saving" @click="changeAccess('blocked')">Заблокировать</UButton>
     </div>
   </UiSheet>
 </template>

@@ -54,7 +54,7 @@ async function submit() {
   }
   saving.value = true
   try {
-    await $fetch(`/api/projects/${props.projectId}/roadmap-items`, {
+    await crmFetch(`/api/projects/${props.projectId}/roadmap-items`, {
       method: 'POST',
       credentials: 'include',
       body: {

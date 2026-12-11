@@ -7,7 +7,7 @@ import type { ReportChartData } from '~/types/reports'
 import { renderSafeMessageHtml } from '~/types/task'
 
 definePageMeta({
-  roles: ['owner', 'seo_head', 'mgr_head', 'pm', 'employee', 'client'],
+  roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist', 'client'],
   middleware: [(to) => {
     const role = useCookie<string>('seo_role').value
     const client = to.query.view === 'client' || to.query.print === '1' || role === 'client'
@@ -142,7 +142,7 @@ const charts = computed<Record<KpiKey, ReportChartData>>(() => {
 
 async function loadReport() {
   try {
-    const data = await $fetch<ApiReportDetail>(`/api/reports/${route.params.id}`, { credentials: 'include' })
+    const data = await crmFetch<ApiReportDetail>(`/api/reports/${route.params.id}`, { credentials: 'include' })
     report.value = data
     editTitle.value = data.title
     editSummary.value = data.summaryText || ''
@@ -163,7 +163,7 @@ async function saveReport() {
   if (!report.value) return
   saving.value = true
   try {
-    const updated = await $fetch<ApiReportDetail>(`/api/reports/${report.value.id}`, {
+    const updated = await crmFetch<ApiReportDetail>(`/api/reports/${report.value.id}`, {
       method: 'PUT',
       credentials: 'include',
       body: {
@@ -184,7 +184,7 @@ async function saveReport() {
 async function moveStatus(status: 'ON_REVIEW' | 'SENT') {
   if (!report.value) return
   try {
-    await $fetch(`/api/reports/${report.value.id}/status`, {
+    await crmFetch(`/api/reports/${report.value.id}/status`, {
       method: 'PUT',
       credentials: 'include',
       body: { status }

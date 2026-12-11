@@ -7,7 +7,7 @@ import {
   type BoardTask, type DirId, type TaskFlag, type TaskFocus, type TaskStatus, type TaskSubtaskSummary
 } from '~/types/tasks'
 
-definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'pm', 'employee', 'contractor'] })
+definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist', 'contractor'] })
 useHead({ title: 'Задачи — SEO Control' })
 
 const auth = useAuth()
@@ -129,7 +129,7 @@ onMounted(async () => {
   } catch { /* ignore */ }
   try {
     const [rows, wfRows, prjRows, memRows] = await Promise.all([
-      $fetch<Array<{
+      crmFetch<Array<{
         id: string
         title: string
         projectId: string
@@ -155,9 +155,9 @@ onMounted(async () => {
         actualHours?: number
         reviewComment?: string | null
       }>>('/api/tasks', { credentials: 'include' }),
-      $fetch<WorkflowCategoryItem[]>('/api/templates/workflows', { credentials: 'include' }),
-      $fetch<Array<{ id: string; name: string }>>('/api/projects', { credentials: 'include' }),
-      $fetch<Array<{ id: string; name: string }>>('/api/members', { credentials: 'include' })
+      crmFetch<WorkflowCategoryItem[]>('/api/templates/workflows', { credentials: 'include' }),
+      crmFetch<Array<{ id: string; name: string }>>('/api/projects', { credentials: 'include' }),
+      crmFetch<Array<{ id: string; name: string }>>('/api/members', { credentials: 'include' })
     ])
     workflows.value = wfRows
     projectsList.value = prjRows
@@ -209,7 +209,7 @@ const { confirm } = useConfirm()
 async function removeTask(task: BoardTask) {
   if (!(await confirm({ title: 'Удалить задачу?', text: task.title, ok: 'Удалить', toast: false }))) return
   try {
-    await $fetch(`/api/tasks/${task.id}`, { method: 'DELETE', credentials: 'include' })
+    await crmFetch(`/api/tasks/${task.id}`, { method: 'DELETE', credentials: 'include' })
     tasks.value = tasks.value.filter(row => row.id !== task.id)
     notify('Задача удалена', 'success')
   } catch (error) {
@@ -500,7 +500,7 @@ async function moveGlobal(t: BoardTask, to: TaskStatus, quiet = false): Promise<
 
   try {
     if (typeof t.id === 'string' && t.id) {
-      await $fetch(`/api/tasks/${t.id}/status`, {
+      await crmFetch(`/api/tasks/${t.id}/status`, {
         method: 'PATCH',
         credentials: 'include',
         body: { status: STATUS_TO_API[to] }
@@ -531,7 +531,7 @@ function moveWorkflowStage(t: BoardTask, statusId: string) {
   if (!st || t.workflowStatusId === st.id) return
   t.workflowStatusId = st.id
   t.workflowStatusName = st.name
-  void $fetch(`/api/tasks/${t.id}`, {
+  void crmFetch(`/api/tasks/${t.id}`, {
     method: 'PUT',
     credentials: 'include',
     body: { categoryId: wf.id, workflowStatusId: st.id }

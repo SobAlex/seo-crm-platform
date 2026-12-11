@@ -55,11 +55,11 @@ function storedKpis(value: unknown): string[] {
 async function load() {
   try {
     const [clientRows, typeRows, mapRows, people, project] = await Promise.all([
-      $fetch<Array<{ id: string; name: string; contactPerson: string; email: string }>>('/api/clients', { credentials: 'include' }),
-      $fetch<Array<{ id: string; name: string }>>('/api/templates/types', { credentials: 'include' }),
-      $fetch<Array<{ id: string; name: string; type: string }>>('/api/templates/roadmaps', { credentials: 'include' }),
-      $fetch<Array<{ id: string; name: string; role: string }>>('/api/members', { credentials: 'include' }),
-      $fetch<{ name: string; domain: string | null; status: string; monthlyBudget: number | null; ratePerHour: number | null; monthlyHoursLimit: number | null; targetKpis: unknown; pmId: string | null; seoId: string | null; roadmapTemplateId: string | null; client: { id: string } | null; projectType: { id: string } | null; plan: { targetTraffic: number; targetLeads: number } | null; startDate: string | null }>(`/api/projects/${route.params.id}`, { credentials: 'include' })
+      crmFetch<Array<{ id: string; name: string; contactPerson: string; email: string }>>('/api/clients', { credentials: 'include' }),
+      crmFetch<Array<{ id: string; name: string }>>('/api/templates/types', { credentials: 'include' }),
+      crmFetch<Array<{ id: string; name: string; type: string }>>('/api/templates/roadmaps', { credentials: 'include' }),
+      crmFetch<Array<{ id: string; name: string; role: string }>>('/api/members', { credentials: 'include' }),
+      crmFetch<{ name: string; domain: string | null; status: string; monthlyBudget: number | null; ratePerHour: number | null; monthlyHoursLimit: number | null; targetKpis: unknown; pmId: string | null; seoId: string | null; roadmapTemplateId: string | null; client: { id: string } | null; projectType: { id: string } | null; plan: { targetTraffic: number; targetLeads: number } | null; startDate: string | null }>(`/api/projects/${route.params.id}`, { credentials: 'include' })
     ])
     clients.value = clientRows.map(row => ({ id: row.id, name: row.name, contact: row.contactPerson, email: row.email }))
     types.value = typeRows
@@ -93,8 +93,8 @@ const clientOptions = computed(() => clients.value.map(c => ({ value: c.id, labe
 const typeOptions = computed(() => types.value.map(t => ({ value: t.id, label: t.name })))
 const roadmapOptions = computed(() => roadmaps.value.filter(r => r.type === form.value.type).map(r => ({ value: r.id, label: r.name })))
 const startOptions = monthOptions(Math.max(0, curIdx - 12), curIdx + 12)
-const pmOptions = computed(() => members.value.filter(p => p.role === 'pm' || p.role === 'account_manager' || p.role === 'mgr_head' || p.role === 'owner').map(p => ({ value: p.id, label: p.name })))
-const seoOptions = computed(() => members.value.filter(p => p.role === 'employee' || p.role === 'seo_specialist' || p.role === 'seo_head').map(p => ({ value: p.id, label: p.name })))
+const pmOptions = computed(() => members.value.filter(p => p.role === 'account_manager' || p.role === 'mgr_head' || p.role === 'owner').map(p => ({ value: p.id, label: p.name })))
+const seoOptions = computed(() => members.value.filter(p => p.role === 'seo_specialist' || p.role === 'seo_head').map(p => ({ value: p.id, label: p.name })))
 
 const clientInfo = computed(() => {
   const c = clients.value.find(x => x.id === form.value.client)
@@ -114,7 +114,7 @@ async function submit() {
   }
   pending.value = true
   try {
-    await $fetch(`/api/projects/${route.params.id}`, {
+    await crmFetch(`/api/projects/${route.params.id}`, {
       method: 'PUT',
       credentials: 'include',
       body: {

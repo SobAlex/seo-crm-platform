@@ -49,10 +49,10 @@ watch(open, v => { if (v) { form.value = blank(); void loadCatalog() } })
 async function loadCatalog() {
   try {
     const [clientRows, typeRows, mapRows, people] = await Promise.all([
-      $fetch<Array<{ id: string; slug: string; name: string; contactPerson: string; email: string }>>('/api/clients', { credentials: 'include' }),
-      $fetch<Array<{ id: string; name: string }>>('/api/templates/types', { credentials: 'include' }),
-      $fetch<Array<{ id: string; name: string; type: string }>>('/api/templates/roadmaps', { credentials: 'include' }),
-      $fetch<Array<{ id: string; name: string; role: string }>>('/api/members', { credentials: 'include' })
+      crmFetch<Array<{ id: string; slug: string; name: string; contactPerson: string; email: string }>>('/api/clients', { credentials: 'include' }),
+      crmFetch<Array<{ id: string; name: string }>>('/api/templates/types', { credentials: 'include' }),
+      crmFetch<Array<{ id: string; name: string; type: string }>>('/api/templates/roadmaps', { credentials: 'include' }),
+      crmFetch<Array<{ id: string; name: string; role: string }>>('/api/members', { credentials: 'include' })
     ])
     clients.value = clientRows.map(row => ({ id: row.id, name: row.name, contact: row.contactPerson, email: row.email }))
     types.value = typeRows
@@ -73,8 +73,8 @@ const clientOptions = computed(() => [...clients.value.map(c => ({ value: c.id, 
 const typeOptions = computed(() => types.value.map(t => ({ value: t.id, label: t.name })))
 const roadmapOptions = computed(() => roadmaps.value.filter(r => r.type === form.value.type).map(r => ({ value: r.id, label: r.name })))
 const startOptions = monthOptions(Math.max(0, currentMonthIndex - 3), currentMonthIndex + 12)
-const pmOptions = computed(() => members.value.filter(p => p.role === 'pm' || p.role === 'account_manager' || p.role === 'mgr_head' || p.role === 'owner').map(p => ({ value: p.id, label: p.name })))
-const seoOptions = computed(() => members.value.filter(p => p.role === 'employee' || p.role === 'seo_specialist' || p.role === 'seo_head').map(p => ({ value: p.id, label: p.name })))
+const pmOptions = computed(() => members.value.filter(p => p.role === 'account_manager' || p.role === 'mgr_head' || p.role === 'owner').map(p => ({ value: p.id, label: p.name })))
+const seoOptions = computed(() => members.value.filter(p => p.role === 'seo_specialist' || p.role === 'seo_head').map(p => ({ value: p.id, label: p.name })))
 
 const clientInfo = computed(() => {
   const c = clients.value.find(x => x.id === form.value.client)
@@ -107,7 +107,7 @@ async function submit() {
         pending.value = false
         return
       }
-      const created = await $fetch<{ id: string; name: string }>('/api/clients', {
+      const created = await crmFetch<{ id: string; name: string }>('/api/clients', {
         method: 'POST',
         credentials: 'include',
         body: { name: f.newClient.trim(), contactPerson: f.newContact.trim(), email: f.newEmail.trim(), inn: f.newInn.trim(), status: 'LEAD' }
@@ -115,7 +115,7 @@ async function submit() {
       clientId = created.id
       clientName = created.name
     }
-    const saved = await $fetch<{ id: string; taskCount: number }>('/api/projects', {
+    const saved = await crmFetch<{ id: string; taskCount: number }>('/api/projects', {
       method: 'POST',
       credentials: 'include',
       body: {

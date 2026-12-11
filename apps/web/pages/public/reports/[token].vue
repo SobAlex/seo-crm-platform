@@ -70,7 +70,7 @@ const contacts = computed(() => {
 onMounted(async () => {
   const token = String(route.params.token || '')
   try {
-    data.value = await $fetch<PublicReport>(`/api/public/reports/${encodeURIComponent(token)}`)
+    data.value = await crmFetch<PublicReport>(`/api/public/reports/${encodeURIComponent(token)}`)
   } catch {
     error.value = 'Ссылка недействительна или отчёт удалён.'
   } finally {

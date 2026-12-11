@@ -55,7 +55,7 @@ watch(open, async (value) => {
   if (!value) return
   form.value = blank()
   try {
-    const list = await $fetch<ProjectOption[]>('/api/projects', { credentials: 'include' })
+    const list = await crmFetch<ProjectOption[]>('/api/projects', { credentials: 'include' })
     if (list.length) {
       projects.value = list
       if (!list.some(project => project.id === form.value.project)) form.value.project = list[0]!.id
@@ -69,7 +69,7 @@ async function submit() {
   if (pending.value) return
   pending.value = true
   try {
-    await $fetch('/api/reports/generate', {
+    await crmFetch('/api/reports/generate', {
       method: 'POST',
       credentials: 'include',
       body: {

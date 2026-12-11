@@ -28,6 +28,18 @@ export class MailService {
       html: this.inviteHtml(data),
       fallbackUrl: data.inviteUrl,
       logContext: 'приглашение',
+      confidential: true,
+    });
+  }
+
+  async sendAccountLink(to: string, url: string, subject: string): Promise<boolean> {
+    const link = escapeHtml(url);
+    return this.sendHtmlMail({
+      to, subject, text: `${subject}: ${url}`,
+      html: this.cardLayout(`<p><a href="${link}">${escapeHtml(subject)}</a></p>`),
+      fallbackUrl: url,
+      logContext: 'доступ к аккаунту',
+      confidential: true,
     });
   }
 
@@ -80,11 +92,15 @@ export class MailService {
     html: string;
     fallbackUrl: string;
     logContext: string;
+    confidential?: boolean;
   }): Promise<boolean> {
     const host = process.env.SMTP_HOST?.trim();
     const user = process.env.SMTP_USER?.trim();
-    if (!host || !user) {
-      this.devLog(params.to, params.fallbackUrl, params.logContext);
+    const isolatedSink = process.env.CRM_DEPLOYMENT === 'isolated-test' &&
+      (host === '127.0.0.1' || host === 'localhost' || host === '::1');
+    if (!host || (!user && !isolatedSink)) {
+      this.logger.warn(`SMTP не настроен (${params.logContext})`);
+      if (!params.confidential) this.devLog(params.to, params.fallbackUrl, params.logContext);
       return false;
     }
 
@@ -95,12 +111,12 @@ export class MailService {
         host,
         port,
         secure,
-        auth: { user, pass: process.env.SMTP_PASS ?? '' },
+        auth: user ? { user, pass: process.env.SMTP_PASS ?? '' } : undefined,
         connectionTimeout: 8000,
         greetingTimeout: 8000,
         socketTimeout: 8000,
       });
-      const from = process.env.SMTP_FROM?.trim() || user;
+      const from = process.env.SMTP_FROM?.trim() || user || 'crm@example.test';
       await transporter.sendMail({
         from,
         to: params.to,
@@ -108,12 +124,12 @@ export class MailService {
         text: params.text,
         html: params.html,
       });
-      this.logger.log(`Письмо (${params.logContext}) отправлено на ${params.to}`);
+      this.logger.log(`SMTP принял письмо (${params.logContext})`);
       return true;
     } catch (error) {
-      const detail = error instanceof Error ? error.stack || error.message : String(error);
-      this.logger.error(`Не удалось отправить (${params.logContext}) на ${params.to}: ${detail}`);
-      this.devLog(params.to, params.fallbackUrl, params.logContext);
+      const code = (error as { code?: string })?.code ?? 'SMTP_ERROR';
+      this.logger.error(`Ошибка SMTP (${params.logContext}): ${code}`);
+      if (!params.confidential) this.devLog(params.to, params.fallbackUrl, params.logContext);
       return false;
     }
   }

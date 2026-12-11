@@ -6,6 +6,6 @@ export default defineEventHandler(async (event) => {
   return upstream(`/api/reports/${encodeURIComponent(id || '')}/status`, {
     method: 'PUT',
     body,
-    headers: authCookieHeader(event)
+    headers: bffHeaders(event)
   })
 })

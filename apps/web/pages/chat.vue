@@ -5,7 +5,7 @@ import { fmtChatMsgTime, type ChatPeer, type ChatRoomRow } from '~/composables/u
 import { isChatPath } from '~/composables/useChatWidget'
 import { initialsOf, type CommentDraft, type TaskComment } from '~/types/task'
 
-definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'pm', 'employee', 'contractor'] })
+definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist', 'contractor'] })
 useHead({ title: 'Чат — SEO Control' })
 
 const route = useRoute()

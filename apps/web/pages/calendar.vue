@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // calendar.html → Сетка 2 (Split 2:1): вкладки сверху; календарь месяца слева, дедлайны недели и «Сегодня» справа.
 // Вкладки «Уведомления» и «Настройки» — на всю ширину под сеткой.
-definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'pm', 'employee'] })
+definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist'] })
 useHead({ title: 'Календарь — SEO Control' })
 
 const { can } = useRole()

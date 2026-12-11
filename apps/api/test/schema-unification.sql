@@ -40,8 +40,8 @@ INSERT INTO "User" (id, email, "passwordHash", "firstName", "lastName") VALUES
   ('stage5-test-u4', 'stage5-u4@example.invalid', 'fixture', 'Dan', 'Fixture');
 INSERT INTO "CompanyMember" (id, "companyId", "userId", role) VALUES
   ('stage5-test-m1', 'stage5-test-ca', 'stage5-test-u1', 'owner'),
-  ('stage5-test-m2', 'stage5-test-ca', 'stage5-test-u2', 'employee'),
-  ('stage5-test-m3', 'stage5-test-cb', 'stage5-test-u3', 'employee'),
+  ('stage5-test-m2', 'stage5-test-ca', 'stage5-test-u2', 'seo_specialist'),
+  ('stage5-test-m3', 'stage5-test-cb', 'stage5-test-u3', 'seo_specialist'),
   ('stage5-test-m4', 'stage5-test-ca', 'stage5-test-u4', 'contractor');
 INSERT INTO "Client" (id, "companyId", name) VALUES
   ('stage5-test-client-a', 'stage5-test-ca', 'Client A'),

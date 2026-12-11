@@ -6,6 +6,6 @@ export default defineEventHandler(async (event) => {
   return upstream(`/api/reports/${encodeURIComponent(id || '')}/send`, {
     method: 'POST',
     body,
-    headers: authCookieHeader(event)
+    headers: bffHeaders(event)
   })
 })

@@ -87,9 +87,9 @@ async function seedOrganization(passwordHash: string): Promise<void> {
       { id: 'mem_smirnov', companyId: COMPANY_ID, userId: USER.smirnov, role: Role.owner },
       { id: 'mem_sidorov', companyId: COMPANY_ID, userId: USER.sidorov, role: Role.seo_head, hourlyRate: '3500.00', monthlyHoursQuota: 160 },
       { id: 'mem_vetrova', companyId: COMPANY_ID, userId: USER.vetrova, role: Role.mgr_head, hourlyRate: '3200.00', monthlyHoursQuota: 160 },
-      { id: 'mem_morozov', companyId: COMPANY_ID, userId: USER.morozov, role: Role.pm, hourlyRate: '2800.00', monthlyHoursQuota: 160 },
-      { id: 'mem_petrov', companyId: COMPANY_ID, userId: USER.petrov, role: Role.employee, hourlyRate: '2500.00', monthlyHoursQuota: 160 },
-      { id: 'mem_dronov', companyId: COMPANY_ID, userId: USER.dronov, role: Role.employee, hourlyRate: '2300.00', monthlyHoursQuota: 160 },
+      { id: 'mem_morozov', companyId: COMPANY_ID, userId: USER.morozov, role: Role.account_manager, hourlyRate: '2800.00', monthlyHoursQuota: 160 },
+      { id: 'mem_petrov', companyId: COMPANY_ID, userId: USER.petrov, role: Role.seo_specialist, hourlyRate: '2500.00', monthlyHoursQuota: 160 },
+      { id: 'mem_dronov', companyId: COMPANY_ID, userId: USER.dronov, role: Role.seo_specialist, hourlyRate: '2300.00', monthlyHoursQuota: 160 },
       { id: 'mem_kim', companyId: COMPANY_ID, userId: USER.kim, role: Role.contractor, hourlyRate: '2000.00', monthlyHoursQuota: 80 },
       { id: 'mem_krylova', companyId: COMPANY_ID, userId: USER.krylova, role: Role.client }
     ]
@@ -101,9 +101,8 @@ async function seedOrganization(passwordHash: string): Promise<void> {
         id: 'inv_demo',
         companyId: COMPANY_ID,
         email: 'new.seo@romashka.ru',
-        role: Role.employee,
-        token: 'invite-romashka-seo-demo',
-        status: InvitationStatus.PENDING,
+        role: Role.seo_specialist,
+        status: InvitationStatus.EXPIRED,
         expiresAt: at('2026-12-01T00:00:00.000Z'),
         createdAt: at('2026-11-01T10:00:00.000Z')
       },
@@ -112,7 +111,6 @@ async function seedOrganization(passwordHash: string): Promise<void> {
         companyId: COMPANY_ID,
         email: 'old.contractor@example.com',
         role: Role.contractor,
-        token: 'invite-romashka-contractor-expired',
         status: InvitationStatus.EXPIRED,
         expiresAt: at('2025-01-15T00:00:00.000Z'),
         createdAt: at('2024-12-20T10:00:00.000Z')

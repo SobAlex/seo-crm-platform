@@ -47,7 +47,7 @@ async function submit() {
   if (pending.value) return
   pending.value = true
   try {
-    await $fetch('/api/billing/change-plan', {
+    await crmFetch('/api/billing/change-plan', {
       method: 'POST',
       credentials: 'include',
       body: { plan: picked.value, periodMonths: periodMonths.value }

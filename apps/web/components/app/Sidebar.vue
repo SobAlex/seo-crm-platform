@@ -1,32 +1,19 @@
 <script setup lang="ts">
-import type { Role } from '@crm/access'
 import { NAV, NAV_FOOT, isActive } from '~/constants/nav'
 
 const route = useRoute()
-const { role, user, roleLabel, roles, can, hasRole } = useRole()
+const { role, user, roleLabel, can } = useRole()
 const auth = useAuth()
 const notify = useNotify()
 const open = useState('sidebar-open', () => false)
 
-const sessionName = computed(() => (auth.user.value ? personName(auth.user.value) : user.value.name))
-const sessionEmail = computed(() => auth.user.value?.email ?? user.value.email)
-const sessionInitials = computed(() => (auth.user.value ? personInitials(auth.user.value) : user.value.initials))
+const sessionName = computed(() => auth.user.value ? personName(auth.user.value) : '')
+const sessionEmail = computed(() => auth.user.value?.email ?? '')
+const sessionInitials = computed(() => (auth.user.value ? personInitials(auth.user.value) : ''))
 const sessionAvatar = computed(() => auth.user.value?.avatar ?? '')
 
 const nav = computed(() => NAV.filter(i => i.roles.includes(role.value)))
 const foot = computed(() => NAV_FOOT.filter(i => i.roles.includes(role.value)))
-const roleOptions = computed(() => roles.map(r => ({ value: r, label: DEMO_ROLE_LABEL[r] })))
-
-const DEMO_ROLE_LABEL: Record<Role, string> = {
-  owner: 'Владелец компании',
-  seo_head: 'Руководитель SEO',
-  mgr_head: 'Руководитель менеджеров',
-  seo_specialist: 'SEO-специалист',
-  account_manager: 'Менеджер по клиентам',
-  contractor: 'Подрядчик',
-  client: 'Клиент'
-}
-
 interface Notice {
   id: string
   type: string
@@ -68,9 +55,9 @@ function relativeTime(iso: string) {
 }
 
 async function loadNotifications() {
-  if (!auth.user.value) return
+  if (!auth.user.value || role.value === 'client' || role.value === 'contractor') return
   try {
-    const data = await $fetch<{ items: Notice[]; unreadCount: number }>('/api/notifications', { credentials: 'include' })
+    const data = await crmFetch<{ items: Notice[]; unreadCount: number }>('/api/notifications', { credentials: 'include' })
     notices.value = data.items
     unreadCount.value = data.unreadCount
   } catch {
@@ -79,12 +66,12 @@ async function loadNotifications() {
 }
 
 async function loadChatUnread() {
-  if (!auth.user.value || role.value === 'client') {
+  if (!auth.user.value || (role.value === 'client' || role.value === 'contractor')) {
     chatUnreadCount.value = 0
     return
   }
   try {
-    const data = await $fetch<{ unreadCount: number }>('/api/chat/unread-count', { credentials: 'include' })
+    const data = await crmFetch<{ unreadCount: number }>('/api/chat/unread-count', { credentials: 'include' })
     chatUnreadCount.value = Number(data.unreadCount) || 0
   } catch {
     /* фоновый счётчик чата */
@@ -99,7 +86,7 @@ function toggle(which: 'user' | 'notifications') {
 async function markAllRead() {
   if (!unreadCount.value) return
   try {
-    await $fetch('/api/notifications/read-all', { method: 'POST', credentials: 'include' })
+    await crmFetch('/api/notifications/read-all', { method: 'POST', credentials: 'include' })
     notices.value = notices.value.map(item => ({ ...item, isRead: true }))
     unreadCount.value = 0
   } catch (error) {
@@ -110,7 +97,7 @@ async function markAllRead() {
 async function openNotice(item: Notice) {
   if (!item.isRead) {
     try {
-      await $fetch(`/api/notifications/${item.id}/read`, { method: 'PUT', credentials: 'include' })
+      await crmFetch(`/api/notifications/${item.id}/read`, { method: 'PUT', credentials: 'include' })
       item.isRead = true
       unreadCount.value = Math.max(0, unreadCount.value - 1)
     } catch (error) {
@@ -160,21 +147,9 @@ watch(() => route.fullPath, () => {
   menu.value = null
 })
 
-async function switchRole(next: Role) {
-  if (next === role.value) return
-  try {
-    await auth.switchDevRole(next)
-  } catch (err) {
-    notify(apiErrorMessage(err), 'error')
-    return
-  }
-  const allowed = route.meta.roles as string[] | undefined
-  if (allowed && !hasRole(allowed)) await navigateTo(homeFor(next))
-}
-
 async function onLogout() {
   menu.value = null
-  await auth.logout()
+  try { await auth.logout() } catch (err) { notify(apiErrorMessage(err), 'error') }
 }
 
 const linkCls = 'flex items-center gap-2.5 px-4 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900 transition'
@@ -192,9 +167,9 @@ const linkCls = 'flex items-center gap-2.5 px-4 py-2 text-xs font-medium text-zi
       <div class="flex-1 overflow-y-auto px-3 py-4 space-y-4 min-h-0">
         <div class="flex items-center justify-between gap-2 px-1">
           <NuxtLink :to="homeFor(role)" class="flex items-center gap-3 min-w-0 p-1.5 -m-1.5 rounded-xl hover:bg-black/5 transition">
-            <span class="w-9 h-9 rounded-xl bg-zinc-900 text-white text-sm font-semibold flex items-center justify-center shrink-0">{{ COMPANY.initials }}</span>
-            <span class="min-w-0"><span class="block text-sm font-semibold tracking-tight truncate">{{ COMPANY.name }}</span>
-              <span class="block text-[11px] text-zinc-500 truncate">SEO Control</span></span>
+            <span class="w-9 h-9 rounded-xl bg-zinc-900 text-white text-sm font-semibold flex items-center justify-center shrink-0">{{ auth.user.value?.companyName.slice(0, 1).toUpperCase() }}</span>
+            <span class="min-w-0"><span class="block text-sm font-semibold tracking-tight truncate">{{ auth.user.value?.companyName }}</span>
+              <span class="block text-[11px] text-zinc-500 truncate">{{ roleLabel }}</span></span>
           </NuxtLink>
           <button type="button" aria-label="Закрыть меню" class="lg:hidden w-9 h-9 rounded-full hover:bg-black/5 flex items-center justify-center shrink-0" @click="open = false">
             <AppIcon name="close" class="w-4 h-4" />
@@ -236,17 +211,7 @@ const linkCls = 'flex items-center gap-2.5 px-4 py-2 text-xs font-medium text-zi
           </NuxtLink>
         </div>
 
-        <div class="rounded-2xl bg-black/[0.03] p-3">
-          <label class="block text-[11px] font-medium text-zinc-500 mb-1" for="role-switch">Демо: смотреть как</label>
-          <USelect
-            id="role-switch"
-            :model-value="role"
-            :options="roleOptions"
-            size="xs"
-            @update:model-value="switchRole"
-          />
-          <UButton v-if="role === 'owner'" to="/superadmin" color="white" size="xs" block class="mt-2">Кабинет платформы</UButton>
-        </div>
+        <UButton :to="auth.centralUrl('/workspaces')" external color="white" size="sm" block>Сменить рабочее пространство</UButton>
       </div>
 
       <div ref="box" class="m-3 p-2 rounded-2xl bg-white border border-black/5 shadow-sm hover:border-black/10 transition relative flex items-center justify-between gap-2 shrink-0" data-user-menu-container>
@@ -270,7 +235,7 @@ const linkCls = 'flex items-center gap-2.5 px-4 py-2 text-xs font-medium text-zi
             <div class="mt-2"><span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium" :class="user.badge">{{ roleLabel }}</span></div>
           </div>
           <div class="border-t border-zinc-100 my-1" />
-          <NuxtLink to="/profile" role="menuitem" :class="linkCls"><AppIcon name="user" class="w-4 h-4 text-zinc-400 shrink-0" />Мой профиль</NuxtLink>
+          <NuxtLink :to="auth.centralUrl('/profile')" external role="menuitem" :class="linkCls"><AppIcon name="user" class="w-4 h-4 text-zinc-400 shrink-0" />Мой профиль</NuxtLink>
           <AccessGate :allowed="can('company.profile.manage')" :tip="TIP_SYSTEM" block>
             <NuxtLink
               :to="can('company.profile.manage') ? '/settings' : undefined"
