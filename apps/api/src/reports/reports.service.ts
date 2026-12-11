@@ -1,3 +1,4 @@
+import { throwIfForeignKeyConflict } from '../common/helpers';
 import {
   BadRequestException,
   ForbiddenException,
@@ -352,7 +353,12 @@ export class ReportsService {
   async deleteReport(actor: AuthPayload, reportId: string) {
     this.assertCompose(actor);
     const report = await this.owned(actor.companyId, reportId);
-    await this.prisma.report.delete({ where: { id: report.id } });
+    try {
+      await this.prisma.report.delete({ where: { id: report.id } });
+    } catch (error) {
+      throwIfForeignKeyConflict(error, 'Опубликованный отчёт и история отправки должны быть сохранены');
+      throw error;
+    }
     return { id: report.id };
   }
 
@@ -576,7 +582,7 @@ export class ReportsService {
 
     const traffic = { plan: plan?.targetTraffic ?? 0, fact: fact?.factTraffic ?? 0, pct: 0 };
     const leads = { plan: plan?.targetLeads ?? 0, fact: fact?.factLeads ?? 0, pct: 0 };
-    const topFact = fact ? asNumber(fact.factTop10) : (visibilityTop10 ?? 0);
+    const topFact = asNumber(fact?.factTop10);
     const top10 = { plan: plan ? asNumber(plan.targetTop10) : 0, fact: topFact, pct: 0 };
     traffic.pct = pct(traffic.fact, traffic.plan);
     leads.pct = pct(leads.fact, leads.plan);

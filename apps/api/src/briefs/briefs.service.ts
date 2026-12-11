@@ -35,6 +35,9 @@ export class BriefsService {
 
   async submitPublic(publicToken: string, dto: SubmitBriefDto) {
     const brief = await this.findByTokenOrFail(publicToken);
+    if (brief.status === BriefStatus.COMPLETED || brief.completedAt) {
+      throw new BadRequestException('Ответы на эту анкету уже сохранены');
+    }
     const questions = await ensureClientBriefQuestions(this.prisma, brief.id, brief.briefTemplateId);
     if (!questions.length) {
       throw new BadRequestException('В этой анкете нет вопросов для заполнения');
@@ -81,6 +84,13 @@ export class BriefsService {
     }
 
     await this.prisma.$transaction(async (tx) => {
+      const [current] = await tx.$queryRaw<Array<{ status: BriefStatus; completedAt: Date | null }>>`
+        SELECT status, "completedAt" FROM "ClientBrief" WHERE id = ${brief.id} FOR UPDATE
+      `;
+      if (!current) throw new NotFoundException('Бриф не найден');
+      if (current.status === BriefStatus.COMPLETED || current.completedAt) {
+        throw new BadRequestException('Ответы на эту анкету уже сохранены');
+      }
       await tx.briefAnswer.deleteMany({ where: { briefId: brief.id } });
       await tx.briefAnswer.createMany({ data: records });
       await tx.clientBrief.update({

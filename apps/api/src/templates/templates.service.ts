@@ -1,3 +1,4 @@
+import { throwIfForeignKeyConflict } from '../common/helpers';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { BriefFieldType, Prisma } from '@prisma/client';
 import { AuthPayload } from '../auth/auth.types';
@@ -642,6 +643,7 @@ export class TemplatesService {
     if (!name) throw new BadRequestException('Укажите название процесса');
     const statuses = dto.statuses?.map((s) => s.trim()).filter(Boolean) ?? ['В работе', 'Готово'];
     if (statuses.length < 2) throw new BadRequestException('В процессе нужно минимум два статуса');
+    if (new Set(statuses).size !== statuses.length) throw new BadRequestException('Названия статусов должны быть различимы');
     const last = await this.prisma.workflowCategory.aggregate({
       where: { companyId: actor.companyId },
       _max: { sortOrder: true },
@@ -686,10 +688,33 @@ export class TemplatesService {
       throw new BadRequestException('В процессе нужно минимум два статуса');
     }
 
+    if (cleaned && new Set(cleaned).size !== cleaned.length) {
+      throw new BadRequestException('Названия статусов должны быть различимы');
+    }
+
     const updated = await this.prisma.$transaction(async (tx) => {
       if (cleaned) {
-        await tx.task.updateMany({ where: { categoryId: current.id }, data: { workflowStatusId: null } });
-        await tx.workflowStatus.deleteMany({ where: { categoryId: current.id } });
+        await tx.$queryRaw`SELECT id FROM "WorkflowCategory" WHERE id = ${current.id} FOR UPDATE`;
+        const existing = await tx.workflowStatus.findMany({ where: { categoryId: current.id } });
+        const byName = new Map(existing.map((status) => [status.name, status]));
+        if (byName.size !== existing.length) {
+          throw new BadRequestException('У существующих статусов совпадают названия, требуется явное переназначение');
+        }
+        try {
+          await tx.workflowStatus.deleteMany({ where: { categoryId: current.id, name: { notIn: cleaned } } });
+        } catch (error) {
+          throwIfForeignKeyConflict(error, 'Статус используется в задаче и требует явного переназначения');
+          throw error;
+        }
+        for (const [sortOrder, name] of cleaned.entries()) {
+          const data = { sortOrder, isInitial: sortOrder === 0, isDone: sortOrder === cleaned.length - 1 };
+          const match = byName.get(name);
+          if (match) {
+            await tx.workflowStatus.update({ where: { id: match.id }, data });
+          } else {
+            await tx.workflowStatus.create({ data: { ...data, categoryId: current.id, name } });
+          }
+        }
       }
       return tx.workflowCategory.update({
         where: { id: current.id },
@@ -697,18 +722,6 @@ export class TemplatesService {
           ...(nextName ? { name: nextName } : {}),
           ...(dto.color !== undefined ? { color: dto.color.trim() || current.color } : {}),
           ...(dto.sortOrder !== undefined ? { sortOrder: dto.sortOrder } : {}),
-          ...(cleaned
-            ? {
-                statuses: {
-                  create: cleaned.map((statusName, idx) => ({
-                    name: statusName,
-                    sortOrder: idx,
-                    isInitial: idx === 0,
-                    isDone: idx === cleaned.length - 1,
-                  })),
-                },
-              }
-            : {}),
         },
         include: { statuses: { orderBy: { sortOrder: 'asc' } } },
       });
@@ -729,13 +742,12 @@ export class TemplatesService {
       where: { companyId: actor.companyId, id },
     });
     if (!current) throw new NotFoundException('Бизнес-процесс не найден');
-    await this.prisma.$transaction(async (tx) => {
-      await tx.task.updateMany({
-        where: { categoryId: current.id },
-        data: { categoryId: null, workflowStatusId: null },
-      });
-      await tx.workflowCategory.delete({ where: { id: current.id } });
-    });
+    try {
+      await this.prisma.workflowCategory.delete({ where: { id: current.id } });
+    } catch (error) {
+      throwIfForeignKeyConflict(error, 'Бизнес-процесс используется в задаче и требует явного переназначения');
+      throw error;
+    }
     return { id: current.id };
   }
 
