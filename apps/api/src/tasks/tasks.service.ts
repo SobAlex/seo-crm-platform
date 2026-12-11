@@ -236,6 +236,23 @@ export class TasksService {
     return this.present(updated);
   }
 
+  async assigned(actor: AuthPayload) {
+    assertCan(actor, 'task.view');
+    return this.prisma.task.findMany({
+      where: {
+        companyId: actor.companyId,
+        trashedAt: null,
+        OR: [
+          { assigneeId: actor.sub },
+          { assignees: { some: { userId: actor.sub, role: { in: ['ASSIGNEE', 'COLLABORATOR'] } } } },
+        ],
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 500,
+      select: { id: true, title: true, lifecycleStatus: true, deadline: true },
+    });
+  }
+
   async list(actor: AuthPayload, filter?: { projectId?: string; planMonth?: string }) {
     assertCan(actor, 'task.view');
     const scope = scopeFor(actor, 'task.view');

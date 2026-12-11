@@ -3,10 +3,10 @@
 import type { Role } from '@crm/access'
 import type { EmployeeModalMember } from '~/components/modals/Employee.vue'
 
-definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'pm', 'employee'] })
+definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist'] })
 useHead({ title: 'Сотрудники — SEO Control' })
 
-const { can, hasRole } = useRole()
+const { can, hasRole, role } = useRole()
 const notify = useNotify()
 const { confirm } = useConfirm()
 
@@ -24,6 +24,7 @@ interface ApiMember {
   activeTasksCount: number
   doneTasksCount: number
   spentHours: number
+  accessState: 'active' | 'inactive' | 'blocked'
 }
 
 interface ApiVacation {
@@ -57,9 +58,7 @@ const ROLE_META: Record<string, { label: string; short: string; cls: string }> =
   owner: { label: 'Владелец компании', short: 'Owner', cls: 'bg-zinc-900 text-white ring-zinc-800' },
   seo_head: { label: 'Руководитель SEO', short: 'SEO Head', cls: 'bg-blue-50 text-blue-700 ring-blue-100' },
   mgr_head: { label: 'Руководитель менеджеров', short: 'Account Head', cls: 'bg-violet-50 text-violet-700 ring-violet-100' },
-  pm: { label: 'Менеджер проекта', short: 'PM', cls: 'bg-amber-50 text-amber-700 ring-amber-100' },
   account_manager: { label: 'Менеджер проекта', short: 'PM', cls: 'bg-amber-50 text-amber-700 ring-amber-100' },
-  employee: { label: 'SEO-специалист', short: 'Специалист', cls: 'bg-emerald-50 text-emerald-700 ring-emerald-100' },
   seo_specialist: { label: 'SEO-специалист', short: 'Специалист', cls: 'bg-emerald-50 text-emerald-700 ring-emerald-100' },
   contractor: { label: 'Подрядчик', short: 'Подрядчик', cls: 'bg-zinc-100 text-zinc-700 ring-zinc-200' },
   client: { label: 'Клиент', short: 'Клиент', cls: 'bg-cyan-50 text-cyan-700 ring-cyan-100' }
@@ -82,15 +81,15 @@ function fmtDm(iso: string) {
 async function loadData() {
   try {
     const [mRows, vRows] = await Promise.all([
-      $fetch<ApiMember[]>('/api/members', { credentials: 'include' }),
-      $fetch<ApiVacation[]>('/api/vacations', { credentials: 'include' })
+      crmFetch<ApiMember[]>('/api/members', { query: { includeInactive: '1' } }),
+      crmFetch<ApiVacation[]>('/api/vacations', { credentials: 'include' })
     ])
     rawMembers.value = mRows
     vacationsList.value = vRows
     members.value = mRows
-      .filter(m => m.role !== 'client')
+      .filter(m => m.role !== 'client' || can('users.deactivate'))
       .map(m => {
-        const meta = ROLE_META[m.role] ?? ROLE_META.employee!
+        const meta = ROLE_META[m.role] ?? { label: 'Неизвестная роль', short: '—', cls: 'bg-zinc-100 text-zinc-700' }
         const cap = m.monthlyHoursQuota || 160
         const pct = Math.round((m.spentHours / cap) * 100)
         const vac = vRows.find(v => v.userId === m.id)
@@ -101,7 +100,7 @@ async function loadData() {
           avatar: m.role === 'contractor' ? 'bg-zinc-200 text-zinc-500' : 'bg-zinc-900 text-white',
           name: m.name,
           email: m.email,
-          sub: meta.label,
+          sub: meta.label + (m.accessState === 'blocked' ? ' · заблокирован' : m.accessState === 'inactive' ? ' · деактивирован' : ''),
           badge: { label: meta.short, title: meta.label, cls: meta.cls },
           dept: m.department || '—',
           projects: m.projectsCount,
@@ -188,7 +187,7 @@ function openVacation(v?: VacationViewRow) {
 async function removeVacation(v: VacationViewRow) {
   if (!(await confirm({ title: `Отменить отпуск для ${v.name}?` }))) return
   try {
-    await $fetch(`/api/vacations/${v.id}`, { method: 'DELETE', credentials: 'include' })
+    await crmFetch(`/api/vacations/${v.id}`, { method: 'DELETE', credentials: 'include' })
     notify('Запись об отпуске удалена', 'success')
     await loadData()
   } catch (error) {
@@ -197,6 +196,17 @@ async function removeVacation(v: VacationViewRow) {
 }
 
 const inviteOpen = ref(false)
+const transferOpen = ref(false)
+const invitationsOpen = ref(false)
+const invitationVersion = ref(0)
+function afterInvite() {
+  invitationVersion.value++
+  void loadData()
+}
+const candidates = computed(() => rawMembers.value.filter(m =>
+  m.accessState === 'active' && ['seo_head', 'mgr_head', 'account_manager', 'seo_specialist'].includes(m.role)
+).map(m => ({ value: m.id, label: m.name })))
+
 
 const TD = 'md:px-3 md:py-3 lg:py-4 min-w-0 before:block before:text-[11px] before:text-zinc-500 before:mb-0.5 before:content-[attr(data-label)] md:before:hidden'
 const ROLE_TIP = 'Смена ролей доступна только владельцу компании'
@@ -205,6 +215,8 @@ const ROLE_TIP = 'Смена ролей доступна только владе
 <template>
   <PageRegistry title="Сотрудники">
     <template #actions>
+      <UButton v-if="can('users.invite')" color="white" @click="invitationsOpen = true">Приглашения</UButton>
+      <UButton v-if="role === 'owner' && candidates.length" color="white" @click="transferOpen = true">Передать владение</UButton>
       <AccessGate :allowed="can('users.invite')" :tip="TIP_SYSTEM">
         <UButton :disabled="!can('users.invite')" :data-deny-tip="can('users.invite') ? undefined : TIP_SYSTEM" @click="inviteOpen = true">
           <span class="sm:hidden">+ Пригласить</span><span class="hidden sm:inline">+ Пригласить сотрудника</span>
@@ -331,7 +343,9 @@ const ROLE_TIP = 'Смена ролей доступна только владе
     </div>
 
     <ModalsEmployee v-model="employeeOpen" :member="selectedMember" @saved="loadData" />
-    <ModalsInvite v-model="inviteOpen" @invited="loadData" />
+    <ModalsInvite v-model="inviteOpen" @invited="afterInvite" />
+    <ModalsWorkspaceInvitations v-model="invitationsOpen" :version="invitationVersion" />
+    <ModalsWorkspaceOwnerTransfer v-model="transferOpen" :candidates="candidates" />
     <ModalsVacation v-model="vacationOpen" :prefill="vacationPrefill" @saved="loadData" />
   </PageRegistry>
 </template>

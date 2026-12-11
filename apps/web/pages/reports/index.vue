@@ -3,7 +3,7 @@
 import ReportCreateModal from '~/components/reports/ReportCreateModal.vue'
 import ReportSendModal from '~/components/reports/ReportSendModal.vue'
 
-definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'pm', 'employee'] })
+definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist'] })
 useHead({ title: 'Отчёты — SEO Control' })
 
 const { can, canAny, user, seesWorkspace } = useRole()
@@ -132,8 +132,8 @@ function mapReport(row: ApiReport): Report {
 async function loadReports() {
   try {
     const [list, projectList] = await Promise.all([
-      $fetch<ApiReport[]>('/api/reports', { credentials: 'include' }),
-      $fetch<ApiProject[]>('/api/projects', { credentials: 'include' })
+      crmFetch<ApiReport[]>('/api/reports', { credentials: 'include' }),
+      crmFetch<ApiProject[]>('/api/projects', { credentials: 'include' })
     ])
     reports.value = list.map(mapReport)
     projects.value = projectList
@@ -181,7 +181,7 @@ function sendReport(r: Report) {
 async function submitReport(r: Report) {
   if (!can('report.draft')) return notify('Недостаточно прав: составлять отчёты может сотрудник компании', 'error')
   try {
-    await $fetch(`/api/reports/${r.id}/status`, {
+    await crmFetch(`/api/reports/${r.id}/status`, {
       method: 'PUT',
       body: { status: 'ON_REVIEW' },
       credentials: 'include'

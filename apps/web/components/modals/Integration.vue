@@ -51,7 +51,7 @@ watch(open, async v => {
   token.value = ''
   domain.value = SERVICES[svc.value].host ?? ''
   try {
-    wizardProjects.value = await $fetch<{ id: string; name: string; domain: string | null }[]>('/api/projects', { credentials: 'include' })
+    wizardProjects.value = await crmFetch<{ id: string; name: string; domain: string | null }[]>('/api/projects', { credentials: 'include' })
   } catch { wizardProjects.value = [] }
   bind.value = wizardProjects.value.slice(0, 2).map(p => p.id)
 })
@@ -91,7 +91,7 @@ async function submit() {
   const account = (s.value.auth === 'oauth' ? authAccount.value || s.value.account : domain.value.trim() || s.value.host) || ''
   saving.value = true
   try {
-    await $fetch(`/api/integrations/${SERVICE_TO_ENUM[svc.value]}`, {
+    await crmFetch(`/api/integrations/${SERVICE_TO_ENUM[svc.value]}`, {
       method: 'PUT',
       credentials: 'include',
       body: {

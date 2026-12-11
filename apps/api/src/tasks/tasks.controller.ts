@@ -1,11 +1,11 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { AuthPayload } from '../auth/auth.types';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { AllowExternalRoles, WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
 import { ChangeStatusDto, CreateCommentDto, CreateTaskDto, TransitionTaskDto, UpdateTaskDto } from './dto';
 import { TasksService } from './tasks.service';
 
 @Controller('api/tasks')
-@UseGuards(JwtAuthGuard)
+@UseGuards(WorkspaceAuthGuard)
 export class TasksController {
   constructor(private readonly tasks: TasksService) {}
 
@@ -21,6 +21,12 @@ export class TasksController {
   @Post()
   create(@Req() req: { user: AuthPayload }, @Body() dto: CreateTaskDto) {
     return this.tasks.create(req.user, dto);
+  }
+
+  @Get('assigned')
+  @AllowExternalRoles('contractor')
+  assigned(@Req() req: { user: AuthPayload }) {
+    return this.tasks.assigned(req.user);
   }
 
   @Get(':id')

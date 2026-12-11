@@ -1,13 +1,9 @@
-import { readBody } from 'h3'
-
-interface Session {
-  accessToken: string
-  user: unknown
-}
-
 export default defineEventHandler(async (event) => {
-  const body = await readBody(event)
-  const session = await upstream<Session>('/api/auth/register-by-invite', { method: 'POST', body })
-  writeAuthCookie(event, session.accessToken)
-  return session
+  const issued = await upstream<Partial<IssuedSession> & { href: string }>('/api/auth/register-by-invite', {
+    method: 'POST', headers: bffHeaders(event), body: await readBody(event)
+  })
+  if (issued.sessionToken && issued.expiresAt) {
+    writeSessionCookie(event, { sessionToken: issued.sessionToken, expiresAt: issued.expiresAt })
+  }
+  return { href: issued.href }
 })

@@ -71,8 +71,8 @@ export interface TeamMember {
 /** Роли в команде проекта (PROJECT_ROLES в assets/modals.js). */
 export const PROJECT_ROLES = [
   { id: 'seo_head', name: 'Руководитель SEO', short: 'Рук. SEO', tone: 'bg-blue-50 text-blue-700' },
-  { id: 'pm', name: 'Менеджер проекта', short: 'Менеджер', tone: 'bg-amber-50 text-amber-700' },
-  { id: 'employee', name: 'SEO-специалист', short: 'SEO-специалист', tone: 'bg-emerald-50 text-emerald-700' },
+  { id: 'account_manager', name: 'Менеджер проекта', short: 'Менеджер', tone: 'bg-amber-50 text-amber-700' },
+  { id: 'seo_specialist', name: 'SEO-специалист', short: 'SEO-специалист', tone: 'bg-emerald-50 text-emerald-700' },
   { id: 'contractor', name: 'Подрядчик', short: 'Подрядчик', tone: 'bg-zinc-100 text-zinc-700' }
 ] as const
 

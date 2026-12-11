@@ -172,7 +172,7 @@ async function handleSave() {
       items.push({ month, plannedTraffic, plannedLeads, plannedTop10 })
     }
 
-    await $fetch(`/api/projects/${props.projectId}/metrics/plans`, {
+    await crmFetch(`/api/projects/${props.projectId}/metrics/plans`, {
       method: 'PUT',
       credentials: 'include',
       body: { items }

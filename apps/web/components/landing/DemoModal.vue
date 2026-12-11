@@ -6,7 +6,7 @@ const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
 const STEPS = [
   { title: 'Дорожная карта', text: 'Шаблон типа проекта становится картой. Месяц 1 уже разложен на работы с часами и ролями.' },
   { title: 'Приёмка', text: 'Задача на проверке принимается или возвращается с комментарием. Статус «На доработке» виден исполнителю.' },
-  { title: 'Портал клиента', text: 'Клиент смотрит результаты и скачивает отчёт. Внутренняя переписка, часы и ставки ему закрыты.' },
+  { title: 'Доступ клиента', text: 'Приглашение связывает аккаунт с карточкой клиента в компании.' },
   { title: 'Нагрузка команды', text: 'У каждого сотрудника норма часов. Отпуск передаёт проекты замещающему и возвращает их в дату выхода.' }
 ]
 
@@ -20,7 +20,7 @@ const last = computed(() => step.value === STEPS.length - 1)
 
 function next() {
   if (last.value) {
-    navigateTo('/')
+    open.value = false
     return
   }
   step.value += 1
@@ -40,7 +40,7 @@ function next() {
         </div>
         <div class="flex gap-2">
           <UButton color="white" class="rounded-full" @click="step = Math.max(0, step - 1)">Назад</UButton>
-          <UButton color="black" class="rounded-full" @click="next">{{ last ? 'В демо-кабинет' : 'Дальше' }}</UButton>
+          <UButton color="black" class="rounded-full" @click="next">{{ last ? 'Закрыть' : 'Дальше' }}</UButton>
         </div>
       </div>
     </template>

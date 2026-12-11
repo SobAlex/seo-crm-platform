@@ -1,15 +1,19 @@
-import { accessRoleOf } from '~/utils/session-role'
+import { isRole, type Role } from '@crm/access'
 
-export interface AuthUser {
+interface Account {
   id: string
   email: string
   firstName: string
   lastName: string
-  role: string
-  companyId: string
   phone: string | null
   telegram: string | null
   avatar: string | null
+  emailVerifiedAt: string | null
+}
+
+export interface AuthUser extends Account {
+  role: Role
+  companyId: string
   companyName: string
   companyInn: string | null
   companyCity: string | null
@@ -17,126 +21,61 @@ export interface AuthUser {
   companyEmail: string | null
 }
 
-interface AuthSession {
-  accessToken: string
-  user: AuthUser
-}
-
-/** Сессия в HTTP-only cookie auth_token. Токен в localStorage не пишется. */
-function bearerFromCookie(cookie: string | undefined): string | null {
-  if (!cookie) return null
-  for (const part of cookie.split(';')) {
-    const [name, ...rest] = part.trim().split('=')
-    if (name === 'auth_token') return decodeURIComponent(rest.join('='))
-  }
-  return null
+export interface WorkspaceChoice {
+  slug: string
+  name: string
+  role: Role
+  href: string
 }
 
 export function useAuth() {
-  const user = useState<AuthUser | null>('auth-user', () => null)
-  const config = useRuntimeConfig()
-  const roleCookie = useCookie<string | null>('seo_role', { sameSite: 'lax', path: '/' })
+  const user = useState<AuthUser | null>('auth-workspace-user', () => null)
+  const account = useState<Account | null>('auth-global-account', () => null)
+  const origin = useRuntimeConfig().public.centralOrigin
+  const centralUrl = (path: string) => new URL(path, origin).href
+  const requestFetch = useRequestFetch()
+  const host = useRequestHeaders(['host']).host
+  const headers = host ? { host } : undefined
 
-  function requestHeaders(): HeadersInit | undefined {
-    if (!import.meta.server) return undefined
-    const token = bearerFromCookie(useRequestHeaders(['cookie']).cookie)
-    return token ? { authorization: `Bearer ${token}` } : undefined
+  async function context() {
+    return requestFetch<{ scope: 'global' | 'workspace' }>('/api/auth/context', { headers })
   }
 
-  function rememberRole(dbRole: string) {
-    roleCookie.value = accessRoleOf(dbRole)
-  }
-
-  async function fetchUser(): Promise<AuthUser | null> {
+  async function fetchUser() {
     try {
-      user.value = await $fetch<AuthUser>(import.meta.server ? `${config.public.apiBase}/api/auth/me` : '/api/auth/me', {
-        credentials: 'include',
-        headers: requestHeaders()
-      })
-      rememberRole(user.value.role)
-    } catch {
+      const profile = await requestFetch<AuthUser>('/api/auth/me', { headers })
+      user.value = isRole(profile.role) && profile.companyId ? profile : null
+    } catch (error) {
       user.value = null
+      if ((error as { statusCode?: number }).statusCode !== 401) throw error
     }
     return user.value
   }
 
-  async function login(email: string, password: string, remember = false): Promise<AuthUser> {
-    const session = await $fetch<AuthSession>('/api/auth/login', {
-      method: 'POST',
-      body: { email, password, remember },
-      credentials: 'include',
-      headers: requestHeaders()
-    })
-    user.value = session.user
-    rememberRole(session.user.role)
-    return session.user
+  async function fetchAccount() {
+    try {
+      account.value = await requestFetch<Account>('/api/auth/me', { headers })
+    } catch (error) {
+      account.value = null
+      if ((error as { statusCode?: number }).statusCode !== 401) throw error
+    }
+    return account.value
   }
 
-  async function registerByInvite(body: { token: string; firstName: string; lastName: string; password: string }): Promise<AuthUser> {
-    const session = await $fetch<AuthSession>('/api/auth/register-by-invite', {
-      method: 'POST',
-      body,
-      credentials: 'include',
-      headers: requestHeaders()
-    })
-    user.value = session.user
-    rememberRole(session.user.role)
-    return session.user
+  async function login(email: string, password: string, remember = false) {
+    return crmFetch('/api/auth/login', { method: 'POST', body: { email, password, remember } })
   }
 
-  async function registerCompany(body: {
-    companyName: string
-    firstName: string
-    lastName: string
-    email: string
-    password: string
-  }): Promise<AuthUser> {
-    const session = await $fetch<AuthSession>('/api/auth/register-company', {
-      method: 'POST',
-      body,
-      credentials: 'include',
-      headers: requestHeaders()
-    })
-    user.value = session.user
-    rememberRole(session.user.role)
-    return session.user
-  }
-
-  async function switchDevRole(role: string): Promise<AuthUser> {
-    const session = await $fetch<AuthSession>('/api/auth/dev-switch-role', {
-      method: 'POST',
-      body: { role },
-      credentials: 'include',
-      headers: requestHeaders()
-    })
-    user.value = session.user
-    rememberRole(session.user.role)
-    return session.user
+  function workspaces() {
+    return requestFetch<WorkspaceChoice[]>('/api/auth/workspaces', { headers })
   }
 
   async function logout(options?: { redirect?: boolean }) {
-    try {
-      await $fetch('/api/auth/logout', {
-        method: 'POST',
-        credentials: 'include',
-        headers: requestHeaders()
-      })
-    } catch {
-      // Сессия на клиенте очищается в любом случае.
-    }
-    user.value = null
-    roleCookie.value = null
-    if (options?.redirect !== false) await navigateTo('/login')
+    await crmFetch('/api/auth/logout', { method: 'POST' })
+    account.value = null
+    if (options?.redirect !== false) await navigateTo(centralUrl('/login'), { external: true })
   }
 
-  return {
-    user,
-    isAuthenticated: computed(() => !!user.value),
-    login,
-    logout,
-    fetchUser,
-    switchDevRole,
-    registerByInvite,
-    registerCompany
-  }
+  return { user, account, centralUrl, context, fetchUser, fetchAccount, login, logout, workspaces,
+    isAuthenticated: computed(() => !!user.value || !!account.value) }
 }

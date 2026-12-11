@@ -22,7 +22,7 @@ async function submit() {
   if (!props.report || pending.value) return
   pending.value = true
   try {
-    await $fetch(`/api/reports/${props.report.id}/send`, {
+    await crmFetch(`/api/reports/${props.report.id}/send`, {
       method: 'POST',
       credentials: 'include',
       body: { email: email.value.trim() }

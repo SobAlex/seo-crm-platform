@@ -9,7 +9,7 @@ const denied = computed(() => {
   const allowed = router.currentRoute.value.meta.roles as string[] | undefined
   return !!allowed && !hasRole(allowed)
 })
-const showChatWidget = computed(() => Boolean(auth.user.value) && role.value !== 'client')
+const showChatWidget = computed(() => Boolean(auth.user.value) && role.value !== 'client' && role.value !== 'contractor')
 </script>
 
 <template>

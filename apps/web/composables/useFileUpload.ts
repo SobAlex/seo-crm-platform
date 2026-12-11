@@ -59,7 +59,7 @@ export function useFileUpload(defaultOptions: FileUploadOptions = {}) {
     try {
       const fd = new FormData()
       fd.append('file', file, options?.fileName || file.name)
-      return await $fetch<UploadedFilePayload>('/api/files/upload', {
+      return await crmFetch<UploadedFilePayload>('/api/files/upload', {
         method: 'POST',
         credentials: 'include',
         body: fd

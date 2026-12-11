@@ -1,5 +1,4 @@
 // Схема SEO Control. Слои идут от независимых сущностей к зависимым.
-// Роли pm и employee — роли прототипа: pm ведёт клиентов, employee выполняет SEO.
 // Удаление компании каскадом снимает её данные. Необязательные ссылки (замещающий,
 // соисполнитель, этап воркфлоу, шаблон вопроса) обнуляются, чтобы история не пропадала.
 
@@ -18,8 +17,8 @@ enum Role {
   owner
   seo_head
   mgr_head
-  pm
-  employee
+  account_manager
+  seo_specialist
   contractor
   client
 }
@@ -28,6 +27,19 @@ enum InvitationStatus {
   PENDING
   ACCEPTED
   EXPIRED
+  REVOKED
+}
+
+enum RegistrationOrigin {
+  LEGACY
+  SELF_SERVICE
+  INVITATION
+}
+
+enum EmailTokenPurpose {
+  REGISTER
+  RESET_PASSWORD
+  CHANGE_EMAIL
 }
 
 enum BriefFieldType {
@@ -135,6 +147,8 @@ model Company {
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
 
+  workspaceFiles         WorkspaceFile[]
+  workspaceSlug          WorkspaceSlug?
   members                CompanyMember[]
   invitations            Invitation[]
   vacations              EmployeeVacation[]
@@ -157,16 +171,24 @@ model Company {
 }
 
 model User {
-  id           String   @id @default(cuid())
-  email        String   @unique
-  passwordHash String
-  firstName    String
-  lastName     String
-  phone        String?
-  avatar       String?
-  telegram     String?
-  isSuperAdmin Boolean  @default(false)
-  createdAt    DateTime @default(now())
+  id                 String              @id @default(cuid())
+  email              String              @unique
+  passwordHash       String
+  firstName          String
+  lastName           String
+  phone              String?
+  avatar             String?
+  telegram           String?
+  isSuperAdmin       Boolean             @default(false)
+  emailVerifiedAt    DateTime?
+  blockedAt          DateTime?
+  registrationOrigin RegistrationOrigin  @default(LEGACY)
+  companyCreatedAt   DateTime?
+  workspaceUploads   WorkspaceFile[]
+  globalSessions     GlobalSession[]
+  emailTokens        AccountEmailToken[]
+  issuedInvitations  Invitation[]        @relation("InvitationIssuer")
+  createdAt          DateTime            @default(now())
 
   memberships        CompanyMember[]
   vacations          EmployeeVacation[]  @relation("VacationSubject")
@@ -191,15 +213,16 @@ model User {
 }
 
 model CompanyMember {
-  id                String   @id @default(cuid())
+  id                String    @id @default(cuid())
   companyId         String
   userId            String
   role              Role
   department        String?
-  hourlyRate        Decimal? @db.Decimal(10, 2)
+  hourlyRate        Decimal?  @db.Decimal(10, 2)
   monthlyHoursQuota Int?
-  isActive          Boolean  @default(true)
-  createdAt         DateTime @default(now())
+  isActive          Boolean   @default(true)
+  blockedAt         DateTime?
+  createdAt         DateTime  @default(now())
 
   company                     Company                   @relation(fields: [companyId], references: [id], onDelete: Cascade)
   user                        User                      @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -209,6 +232,9 @@ model CompanyMember {
   taskAssigneeMembershipRefs  TaskAssignee[]            @relation("TaskAssigneeMembership")
   preferences                 UserWorkspacePreference[]
   calendarParticipations      CalendarParticipant[]
+  workspaceSessions           WorkspaceSession[]
+  workspaceCodes              WorkspaceCode[]
+  portalCard                  Client?                   @relation("ClientPortalMembership")
 
   @@unique([companyId, userId])
   @@index([userId])
@@ -216,18 +242,24 @@ model CompanyMember {
 }
 
 model Invitation {
-  id        String           @id @default(cuid())
-  companyId String
-  email     String
-  role      Role
-  firstName String?
-  lastName  String?
-  token     String           @unique
-  status    InvitationStatus @default(PENDING)
-  expiresAt DateTime
-  createdAt DateTime         @default(now())
+  id          String           @id @default(cuid())
+  companyId   String
+  email       String
+  role        Role
+  firstName   String?
+  lastName    String?
+  tokenDigest String?          @unique
+  issuedById  String?
+  clientId    String?
+  acceptedAt  DateTime?
+  revokedAt   DateTime?
+  status      InvitationStatus @default(PENDING)
+  expiresAt   DateTime
+  createdAt   DateTime         @default(now())
 
-  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  company  Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  issuedBy User?   @relation("InvitationIssuer", fields: [issuedById], references: [id], onDelete: SetNull)
+  client   Client? @relation("InvitationClient", fields: [companyId, clientId], references: [companyId, id], onDelete: NoAction, onUpdate: NoAction)
 
   @@index([companyId, email])
   @@index([status])
@@ -414,7 +446,7 @@ model Client {
   trashedAt       DateTime?
   archivedAt      DateTime?
   companyId       String
-  portalUserId    String?      @unique
+  portalUserId    String?
   name            String
   inn             String?
   city            String?
@@ -430,6 +462,8 @@ model Client {
 
   company                 Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
   portalUser              User?            @relation("ClientPortalUser", fields: [portalUserId], references: [id], onDelete: SetNull)
+  portalMembership        CompanyMember?   @relation("ClientPortalMembership", fields: [companyId, portalUserId], references: [companyId, userId], onDelete: NoAction, onUpdate: NoAction)
+  invitations             Invitation[]     @relation("InvitationClient")
   contacts                ClientContact[]
   briefs                  ClientBrief[]
   projects                Project[]
@@ -439,6 +473,7 @@ model Client {
   calendarEvents          CalendarEvent[]
 
   @@unique([companyId, id])
+  @@unique([companyId, portalUserId])
   @@index([companyId, status])
   @@index([inn])
 }
@@ -776,10 +811,10 @@ model Subscription {
   company              Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
   plan                 PlanTier             @default(TRIAL)
   status               SubscriptionStatus   @default(ACTIVE)
-  maxProjects          Int                  @default(5)
-  maxMembers           Int                  @default(5)
+  maxProjects          Int?                 @default(5)
+  maxMembers           Int?                 @default(5)
   startsAt             DateTime             @default(now())
-  expiresAt            DateTime
+  expiresAt            DateTime?
   autoRenew            Boolean              @default(false)
   createdAt            DateTime             @default(now())
   updatedAt            DateTime             @updatedAt
@@ -1414,10 +1449,10 @@ model SubscriptionPeriod {
   planVersionId  String?            @db.Uuid
   legacyPlan     PlanTier
   status         SubscriptionStatus
-  maxProjects    Int
-  maxMembers     Int
+  maxProjects    Int?
+  maxMembers     Int?
   startsAt       DateTime
-  expiresAt      DateTime
+  expiresAt      DateTime?
   autoRenew      Boolean
   entitlements   Json?
   recordedAt     DateTime           @default(now())
@@ -1532,4 +1567,98 @@ model AnalysisRecommendation {
   run AnalysisRun @relation(fields: [runId], references: [id], onDelete: Restrict)
 
   @@index([runId])
+}
+
+model WorkspaceSlug {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  slug      String   @unique
+  companyId String?  @unique
+  company   Company? @relation(fields: [companyId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  createdAt DateTime @default(now())
+}
+
+model GlobalSession {
+  id         String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  digest     String             @unique
+  userId     String
+  user       User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt  DateTime           @default(now())
+  seenAt     DateTime           @default(now())
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  workspaces WorkspaceSession[]
+  codes      WorkspaceCode[]
+
+  @@index([userId, revokedAt])
+}
+
+model WorkspaceSession {
+  id              String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  digest          String        @unique
+  globalSessionId String        @db.Uuid
+  globalSession   GlobalSession @relation(fields: [globalSessionId], references: [id], onDelete: Cascade)
+  memberId        String
+  member          CompanyMember @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  host            String
+  seenAt          DateTime      @default(now())
+  expiresAt       DateTime
+  revokedAt       DateTime?
+
+  @@index([memberId])
+  @@index([globalSessionId])
+}
+
+model WorkspaceCode {
+  id              String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  digest          String        @unique
+  globalSessionId String        @db.Uuid
+  globalSession   GlobalSession @relation(fields: [globalSessionId], references: [id], onDelete: Cascade)
+  memberId        String
+  member          CompanyMember @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  host            String
+  callback        String
+  state           String
+  challenge       String
+  returnPath      String
+  expiresAt       DateTime
+  usedAt          DateTime?
+
+  @@unique([globalSessionId, host, state])
+  @@index([memberId])
+}
+
+model AccountEmailToken {
+  id        String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  purpose   EmailTokenPurpose
+  email     String
+  digest    String            @unique
+  userId    String?
+  user      User?             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  binding   String?
+  expiresAt DateTime
+  usedAt    DateTime?
+
+  @@unique([purpose, email])
+  @@index([userId])
+}
+
+model AuthRateLimit {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  key         String   @unique
+  windowStart DateTime
+  hits        Int
+
+  @@index([windowStart])
+}
+
+model WorkspaceFile {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name       String   @unique
+  companyId  String
+  company    Company  @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  uploaderId String?
+  uploader   User?    @relation(fields: [uploaderId], references: [id], onDelete: SetNull)
+  createdAt  DateTime @default(now())
+
+  @@index([companyId])
 }

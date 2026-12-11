@@ -29,7 +29,7 @@ const pending = ref(false)
 
 async function load() {
   try {
-    const row = await $fetch<{
+    const row = await crmFetch<{
       name: string
       inn: string | null
       city: string | null
@@ -62,7 +62,7 @@ async function submit() {
   const f = form.value
   pending.value = true
   try {
-    await $fetch(`/api/clients/${route.params.id}`, {
+    await crmFetch(`/api/clients/${route.params.id}`, {
       method: 'PUT',
       credentials: 'include',
       body: {

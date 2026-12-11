@@ -38,7 +38,7 @@ const open = computed({
 watch(open, async v => {
   if (!v) return
   try {
-    members.value = await $fetch<{ id: string; name: string; role: string }[]>('/api/members', { credentials: 'include' })
+    members.value = await crmFetch<{ id: string; name: string; role: string }[]>('/api/members', { credentials: 'include' })
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
   }

@@ -1,19 +1,23 @@
-import type { H3Event } from 'h3'
-import { deleteCookie, setCookie } from 'h3'
+import { deleteCookie, getCookie, setCookie, type H3Event } from 'h3'
 
-const WEEK = 60 * 60 * 24 * 7
-const MONTH = 60 * 60 * 24 * 30
+export const cookieOptions = { httpOnly: true, sameSite: 'lax', secure: true, path: '/' } as const
+const credentialName = (event: H3Event) => isCentral(event) ? '__Host-crm-global' : '__Host-crm-workspace'
 
-export function writeAuthCookie(event: H3Event, token: string, remember = false) {
-  setCookie(event, 'auth_token', token, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    path: '/',
-    maxAge: remember ? MONTH : WEEK
-  })
+export function readSessionCookie(event: H3Event) {
+  return getCookie(event, credentialName(event))
 }
 
-export function clearAuthCookie(event: H3Event) {
+export function writeSessionCookie(event: H3Event, issued: { sessionToken: string; expiresAt: string }) {
+  setCookie(event, credentialName(event), issued.sessionToken, { ...cookieOptions, expires: new Date(issued.expiresAt) })
+}
+
+export function clearSessionCookie(event: H3Event) {
+  deleteCookie(event, credentialName(event), cookieOptions)
   deleteCookie(event, 'auth_token', { path: '/' })
+  deleteCookie(event, 'seo_role', { path: '/' })
+}
+
+export interface IssuedSession {
+  sessionToken: string
+  expiresAt: string
 }

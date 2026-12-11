@@ -1,11 +1,11 @@
 import { Body, Controller, Get, Param, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { AuthPayload } from '../auth/auth.types';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
 import { AnalyticsService } from './analytics.service';
 import { ImportQueriesDto, UpdateSourceDto } from './dto';
 
 @Controller()
-@UseGuards(JwtAuthGuard)
+@UseGuards(WorkspaceAuthGuard)
 export class AnalyticsController {
   constructor(private readonly analytics: AnalyticsService) {}
 

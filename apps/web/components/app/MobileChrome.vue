@@ -2,10 +2,10 @@
 import { BOTTOM, NAV, isActive } from '~/constants/nav'
 
 const route = useRoute()
-const { role, user } = useRole()
+const { role } = useRole()
 const auth = useAuth()
 const open = useState('sidebar-open', () => false)
-const initials = computed(() => (auth.user.value ? personInitials(auth.user.value) : user.value.initials))
+const initials = computed(() => (auth.user.value ? personInitials(auth.user.value) : ''))
 
 const bottom = computed(() =>
   role.value === 'client' ? [] : NAV.filter(i => BOTTOM.includes(i.id) && i.roles.includes(role.value))
@@ -17,7 +17,7 @@ const bottom = computed(() =>
     <button type="button" aria-label="Открыть меню" class="w-10 h-10 -ml-2 rounded-full active:bg-black/5 flex items-center justify-center" @click="open = true">
       <AppIcon name="menu" class="w-5 h-5 text-zinc-800" />
     </button>
-    <NuxtLink :to="homeFor(role)" class="text-sm font-semibold tracking-tight">{{ COMPANY.name }}</NuxtLink>
+    <NuxtLink :to="homeFor(role)" class="text-sm font-semibold tracking-tight">{{ auth.user.value?.companyName }}</NuxtLink>
     <button type="button" aria-label="Профиль и роль" class="w-8 h-8 rounded-full bg-zinc-900 text-white text-[10px] font-semibold flex items-center justify-center" @click="open = true">{{ initials }}</button>
   </header>
 

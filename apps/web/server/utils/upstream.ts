@@ -1,26 +1,46 @@
-import { createError, getCookie } from 'h3'
+import { createError, getRequestIP, type H3Event } from 'h3'
 
-export function apiOrigin(): string {
-  return useRuntimeConfig().public.apiBase || 'http://localhost:3001'
+export function apiOrigin() {
+  return useRuntimeConfig().apiBase
 }
 
-export function authCookieHeader(event: Parameters<typeof getCookie>[0]): HeadersInit | undefined {
-  const token = getCookie(event, 'auth_token')
-  return token ? { cookie: `auth_token=${encodeURIComponent(token)}` } : undefined
+export function bffHeaders(event: H3Event): HeadersInit {
+  const secret = process.env.CRM_BFF_SECRET
+  if (!secret || secret.length < 32) throw createError({ statusCode: 503, statusMessage: 'Authentication unavailable' })
+  const headers: Record<string, string> = {
+    'x-crm-bff': secret,
+    'x-crm-host': requestHost(event),
+    'x-crm-rate-source': getRequestIP(event, { xForwardedFor: false }) || 'local'
+  }
+  const session = readSessionCookie(event)
+  if (session) headers['x-crm-session'] = session
+  return headers
 }
 
-/** Проксирует запрос к Nest и отдаёт клиенту его текст ошибки. */
+export function upstreamUrl(path: string) {
+  if (!path.startsWith('/api/') || path.split('/').some((part) => {
+    try {
+      const decoded = decodeURIComponent(part)
+      return decoded === '.' || decoded === '..' || /[\\/?#%\x00-\x1f]/.test(decoded)
+    } catch {
+      return true
+    }
+  })) throw createError({ statusCode: 404 })
+  return apiOrigin() + path
+}
+
+/** Nest responses are private to the BFF. Only explicit auth handlers can write cookies. */
 export async function upstream<T>(path: string, options: Parameters<typeof $fetch>[1] = {}): Promise<T> {
+  const url = upstreamUrl(path)
   try {
-    return await $fetch<T>(`${apiOrigin()}${path}`, options)
+    return await $fetch(url, { ...options, redirect: 'error', retry: 0 }) as T
   } catch (error) {
     const err = error as { statusCode?: number; status?: number; data?: { message?: unknown } }
+    const statusCode = err.statusCode || err.status || 503
     const message = err.data?.message
-    const text = Array.isArray(message) ? message.map(String).join('. ') : typeof message === 'string' ? message : 'Ошибка запроса'
-    throw createError({
-      statusCode: err.statusCode || err.status || 500,
-      statusMessage: text,
-      data: { message: text }
-    })
+    const detail = statusCode < 500 && message
+      ? (Array.isArray(message) ? message.map(String).join('. ') : String(message))
+      : 'Не удалось выполнить запрос'
+    throw createError({ statusCode, data: { message: detail } })
   }
 }

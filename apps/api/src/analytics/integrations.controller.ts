@@ -2,7 +2,7 @@ import { BadRequestException, Body, Controller, Get, Param, Put, Req, UseGuards 
 import { IntegrationService, IntegrationStatus, Prisma } from '@prisma/client';
 import { IsIn, IsObject, IsOptional } from 'class-validator';
 import { AuthPayload } from '../auth/auth.types';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
 import { assertCan } from '../access';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -36,7 +36,7 @@ function presentConfig(config: Prisma.JsonValue) {
 }
 
 @Controller('api/integrations')
-@UseGuards(JwtAuthGuard)
+@UseGuards(WorkspaceAuthGuard)
 export class IntegrationsController {
   constructor(private readonly prisma: PrismaService) {}
 

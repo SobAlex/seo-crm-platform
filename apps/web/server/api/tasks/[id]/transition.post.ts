@@ -6,6 +6,6 @@ export default defineEventHandler(async (event) => {
   return upstream(`/api/tasks/${encodeURIComponent(id || '')}/transition`, {
     method: 'POST',
     body,
-    headers: authCookieHeader(event)
+    headers: bffHeaders(event)
   })
 })

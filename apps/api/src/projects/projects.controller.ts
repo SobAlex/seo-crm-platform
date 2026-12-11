@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { AuthPayload } from '../auth/auth.types';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
 import {
   AddRoadmapItemDto,
   ApplyMonthlyPlanDto,
@@ -17,7 +17,7 @@ import {
 import { ProjectsService } from './projects.service';
 
 @Controller('api/projects')
-@UseGuards(JwtAuthGuard)
+@UseGuards(WorkspaceAuthGuard)
 export class ProjectsController {
   constructor(private readonly projects: ProjectsService) {}
 

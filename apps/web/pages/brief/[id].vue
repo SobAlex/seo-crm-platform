@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Страница просмотра ответов клиента на бриф в режиме Read-Only.
-definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'pm', 'employee', 'client'] })
+definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist', 'client'] })
 useHead({ title: 'Ответы на бриф — SEO Control' })
 
 type BriefFieldType = 'TEXT' | 'CHECKBOX' | 'RADIO'
@@ -44,7 +44,7 @@ const loading = ref(true)
 async function loadBrief() {
   loading.value = true
   try {
-    brief.value = await $fetch<BriefDetailPayload>(`/api/briefs/${encodeURIComponent(String(route.params.id || ''))}`, {
+    brief.value = await crmFetch<BriefDetailPayload>(`/api/briefs/${encodeURIComponent(String(route.params.id || ''))}`, {
       credentials: 'include'
     })
   } catch (error) {

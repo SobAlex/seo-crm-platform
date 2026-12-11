@@ -43,7 +43,7 @@ const link = computed(() => (path.value ? origin + path.value : ''))
 async function loadClients() {
   loading.value = true
   try {
-    const rows = await $fetch<ApiClientBriefOption[]>('/api/clients', { credentials: 'include' })
+    const rows = await crmFetch<ApiClientBriefOption[]>('/api/clients', { credentials: 'include' })
     clients.value = rows
     const match = props.prefillClient
       ? rows.find(c => c.id === props.prefillClient || c.slug === props.prefillClient)
@@ -64,7 +64,7 @@ async function ensureBriefForSelected() {
   if (!selectedClientId.value || !can('client.manage')) return
   creating.value = true
   try {
-    const created = await $fetch<{ id: string; status: 'DRAFT' | 'SENT' | 'COMPLETED'; publicToken: string }>(`/api/briefs/client/${selectedClientId.value}`, {
+    const created = await crmFetch<{ id: string; status: 'DRAFT' | 'SENT' | 'COMPLETED'; publicToken: string }>(`/api/briefs/client/${selectedClientId.value}`, {
       method: 'POST',
       credentials: 'include'
     })
@@ -101,7 +101,7 @@ async function copy() {
   try { await navigator.clipboard?.writeText(link.value) } catch { /* ignore */ }
   if (activeBrief.value?.id && activeBrief.value.status === 'DRAFT') {
     try {
-      await $fetch(`/api/briefs/${activeBrief.value.id}/send`, { method: 'POST', credentials: 'include' })
+      await crmFetch(`/api/briefs/${activeBrief.value.id}/send`, { method: 'POST', credentials: 'include' })
       activeBrief.value.status = 'SENT'
       activeBrief.value.state = 'sent'
     } catch { /* ignore */ }
@@ -112,7 +112,7 @@ async function copy() {
 async function submit() {
   if (activeBrief.value?.id && activeBrief.value.status === 'DRAFT') {
     try {
-      await $fetch(`/api/briefs/${activeBrief.value.id}/send`, { method: 'POST', credentials: 'include' })
+      await crmFetch(`/api/briefs/${activeBrief.value.id}/send`, { method: 'POST', credentials: 'include' })
     } catch { /* ignore */ }
   }
   emit('sent', {

@@ -2,12 +2,9 @@ import { ForbiddenException } from '@nestjs/common';
 import { can, isRole, profileOf, scopeOf, type AccessContext, type Action, type Role, type Scope } from '@crm/access';
 import { AuthPayload } from './auth/auth.types';
 
-/** Роль из JWT (pm, employee, project_manager) → роль матрицы @crm/access. */
-export function accessRole(dbRole: string): Role {
-  if (dbRole === 'pm' || dbRole === 'project_manager') return 'account_manager';
-  if (dbRole === 'employee') return 'seo_specialist';
-  if (isRole(dbRole)) return dbRole;
-  return 'client';
+export function accessRole(role: string): Role {
+  if (isRole(role)) return role;
+  throw new ForbiddenException('Некорректная роль');
 }
 
 export function scopeFor(actor: AuthPayload, action: Action): Scope {

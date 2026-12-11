@@ -12,7 +12,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { projectSlug } from '../projects/slugs';
 
-const COMPOSE_ROLES = new Set(['owner', 'seo_head', 'mgr_head', 'pm', 'employee']);
+const COMPOSE_ROLES = new Set(['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist']);
 const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
 
 const FORWARD: Partial<Record<ReportStatus, ReportStatus[]>> = {

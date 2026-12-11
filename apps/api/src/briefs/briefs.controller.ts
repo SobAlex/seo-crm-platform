@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Param, Post, Req, UseGuards } from '@nestjs/common';
 import { AuthPayload } from '../auth/auth.types';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
 import { BriefsService } from './briefs.service';
 import { SendBriefEmailDto, SubmitBriefDto } from './dto';
 
@@ -19,25 +19,25 @@ export class BriefsController {
   }
 
   @Post('client/:clientId')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(WorkspaceAuthGuard)
   createForClient(@Req() req: { user: AuthPayload }, @Param('clientId') clientId: string) {
     return this.briefs.createForClient(req.user, clientId);
   }
 
   @Post(':id/send')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(WorkspaceAuthGuard)
   markSent(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
     return this.briefs.markSent(req.user, id);
   }
 
   @Post(':id/send-email')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(WorkspaceAuthGuard)
   sendEmail(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Body() dto: SendBriefEmailDto) {
     return this.briefs.sendEmail(req.user, id, dto.email);
   }
 
   @Get(':id')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(WorkspaceAuthGuard)
   getOne(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
     return this.briefs.getOne(req.user, id);
   }

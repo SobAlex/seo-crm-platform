@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // settings.html → Сетка 1 (Registry): табы Общие / Интеграции / Роли и доступ / Биллинг (#hash), окна интеграций и оплаты.
-import { ENUM_TO_SERVICE, INT_DEFAULT, SERVICES, SERVICE_TO_ENUM, useCompanyIntegrations, type BillingPaid, type PlanId, type ServiceId } from '~/types/settings'
+import { ENUM_TO_SERVICE, INT_DEFAULT, SERVICES, SERVICE_TO_ENUM, useCompanyIntegrations, type ServiceId } from '~/types/settings'
 
-definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'pm', 'employee'] })
+definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist'] })
 useHead({ title: 'Настройки компании — SEO Control' })
 
 const { can, hasRole } = useRole()
@@ -12,7 +12,6 @@ const { confirm } = useConfirm()
 const profileOk = computed(() => can('company.profile.manage'))
 const intOk = computed(() => can('integrations.manage'))
 const billingOk = computed(() => can('company.billing.manage'))
-const BILLING_TIP = 'Тариф и счета доступны только владельцу компании'
 
 // Табы: недоступный роли таб остаётся, но выключен с подсказкой; открывается первый доступный.
 const tabOptions = computed(() => [
@@ -38,7 +37,7 @@ const company = ref({
 
 onMounted(async () => {
   try {
-    const me = await $fetch<{
+    const me = await crmFetch<{
       companyName: string
       companyInn: string | null
       companyCity: string | null
@@ -63,7 +62,7 @@ async function saveCompany() {
     return
   }
   try {
-    const saved = await $fetch<{ companyName: string }>('/api/auth/company', {
+    const saved = await crmFetch<{ companyName: string }>('/api/auth/company', {
       method: 'PUT',
       credentials: 'include',
       body: {
@@ -118,7 +117,7 @@ async function disconnect(id: ServiceId) {
   })
   if (!ok) return
   try {
-    await $fetch(`/api/integrations/${SERVICE_TO_ENUM[id]}`, {
+    await crmFetch(`/api/integrations/${SERVICE_TO_ENUM[id]}`, {
       method: 'PUT',
       credentials: 'include',
       body: { status: 'DISCONNECTED', config: {} }
@@ -132,7 +131,7 @@ async function disconnect(id: ServiceId) {
 
 async function loadIntegrations() {
   try {
-    const rows = await $fetch<{ service: string; status: string; config?: { account?: string; projectsCount?: number } }[]>('/api/integrations', { credentials: 'include' })
+    const rows = await crmFetch<{ service: string; status: string; config?: { account?: string; projectsCount?: number } }[]>('/api/integrations', { credentials: 'include' })
     const next = structuredClone(INT_DEFAULT)
     for (const r of rows) {
       const key = ENUM_TO_SERVICE[r.service]
@@ -152,96 +151,46 @@ onMounted(() => {
   void loadBilling()
 })
 
-// Биллинг
-const PLAN_CARDS = computed(() => [
-  { id: 'start' as PlanId, name: 'Старт', sub: 'Небольшие команды', price: '1 900', features: ['До 3 проектов', 'До 3 сотрудников', 'Задачи, приёмка и отчёты'], current: billing.value?.plan === 'START' },
-  { id: 'pro' as PlanId, name: 'Про', sub: 'Хит', price: '4 900', features: ['До 15 проектов · 10 сотрудников', 'Автоматический съём позиций', 'Портал клиентов и отчёты'], current: billing.value?.plan === 'PRO' },
-  { id: 'ent' as PlanId, name: 'Агентство', sub: 'Сети и in-house', price: '9 900', features: ['Безлимит проектов и команды', 'Приоритетная поддержка', 'Портал клиентов'], current: billing.value?.plan === 'AGENCY' }
-])
-
-const checkoutOpen = ref(false)
-const tariffOpen = ref(false)
-const tariffPlan = ref<PlanId>('pro')
-function openTariff(plan: PlanId = 'pro') {
-  tariffPlan.value = plan
-  tariffOpen.value = true
-}
-
-const autoRenew = ref(true)
-function toggleRenew() {
-  autoRenew.value = !autoRenew.value
-  notify(autoRenew.value ? 'Автопродление включено' : 'Автопродление отключено')
-}
-
-const paidUntil = ref('')
-
-interface Payment { date: string; purpose: string; amount: number; method: string; ok: boolean | 'trial'; doc: string | null }
-interface BillingInvoice { id: string; amount: number; status: string; description: string; paidAt: string | null; createdAt: string }
 interface BillingCurrent {
   plan: 'TRIAL' | 'START' | 'PRO' | 'AGENCY'
+  planCode: string | null
+  planVersion: number | null
   status: 'ACTIVE' | 'PAST_DUE' | 'CANCELED' | 'EXPIRED'
-  expiresAt: string
-  daysLeft: number
+  expiresAt: string | null
   projectsUsed: number
-  maxProjects: number
+  maxProjects: number | null
   membersUsed: number
-  maxMembers: number
-  invoices: BillingInvoice[]
+  maxMembers: number | null
+  invoices: { id: string; amount: number; status: string; description: string; paidAt: string | null; createdAt: string }[]
 }
-const PLAN_VIEW = {
-  TRIAL: { title: 'Триал', badge: 'TRIAL 14 ДНЕЙ', price: '0' },
-  START: { title: 'Старт', badge: 'START', price: '1 900' },
-  PRO: { title: 'Про', badge: 'PRO', price: '4 900' },
-  AGENCY: { title: 'Агентство', badge: 'AGENCY', price: '9 900' }
-} as const
-const billing = ref<BillingCurrent | null>(null)
-const planView = computed(() => PLAN_VIEW[billing.value?.plan ?? 'TRIAL'])
-const payments = ref<Payment[]>([])
-let actN = 1042
 
-function ruDate(iso: string | null) {
-  return fmtDate(iso)
-}
-function usagePct(used: number, max: number) {
-  if (!max) return 0
-  return Math.min(100, Math.round((used / max) * 100))
-}
-function usageBar(used: number, max: number) {
-  return usagePct(used, max) >= 90 ? 'bg-red-500' : 'bg-zinc-900'
+const billing = ref<BillingCurrent | null>(null)
+const billingLoading = ref(false)
+const billingError = ref('')
+const planNames = { TRIAL: 'Пробный тариф', START: 'Старт', PRO: 'Про', AGENCY: 'Агентство' }
+const planTitle = computed(() => {
+  if (!billing.value) return ''
+  if (billing.value.planCode === 'internal-test') return 'Внутренний тестовый тариф'
+  return planNames[billing.value.plan]
+})
+const billingStatus = { ACTIVE: 'Активна', PAST_DUE: 'Просрочена', CANCELED: 'Отменена', EXPIRED: 'Истекла' }
+
+function usage(used: number, maximum: number | null) {
+  return maximum === null ? `${used} · без лимита` : `${used} из ${maximum}`
 }
 
 async function loadBilling() {
+  if (!billingOk.value) return
+  billingLoading.value = true
+  billingError.value = ''
   try {
-    const data = await $fetch<BillingCurrent>('/api/billing/current', { credentials: 'include' })
-    billing.value = data
-    paidUntil.value = ruDate(data.expiresAt)
-    payments.value = data.invoices.map(row => ({
-      date: ruDate(row.paidAt || row.createdAt),
-      purpose: row.description,
-      amount: row.amount,
-      method: '—',
-      ok: row.status === 'PAID',
-      doc: null
-    }))
-  } catch {
-    billing.value = null
+    billing.value = await crmFetch<BillingCurrent>('/api/billing/current')
+  } catch (err) {
+    billingError.value = apiErrorMessage(err)
+  } finally {
+    billingLoading.value = false
   }
 }
-
-function onPaid(d: BillingPaid) {
-  paidUntil.value = d.until || '26.11.2026'
-  payments.value.unshift({
-    date: fmtDate(new Date()),
-    purpose: d.purpose || 'Подписка «Про» на 1 месяц',
-    amount: d.amount || 9900,
-    method: d.method === 'invoice' ? 'Безналичный расчёт' : 'Карта •••• 4242',
-    ok: true,
-    doc: 'А-' + (++actN)
-  })
-}
-
-const fmt = (n: number) => fmtMoney(n)
-const PILL = 'rounded-full text-sm'
 </script>
 
 <template>
@@ -278,7 +227,7 @@ const PILL = 'rounded-full text-sm'
             <span class="w-16 h-16 rounded-2xl bg-zinc-900 text-white text-xl font-semibold flex items-center justify-center shrink-0">РМ</span>
             <div>
               <AccessGate :allowed="profileOk" :tip="TIP_SYSTEM">
-                <UButton color="white" :class="PILL" :disabled="!profileOk" @click="logoInput?.click()">Загрузить логотип</UButton>
+                <UButton color="white" class="rounded-full" :disabled="!profileOk" @click="logoInput?.click()">Загрузить логотип</UButton>
               </AccessGate>
               <input ref="logoInput" type="file" accept="image/png,image/svg+xml" class="hidden" @change="onLogo">
               <div class="text-xs text-zinc-500 mt-1.5">PNG или SVG, до 1 МБ</div>
@@ -365,149 +314,35 @@ const PILL = 'rounded-full text-sm'
     </div>
 
     <!-- БИЛЛИНГ -->
-    <div v-show="tab === 'billing'" class="space-y-6">
-      <section class="bg-white rounded-2xl shadow-card p-6 space-y-5">
-        <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
-          <div class="min-w-0">
-            <div class="text-xs font-medium text-zinc-500 mb-1">Текущий тариф</div>
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="text-2xl font-semibold tracking-tight">{{ planView.title }}</span>
-              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-zinc-900 text-white">{{ planView.badge }}</span>
-              <SharedStatusBadge
-                :label="billing?.status === 'EXPIRED' ? 'Доступ закончился' : `Осталось ${billing?.daysLeft ?? '…'} дн. · до ${paidUntil || '…'}`"
-                :tone="billing?.status === 'EXPIRED' ? 'red' : 'emerald'"
-              />
-            </div>
-            <div class="mt-2 text-sm text-zinc-700"><span class="text-xl font-semibold tracking-tight tabular-nums text-ink">{{ planView.price }}</span> <span class="text-zinc-500">₽ / месяц</span></div>
-            <p v-if="billing" class="text-xs text-zinc-500 mt-1.5">Проекты {{ billing.projectsUsed }} из {{ billing.maxProjects }} · команда {{ billing.membersUsed }} из {{ billing.maxMembers }}</p>
-          </div>
-          <div class="flex flex-col sm:flex-row gap-2 shrink-0">
-            <AccessGate :allowed="billingOk" :tip="BILLING_TIP">
-              <UButton :disabled="!billingOk" :data-deny-tip="BILLING_TIP" class="justify-center" @click="checkoutOpen = true">Продлить / Оплатить подписку</UButton>
-            </AccessGate>
-            <AccessGate :allowed="billingOk" :tip="BILLING_TIP">
-              <UButton color="white" :disabled="!billingOk" :data-deny-tip="BILLING_TIP" :class="[PILL, 'justify-center text-zinc-700']" @click="openTariff()">Сменить тариф</UButton>
-            </AccessGate>
-          </div>
-        </div>
-
-        <div v-if="billing" class="grid sm:grid-cols-2 gap-4">
-          <div>
-            <div class="flex items-center justify-between text-xs mb-1.5">
-              <span class="font-medium text-zinc-700">Проекты</span>
-              <span class="tabular-nums text-zinc-500">{{ billing.projectsUsed }} из {{ billing.maxProjects }}</span>
-            </div>
-            <div class="h-1.5 bg-zinc-100 rounded-full overflow-hidden">
-              <div class="h-full rounded-full" :class="usageBar(billing.projectsUsed, billing.maxProjects)" :style="{ width: usagePct(billing.projectsUsed, billing.maxProjects) + '%' }" />
-            </div>
-            <p v-if="usagePct(billing.projectsUsed, billing.maxProjects) >= 90" class="text-xs text-red-600 mt-1.5">Лимит проектов почти исчерпан. Перейдите на тариф выше.</p>
-          </div>
-          <div>
-            <div class="flex items-center justify-between text-xs mb-1.5">
-              <span class="font-medium text-zinc-700">Команда</span>
-              <span class="tabular-nums text-zinc-500">{{ billing.membersUsed }} из {{ billing.maxMembers }}</span>
-            </div>
-            <div class="h-1.5 bg-zinc-100 rounded-full overflow-hidden">
-              <div class="h-full rounded-full" :class="usageBar(billing.membersUsed, billing.maxMembers)" :style="{ width: usagePct(billing.membersUsed, billing.maxMembers) + '%' }" />
-            </div>
-            <p v-if="usagePct(billing.membersUsed, billing.maxMembers) >= 90" class="text-xs text-red-600 mt-1.5">Лимит сотрудников почти исчерпан. Перейдите на тариф выше.</p>
-          </div>
-        </div>
-
-        <div class="rounded-2xl bg-zinc-50 border border-zinc-100 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-          <div class="min-w-0">
-            <div class="text-xs font-medium text-zinc-500 mb-1">Платёжный метод</div>
-            <div class="text-sm font-medium text-ink">МИР •••• 4242 <span class="text-zinc-400 font-normal">(истекает 12/28)</span></div>
-          </div>
+    <div v-if="tab === 'billing' && billingOk" class="space-y-6">
+      <p v-if="billingLoading" role="status" class="text-sm text-zinc-500">Загружаем подписку…</p>
+      <p v-else-if="billingError" role="alert" class="text-sm text-red-700">{{ billingError }}</p>
+      <template v-else-if="billing">
+        <section class="rounded-2xl border border-zinc-100 bg-white p-6 space-y-4">
           <div class="flex flex-wrap items-center gap-3">
-            <AccessGate :allowed="billingOk" :tip="TIP_SYSTEM">
-              <button
-                type="button"
-                :aria-pressed="autoRenew"
-                :disabled="!billingOk"
-                class="inline-flex items-center gap-2 h-8 px-3 rounded-full text-xs font-medium border transition disabled:opacity-50 disabled:cursor-not-allowed"
-                :class="autoRenew ? 'bg-emerald-50 text-emerald-800 border-emerald-100 hover:bg-emerald-100' : 'bg-zinc-100 text-zinc-600 border-zinc-200 hover:bg-zinc-200/70'"
-                @click="toggleRenew"
-              >
-                <span class="w-1.5 h-1.5 rounded-full" :class="autoRenew ? 'bg-emerald-500' : 'bg-zinc-400'" />
-                <span>Автопродление: {{ autoRenew ? 'включено' : 'выключено' }}</span>
-              </button>
-            </AccessGate>
-            <AccessGate :allowed="billingOk" :tip="TIP_SYSTEM">
-              <UButton color="white" size="xs" class="rounded-full text-zinc-700" :disabled="!billingOk" @click="notify('Откроем форму привязки карты в следующем релизе')">Привязать другую карту</UButton>
-            </AccessGate>
+            <h2 class="text-xl font-semibold">{{ planTitle }}</h2>
+            <SharedStatusBadge :label="billingStatus[billing.status]" :tone="billing.status === 'ACTIVE' ? 'emerald' : 'red'" />
           </div>
-        </div>
-      </section>
-
-      <div class="mb-3 flex items-end justify-between gap-3">
-        <h3 class="text-sm font-semibold tracking-tight">Тарифы</h3>
-        <span class="text-xs text-zinc-500">При оплате за год — скидка 20%</span>
-      </div>
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 lg:gap-4 pt-2">
-        <div v-for="p in PLAN_CARDS" :key="p.id" class="relative bg-white rounded-2xl shadow-card p-4 lg:p-5 flex flex-col gap-4" :class="p.current && 'ring-2 ring-accent'">
-          <span v-if="p.current" class="absolute -top-2.5 left-4 px-2 py-0.5 rounded-full bg-accent text-white text-[11px] font-medium">Ваш тариф</span>
-          <div><div class="text-sm font-semibold">{{ p.name }}</div><div class="text-xs text-zinc-500 mt-0.5">{{ p.sub }}</div></div>
-          <div><span class="text-2xl font-semibold tracking-tight tabular-nums">{{ p.price }}</span><span class="text-xs text-zinc-500"> ₽/мес</span></div>
-          <ul class="space-y-2 text-xs text-zinc-600 flex-1">
-            <li v-for="f in p.features" :key="f" class="flex items-start gap-2"><svg class="w-4 h-4 text-emerald-600 shrink-0 mt-px" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7" /></svg><span>{{ f }}</span></li>
+          <p class="text-sm text-zinc-600">{{ billing.expiresAt ? 'Окончание периода ' + fmtDate(billing.expiresAt) : 'Без срока окончания' }}</p>
+          <dl class="grid gap-4 sm:grid-cols-2 text-sm">
+            <div><dt class="text-zinc-500">Активные проекты</dt><dd class="font-medium">{{ usage(billing.projectsUsed, billing.maxProjects) }}</dd></div>
+            <div><dt class="text-zinc-500">Активные сотрудники</dt><dd class="font-medium">{{ usage(billing.membersUsed, billing.maxMembers) }}</dd></div>
+          </dl>
+        </section>
+        <section class="rounded-2xl border border-zinc-100 bg-white p-6 space-y-3">
+          <h2 class="font-semibold">История счетов</h2>
+          <p v-if="!billing.invoices.length" class="text-sm text-zinc-500">Счетов пока нет.</p>
+          <ul v-else class="divide-y divide-zinc-100">
+            <li v-for="invoice in billing.invoices" :key="invoice.id" class="py-3 flex flex-wrap justify-between gap-2 text-sm">
+              <span>{{ fmtDate(invoice.paidAt ?? invoice.createdAt) }} · {{ invoice.description }}</span>
+              <span>{{ fmtMoney(invoice.amount) }} · {{ invoice.status === 'PAID' ? 'Оплачен' : invoice.status }}</span>
+            </li>
           </ul>
-          <AccessGate :allowed="billingOk" :tip="TIP_SYSTEM" block>
-            <UButton v-if="p.current" block :class="PILL" :disabled="!billingOk" @click="checkoutOpen = true">Продлить / Оплатить</UButton>
-            <UButton v-else color="white" block :class="PILL" :disabled="!billingOk" @click="openTariff(p.id)">Выбрать</UButton>
-          </AccessGate>
-        </div>
-      </div>
-
-      <section class="bg-white rounded-2xl shadow-card overflow-hidden">
-        <div class="px-4 lg:px-6 py-4 flex items-center justify-between gap-3">
-          <h3 class="text-sm font-semibold tracking-tight">История платежей</h3>
-          <AccessGate :allowed="billingOk" :tip="TIP_SYSTEM">
-            <button type="button" :disabled="!billingOk" class="text-xs text-zinc-500 hover:text-zinc-900 transition disabled:opacity-50" @click="notify('Акт сверки за 2026 год скачивается')">Акт сверки</button>
-          </AccessGate>
-        </div>
-        <div class="overflow-x-auto border-t border-zinc-100">
-          <table class="w-full text-sm min-w-[720px]">
-            <thead>
-              <tr class="text-left text-[11px] font-medium text-zinc-400 uppercase tracking-wider border-b border-zinc-100">
-                <th class="px-4 lg:px-6 py-2.5">Дата платежа</th>
-                <th class="px-4 py-2.5">Назначение</th>
-                <th class="px-4 py-2.5 text-right">Сумма</th>
-                <th class="px-4 py-2.5">Способ оплаты</th>
-                <th class="px-4 py-2.5">Статус</th>
-                <th class="px-4 lg:px-6 py-2.5 text-right">Документы</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-zinc-50">
-              <tr v-if="!payments.length">
-                <td colspan="6" class="px-4 lg:px-6 py-6 text-sm text-zinc-500">Платежей пока нет</td>
-              </tr>
-              <tr v-for="(row, i) in payments" :key="row.doc ?? `pay-${i}`" class="hover:bg-zinc-50/50 transition">
-                <td class="px-4 lg:px-6 py-3 tabular-nums text-zinc-500 whitespace-nowrap">{{ row.date }}</td>
-                <td class="px-4 py-3">{{ row.purpose }}</td>
-                <td class="px-4 py-3 text-right tabular-nums font-medium whitespace-nowrap">{{ row.amount ? fmt(row.amount) : '0 ₽' }}</td>
-                <td class="px-4 py-3 text-zinc-600 whitespace-nowrap">{{ row.method }}</td>
-                <td class="px-4 py-3">
-                  <SharedStatusBadge v-if="row.ok === 'trial'" label="Триал" badge-class="bg-accent/10 text-accent" />
-                  <SharedStatusBadge v-else-if="row.ok" label="Оплачено" tone="emerald" />
-                  <SharedStatusBadge v-else label="Отклонено" tone="red" />
-                </td>
-                <td class="px-4 lg:px-6 py-3 text-right">
-                  <span v-if="!row.doc || !row.ok || row.ok === 'trial'" class="text-xs text-zinc-400">—</span>
-                  <AccessGate v-else :allowed="billingOk" :tip="TIP_SYSTEM">
-                    <button type="button" :disabled="!billingOk" class="inline-flex items-center gap-1 text-xs text-accent hover:underline whitespace-nowrap disabled:opacity-50" @click="notify('Формирование акта № ' + row.doc + ' и скачивание PDF')">Акт / Чек</button>
-                  </AccessGate>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
+        </section>
+      </template>
     </div>
 
     <ModalsIntegration v-model="wizardOpen" />
     <ModalsIntegrationOauth v-model="oauthOpen" :service="oauthService" />
-    <ModalsTariffChange v-model="tariffOpen" :plan="tariffPlan" @changed="loadBilling" />
-    <ModalsCheckout v-model="checkoutOpen" @paid="onPaid" />
   </PageRegistry>
 </template>

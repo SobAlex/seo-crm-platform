@@ -1,7 +1,7 @@
 // https://nuxt.com/docs/api/configuration/nuxt-config
 export default defineNuxtConfig({
   compatibilityDate: '2025-07-15',
-  devtools: { enabled: true },
+  devtools: { enabled: false },
   ssr: true,
   modules: ['@nuxt/ui'],
   css: ['~/assets/css/main.css'],
@@ -12,12 +12,10 @@ export default defineNuxtConfig({
     preference: 'light',
     fallback: 'light'
   },
-  routeRules: {
-    '/uploads/**': { proxy: 'http://localhost:3001/uploads/**' }
-  },
   runtimeConfig: {
+    apiBase: 'http://127.0.0.1:3001',
     public: {
-      apiBase: 'http://localhost:3001'
+      centralOrigin: process.env.CRM_CENTRAL_ORIGIN ?? 'https://crm.test'
     }
   },
   app: {

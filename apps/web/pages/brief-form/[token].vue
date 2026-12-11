@@ -72,7 +72,7 @@ async function loadBrief() {
   loading.value = true
   loadError.value = ''
   try {
-    const data = await $fetch<PublicBriefPayload>(`/api/briefs/public/${encodeURIComponent(token.value)}`)
+    const data = await crmFetch<PublicBriefPayload>(`/api/briefs/public/${encodeURIComponent(token.value)}`)
     brief.value = data
     hydrateDraft(data)
   } catch (error) {
@@ -122,7 +122,7 @@ async function submitBrief() {
       return { questionId: q.id, selectedOptions: chosen ? [chosen] : [] }
     })
 
-    const updated = await $fetch<PublicBriefPayload>(`/api/briefs/public/${encodeURIComponent(token.value)}/submit`, {
+    const updated = await crmFetch<PublicBriefPayload>(`/api/briefs/public/${encodeURIComponent(token.value)}/submit`, {
       method: 'POST',
       body: { answers }
     })

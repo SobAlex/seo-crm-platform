@@ -1,21 +1,28 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, NotFoundException, Param, Patch, Put, Req, UseGuards } from '@nestjs/common';
-import { can } from '@crm/access';
-import { TaskLifecycleStatus } from '@prisma/client';
+import { BadRequestException, Body, Controller, ForbiddenException, Get, NotFoundException, Param, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { can, canDeactivateRole, canGrantRole } from '@crm/access';
+import { Prisma, TaskLifecycleStatus } from '@prisma/client';
+import bcrypt from 'bcrypt';
+import { AccountTokensService } from '../auth/account-tokens.service';
+import { minute } from '../auth/auth-config';
+import { currentActor, lockCompany } from '../auth/membership-policy';
 import { Type } from 'class-transformer';
-import { IsBoolean, IsNumber, IsOptional, IsString, Min } from 'class-validator';
+import { IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, MaxLength, Min, ValidateIf } from 'class-validator';
 import { AuthPayload } from '../auth/auth.types';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
 import { toDbRole } from '../auth/role-map';
 import { accessRole, assertCan } from '../access';
 import { PrismaService } from '../prisma/prisma.service';
 
-export class UpdateMemberDto {
-  @IsOptional()
+import { StrictAuthInput } from '../auth/input-validation';
+
+export class UpdateMemberDto extends StrictAuthInput {
+  @ValidateIf((_, value) => value !== undefined)
   @IsString()
   role?: string;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsString()
+  @MaxLength(80)
   department?: string;
 
   @IsOptional()
@@ -26,22 +33,53 @@ export class UpdateMemberDto {
 
   @IsOptional()
   @Type(() => Number)
-  @IsNumber()
+  @IsInt()
   @Min(0)
   monthlyHoursQuota?: number | null;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
+  @IsString()
+  @MaxLength(80)
+  clientId?: string;
+
+  @ValidateIf((_, value) => value !== undefined)
   @IsBoolean()
   isActive?: boolean;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsIn(['active', 'inactive', 'blocked'])
+  accessState?: 'active' | 'inactive' | 'blocked';
+}
+
+class TransferOwnershipDto extends StrictAuthInput {
+  @IsString()
+  @MaxLength(80)
+  userId!: string;
+
+  @IsString()
+  @MaxLength(32)
+  previousOwnerRole!: string;
+
+  @IsString()
+  @MaxLength(128)
+  currentPassword!: string;
+}
+
+function accessState(member: { blockedAt: Date | null; isActive: boolean }) {
+  return member.blockedAt ? 'blocked' : member.isActive ? 'active' : 'inactive';
+}
+
+function internalNonOwner(role: string | null): role is 'seo_head' | 'mgr_head' | 'seo_specialist' | 'account_manager' {
+  return role === 'seo_head' || role === 'mgr_head' || role === 'seo_specialist' || role === 'account_manager';
 }
 
 @Controller('api/members')
-@UseGuards(JwtAuthGuard)
+@UseGuards(WorkspaceAuthGuard)
 export class MembersController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly tokens: AccountTokensService) {}
 
   @Get()
-  async list(@Req() req: { user: AuthPayload }) {
+  async list(@Req() req: { user: AuthPayload }, @Query('includeInactive') includeInactive?: string) {
     assertCan(req.user, 'directory.view');
     const actorRole = accessRole(req.user.role);
     const showCost = can(actorRole, 'finance.cost.view');
@@ -49,7 +87,8 @@ export class MembersController {
       this.prisma.companyMember.findMany({
         where: { companyId: req.user.companyId },
         orderBy: { createdAt: 'asc' },
-        include: { user: { select: { id: true, firstName: true, lastName: true, email: true, phone: true } } },
+        include: { user: { select: { id: true, firstName: true, lastName: true, email: true, phone: true } },
+          portalCard: { select: { id: true } } },
       }),
       this.prisma.projectMember.findMany({
         where: { project: { companyId: req.user.companyId } },
@@ -62,7 +101,7 @@ export class MembersController {
     ]);
 
     return rows
-      .filter((row) => row.isActive)
+      .filter((row) => (row.isActive && !row.blockedAt) || (includeInactive === '1' && canDeactivateRole(actorRole, row.role)))
       .map((row) => {
         const projects = projectMembers.filter((pm) => pm.userId === row.user.id).map((pm) => pm.project);
         const myTasks = tasks.filter((t) => t.assigneeId === row.user.id);
@@ -79,10 +118,12 @@ export class MembersController {
           email: row.user.email,
           phone: row.user.phone,
           role: row.role,
-          department: row.department ?? (row.role === 'pm' || row.role === 'mgr_head' ? 'Аккаунтинг' : row.role === 'contractor' || row.role === 'client' ? '—' : 'SEO'),
+          clientId: showCost ? row.portalCard?.id ?? null : undefined,
+          department: row.department ?? (row.role === 'account_manager' || row.role === 'mgr_head' ? 'Аккаунтинг' : row.role === 'contractor' || row.role === 'client' ? '—' : 'SEO'),
           hourlyRate: showCost && row.hourlyRate != null ? Number(row.hourlyRate) : null,
           monthlyHoursQuota: row.monthlyHoursQuota ?? (row.role === 'contractor' ? 80 : 160),
-          isActive: row.isActive,
+          isActive: row.isActive && !row.blockedAt,
+          accessState: accessState(row),
           projects,
           projectsCount: projects.length,
           activeTasksCount: activeCount,
@@ -102,54 +143,120 @@ export class MembersController {
     return this.saveMember(req, userId, dto);
   }
 
+  @Post('transfer-ownership')
+  async transferOwnership(@Req() req: { user: AuthPayload }, @Body() dto: TransferOwnershipDto) {
+    await this.tokens.limit('transfer-ownership', req.user.sub, 8, 30 * minute);
+    const role = toDbRole(dto.previousOwnerRole);
+    if (!internalNonOwner(role) || dto.userId === req.user.sub) {
+      throw new BadRequestException('Укажите сотрудника и внутреннюю роль прежнего владельца');
+    }
+    return this.prisma.$transaction(async (tx) => {
+      await lockCompany(tx, req.user.companyId);
+      const actor = await currentActor(tx, req.user);
+      if (actor.role !== 'owner') throw new ForbiddenException();
+      const user = await tx.user.findUniqueOrThrow({ where: { id: actor.sub } });
+      if (!await bcrypt.compare(dto.currentPassword, user.passwordHash)) throw new ForbiddenException('Текущий пароль неверен');
+      const target = await tx.companyMember.findFirst({
+        where: { companyId: actor.companyId, userId: dto.userId, isActive: true, blockedAt: null, user: { blockedAt: null } },
+      });
+      if (!target || !internalNonOwner(target.role)) throw new BadRequestException('Выберите действующего внутреннего сотрудника');
+      await tx.companyMember.update({ where: { id: target.id }, data: { role: 'owner' } });
+      await tx.companyMember.update({ where: { id: actor.memberId }, data: { role } });
+      await this.audit(tx, actor, target.id, 'membership.owner_transferred', { previousOwnerRole: role });
+      return { ok: true };
+    });
+  }
+
   private async saveMember(req: { user: AuthPayload }, userId: string, dto: UpdateMemberDto) {
-    const actorRole = accessRole(req.user.role);
-    const isOwnerOrLead = actorRole === 'owner' || actorRole === 'seo_head' || actorRole === 'mgr_head';
-    if (!isOwnerOrLead) throw new ForbiddenException('Редактирование профиля сотрудника доступно только руководству');
+    return this.prisma.$transaction(async (tx) => {
+      await lockCompany(tx, req.user.companyId);
+      const actor = await currentActor(tx, req.user);
+      if (!can(actor.role, 'users.deactivate') || actor.sub === userId) throw new ForbiddenException();
+      const current = await tx.companyMember.findUnique({
+        where: { companyId_userId: { companyId: actor.companyId, userId } },
+        include: { user: { select: { id: true, firstName: true, lastName: true, blockedAt: true } } },
+      });
+      if (!current) throw new NotFoundException('Сотрудник не найден');
 
-    const current = await this.prisma.companyMember.findUnique({
-      where: { companyId_userId: { companyId: req.user.companyId, userId } },
-    });
-    if (!current) throw new NotFoundException('Сотрудник не найден');
-
-    let nextRole = current.role;
-    if (dto.role !== undefined) {
-      const mapped = toDbRole(dto.role);
-      if (!mapped) throw new BadRequestException('Некорректная роль');
-      if (mapped !== current.role) {
-        assertCan(req.user, 'users.assign_role');
-        if (current.role === 'owner' || mapped === 'owner') {
-          throw new ForbiddenException('Роль владельца изменить нельзя');
+      const role = dto.role === undefined ? current.role : toDbRole(dto.role);
+      if (!role) throw new BadRequestException('Некорректная роль');
+      if (role !== current.role) {
+        if (!can(actor.role, 'users.assign_role') || !canGrantRole(actor.role, current.role) || !canGrantRole(actor.role, role)) {
+          throw new ForbiddenException('Изменение этой роли недоступно');
         }
-        nextRole = mapped;
       }
-    }
+      if (dto.clientId !== undefined && role !== 'client') {
+        throw new BadRequestException('Карточка указывается только для клиентской роли');
+      }
+      if (role === 'client' && role !== current.role && !dto.clientId) {
+        throw new BadRequestException('Выберите клиентскую карточку');
+      }
+      const changesCard = dto.clientId !== undefined || (current.role === 'client' && role !== current.role);
+      const previousCard = changesCard ? await tx.client.findFirst({
+        where: { companyId: actor.companyId, portalUserId: userId }, select: { id: true },
+      }) : null;
+      if (changesCard && (!can(actor.role, 'users.assign_role') || !canGrantRole(actor.role, current.role))) {
+        throw new ForbiddenException('Изменение клиентской привязки недоступно');
+      }
+      const state = dto.accessState ?? (dto.isActive === undefined ? accessState(current) : dto.isActive ? 'active' : 'inactive');
+      if (dto.accessState && dto.isActive !== undefined && dto.isActive !== (state === 'active')) {
+        throw new BadRequestException('Противоречивое состояние доступа');
+      }
+      if (state !== accessState(current)) {
+        if (!canDeactivateRole(actor.role, current.role) || !canDeactivateRole(actor.role, role)) {
+          throw new ForbiddenException('Изменение доступа для этой роли недоступно');
+        }
+        if (state === 'active' && current.user.blockedAt) throw new ForbiddenException('Глобальная учётная запись заблокирована');
+      }
+      const financial = dto.hourlyRate !== undefined || dto.monthlyHoursQuota !== undefined;
+      if (financial && (!can(actor.role, 'finance.cost.view') || !canGrantRole(actor.role, current.role) || role === 'client')) {
+        throw new ForbiddenException('Финансовые параметры недоступны');
+      }
+      if (dto.department !== undefined && !canGrantRole(actor.role, current.role)) throw new ForbiddenException();
 
-    if (dto.isActive === false) {
-      assertCan(req.user, 'users.deactivate');
-      if (current.role === 'owner') throw new ForbiddenException('Нельзя заблокировать владельца');
-    }
-
-    const updated = await this.prisma.companyMember.update({
-      where: { id: current.id },
-      data: {
-        role: nextRole,
-        ...(dto.department !== undefined ? { department: dto.department.trim() || null } : {}),
-        ...(dto.hourlyRate !== undefined ? { hourlyRate: dto.hourlyRate } : {}),
-        ...(dto.monthlyHoursQuota !== undefined ? { monthlyHoursQuota: dto.monthlyHoursQuota } : {}),
-        ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
-      },
-      include: { user: { select: { id: true, firstName: true, lastName: true, email: true } } },
+      const now = new Date();
+      const updated = await tx.companyMember.update({
+        where: { id: current.id },
+        data: {
+          role, isActive: state === 'active', blockedAt: state === 'blocked' ? current.blockedAt ?? now : null,
+          department: dto.department === undefined ? undefined : dto.department.trim() || null,
+          hourlyRate: dto.hourlyRate,
+          monthlyHoursQuota: dto.monthlyHoursQuota,
+        },
+      });
+      if (changesCard && dto.clientId !== previousCard?.id) {
+        if (previousCard) {
+          await tx.client.update({ where: { id: previousCard.id }, data: { portalUserId: null } });
+        }
+        if (dto.clientId !== undefined) {
+          const binding = await tx.client.updateMany({
+            where: { id: dto.clientId, companyId: actor.companyId, portalUserId: null, archivedAt: null, trashedAt: null },
+            data: { portalUserId: userId },
+          });
+          if (binding.count !== 1) throw new NotFoundException('Доступная клиентская карточка не найдена');
+        }
+      }
+      if (state !== 'active' && state !== accessState(current)) {
+        await tx.workspaceSession.updateMany({ where: { memberId: current.id, revokedAt: null }, data: { revokedAt: now } });
+        await tx.workspaceCode.updateMany({ where: { memberId: current.id, usedAt: null }, data: { usedAt: now } });
+      }
+      await this.audit(tx, actor, current.id, 'membership.updated', {
+        previousRole: current.role, role, previousAccess: accessState(current), access: state,
+        financialFieldsUpdated: financial,
+        ...(changesCard ? { previousClientId: previousCard?.id ?? null, clientId: dto.clientId ?? null } : {}),
+      });
+      return {
+        id: current.user.id, name: [current.user.firstName, current.user.lastName].join(' ').trim(),
+        role: updated.role, department: updated.department, monthlyHoursQuota: updated.monthlyHoursQuota ?? 160,
+        hourlyRate: can(actor.role, 'finance.cost.view') && updated.hourlyRate !== null ? Number(updated.hourlyRate) : null,
+        isActive: updated.isActive, accessState: state,
+      };
     });
+  }
 
-    return {
-      id: updated.user.id,
-      name: `${updated.user.firstName} ${updated.user.lastName}`.trim(),
-      role: updated.role,
-      department: updated.department,
-      hourlyRate: can(actorRole, 'finance.cost.view') && updated.hourlyRate != null ? Number(updated.hourlyRate) : null,
-      monthlyHoursQuota: updated.monthlyHoursQuota ?? 160,
-      isActive: updated.isActive,
-    };
+  private audit(tx: Prisma.TransactionClient, actor: AuthPayload, entityId: string, action: string, metadata: Prisma.InputJsonValue) {
+    return tx.activityLog.create({
+      data: { companyId: actor.companyId, actorId: actor.sub, action, entity: 'CompanyMember', entityId, summary: action, metadata },
+    });
   }
 }

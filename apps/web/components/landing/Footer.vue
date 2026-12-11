@@ -5,7 +5,6 @@ defineEmits<{ demo: [] }>()
 const PRODUCT = [
   { href: '#features', label: 'Возможности' },
   { href: '#how', label: 'Как это работает' },
-  { href: '#pricing', label: 'Тарифы' },
   { href: '#faq', label: 'FAQ' }
 ]
 </script>
@@ -29,8 +28,6 @@ const PRODUCT = [
       <div>
         <div class="text-xs font-medium text-zinc-400 mb-3">Кабинет</div>
         <ul class="space-y-2 text-sm">
-          <li><NuxtLink to="/" class="text-zinc-600 hover:text-zinc-900">Демо-кабинет</NuxtLink></li>
-          <li><NuxtLink to="/portal" class="text-zinc-600 hover:text-zinc-900">Портал клиента</NuxtLink></li>
           <li><button type="button" class="text-zinc-600 hover:text-zinc-900" @click="$emit('demo')">Интерактивное демо</button></li>
         </ul>
       </div>

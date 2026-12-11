@@ -45,37 +45,37 @@ export function useChat() {
   const { user } = useRole()
 
   const fetchUnreadCount = async (): Promise<number> => {
-    const data = await $fetch<{ unreadCount: number }>('/api/chat/unread-count', { credentials: 'include' })
+    const data = await crmFetch<{ unreadCount: number }>('/api/chat/unread-count', { credentials: 'include' })
     return Number(data.unreadCount) || 0
   }
 
-  const fetchPeers = () => $fetch<ChatPeer[]>('/api/chat/peers', { credentials: 'include' })
+  const fetchPeers = () => crmFetch<ChatPeer[]>('/api/chat/peers', { credentials: 'include' })
 
-  const fetchRooms = () => $fetch<ChatRoomRow[]>('/api/chat/rooms', { credentials: 'include' })
+  const fetchRooms = () => crmFetch<ChatRoomRow[]>('/api/chat/rooms', { credentials: 'include' })
 
   const openDirectRoom = (targetUserId: string) =>
-    $fetch<ChatRoomRow>('/api/chat/rooms/direct', {
+    crmFetch<ChatRoomRow>('/api/chat/rooms/direct', {
       method: 'POST',
       credentials: 'include',
       body: { targetUserId }
     })
 
   const createGroupRoom = (title: string, memberIds: string[]) =>
-    $fetch<ChatRoomRow>('/api/chat/rooms/group', {
+    crmFetch<ChatRoomRow>('/api/chat/rooms/group', {
       method: 'POST',
       credentials: 'include',
       body: { title, memberIds }
     })
 
   const updateGroupRoom = (roomId: string, payload: { title?: string; memberIds?: string[] }) =>
-    $fetch<ChatRoomRow>(`/api/chat/rooms/${encodeURIComponent(roomId)}`, {
+    crmFetch<ChatRoomRow>(`/api/chat/rooms/${encodeURIComponent(roomId)}`, {
       method: 'PATCH',
       credentials: 'include',
       body: payload
     })
 
   const fetchRoomMessages = async (roomId: string): Promise<{ room: ChatRoomRow; messages: TaskComment[] }> => {
-    const res = await $fetch<{ room: ChatRoomRow; messages: ApiCommentPayload[] }>(
+    const res = await crmFetch<{ room: ChatRoomRow; messages: ApiCommentPayload[] }>(
       `/api/chat/rooms/${encodeURIComponent(roomId)}/messages`,
       { credentials: 'include' }
     )
@@ -91,7 +91,7 @@ export function useChat() {
       .filter(f => f.url)
       .map(f => ({ name: f.name, url: f.url!, size: f.size, mimeType: f.mimeType }))
     if (!text && !attachments.length) return null
-    const saved = await $fetch<ApiCommentPayload>(`/api/chat/rooms/${encodeURIComponent(roomId)}/messages`, {
+    const saved = await crmFetch<ApiCommentPayload>(`/api/chat/rooms/${encodeURIComponent(roomId)}/messages`, {
       method: 'POST',
       credentials: 'include',
       body: { text, attachments }

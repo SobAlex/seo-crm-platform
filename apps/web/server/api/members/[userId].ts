@@ -7,6 +7,6 @@ export default defineEventHandler(async (event) => {
   return upstream(`/api/members/${userId}`, {
     method,
     body: hasBody ? await readBody(event) : undefined,
-    headers: authCookieHeader(event)
+    headers: bffHeaders(event)
   })
 })

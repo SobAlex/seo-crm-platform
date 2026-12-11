@@ -26,7 +26,7 @@ const open = computed({
 async function loadBriefTemplateStatus() {
   templateLoading.value = true
   try {
-    const tpl = await $fetch<{ questions?: unknown[] }>('/api/templates/brief', { credentials: 'include' })
+    const tpl = await crmFetch<{ questions?: unknown[] }>('/api/templates/brief', { credentials: 'include' })
     const count = Array.isArray(tpl.questions) ? tpl.questions.length : 0
     templateQuestionsCount.value = count
     createBrief.value = count > 0
@@ -59,7 +59,7 @@ async function submit() {
   pending.value = true
   try {
     const withBrief = Boolean(createBrief.value && templateQuestionsCount.value > 0)
-    const saved = await $fetch<{
+    const saved = await crmFetch<{
       id: string
       slug: string
       name: string

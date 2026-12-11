@@ -1,7 +1,7 @@
 import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, NotFoundException, Param, Patch, Post, Put, Req, UseGuards } from '@nestjs/common';
 import { IsDateString, IsOptional, IsString } from 'class-validator';
 import { AuthPayload } from '../auth/auth.types';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
 import { accessRole, assertCan } from '../access';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -25,7 +25,7 @@ export class VacationDto {
 }
 
 @Controller('api/vacations')
-@UseGuards(JwtAuthGuard)
+@UseGuards(WorkspaceAuthGuard)
 export class VacationsController {
   constructor(private readonly prisma: PrismaService) {}
 

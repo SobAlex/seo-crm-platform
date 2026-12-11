@@ -1,4 +1,3 @@
-import { accessRoleOf } from '~/utils/session-role'
 import {
   ROLES,
   ROLE_INFO,
@@ -35,20 +34,6 @@ export const DEMO_USERS: Record<Role, DemoUser> = {
   client: { id: 'krylova', name: 'Елена Крылова', email: 'e.krylova@medlife.ru', initials: 'ЕК', badge: 'bg-cyan-50 text-cyan-700', desc: 'Свой проект только для просмотра: результаты, дорожная карта и принятые отчёты.', projects: ['medlife'] }
 }
 
-export const COMPANY = { name: 'Ромашка Digital', initials: 'Р', workspace: 'romashka.seo-control.app' }
-
-/** Роли прототипа (assets/app.js) → роли @crm/access. pm и employee — профиль «сотрудник». */
-const LEGACY_ROLE: Record<string, Role[]> = {
-  owner: ['owner'],
-  seo_head: ['seo_head'],
-  mgr_head: ['mgr_head'],
-  pm: ['account_manager'],
-  project_manager: ['account_manager'],
-  employee: ['seo_specialist'],
-  contractor: ['contractor'],
-  client: ['client']
-}
-
 export const STAFF: Role[] = ['owner', 'seo_head', 'mgr_head', 'seo_specialist', 'account_manager']
 export const LEADS: Role[] = ['owner', 'seo_head', 'mgr_head']
 export const INTERNAL: Role[] = [...STAFF, 'contractor']
@@ -60,25 +45,21 @@ export const TIP_ACCEPT = 'Принять задачу может только �
 
 export function homeFor(role: Role): string {
   const home = ROLE_INFO[role].home
-  return home === 'portal' ? '/portal' : home === 'tasks' ? '/tasks' : '/'
+  return home === 'portal' ? '/portal' : home === 'tasks' ? '/tasks/assigned' : '/'
 }
 
 export function useRole() {
   const auth = useAuth()
-  const cookie = useCookie<string>('seo_role', { default: () => 'owner', sameSite: 'lax' })
   const role = computed<Role>(() => {
-    if (auth.user.value) return accessRoleOf(auth.user.value.role)
-    return isRole(cookie.value) ? cookie.value : 'owner'
+    const value = auth.user.value?.role
+    if (!isRole(value)) throw createError({ statusCode: 401 })
+    return value
   })
   const user = computed(() => DEMO_USERS[role.value])
   const info = computed(() => ROLE_INFO[role.value])
   const profile = computed(() => profileOf(role.value))
   const roleLabel = computed(() => info.value.name)
   const isLead = computed(() => LEADS.includes(role.value))
-
-  function setRole(next: Role) {
-    cookie.value = next
-  }
 
   /** Право текущей роли. Без context — есть ли действие хоть в каком-то scope. */
   function can(action: Action, context?: AccessContext): boolean {
@@ -95,9 +76,8 @@ export function useRole() {
     return scopeOf(role.value, action) === 'workspace'
   }
 
-  /** data-roles прототипа: список ролей, допускаются старые id (pm, employee). */
   function hasRole(list: readonly string[]): boolean {
-    return list.some(id => (LEGACY_ROLE[id] ?? (isRole(id) ? [id] : [])).includes(role.value))
+    return list.includes(role.value)
   }
 
   return {
@@ -108,7 +88,6 @@ export function useRole() {
     roleLabel,
     isLead,
     roles: ROLES,
-    setRole,
     can,
     canAny,
     seesWorkspace,

@@ -6,7 +6,7 @@ import type { ScheduleRoadmapTarget } from '~/components/modals/ScheduleRoadmapW
 import { MONTHS_SHORT } from '~/constants/directory'
 import { ROLE_TONE, readProjectKpis } from '~/types/project'
 
-definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'pm', 'employee'] })
+definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist'] })
 
 const { can, canAny, hasRole } = useRole()
 const { confirm } = useConfirm()
@@ -306,7 +306,7 @@ async function loadKpi(targetMonth = kpiMonth.value) {
   if (!id) return
   kpiLoading.value = true
   try {
-    const data = await $fetch<ProjectMonthlyKpiResponse>(`/api/projects/${id}/kpi`, {
+    const data = await crmFetch<ProjectMonthlyKpiResponse>(`/api/projects/${id}/kpi`, {
       query: { month: targetMonth },
       credentials: 'include'
     })
@@ -363,7 +363,7 @@ async function loadMonthlyMetrics() {
   const id = projectKey.value
   if (!id) return
   try {
-    const rows = await $fetch<ProjectMonthlyMetricRow[]>(`/api/projects/${id}/metrics`, {
+    const rows = await crmFetch<ProjectMonthlyMetricRow[]>(`/api/projects/${id}/metrics`, {
       credentials: 'include'
     })
     monthlyMetrics.value = rows
@@ -385,9 +385,9 @@ watch(kpiMonth, (targetMonth) => {
 async function loadAnalytics() {
   const id = projectKey.value
   const [dashboard, marker, source] = await Promise.allSettled([
-    $fetch<DashboardPayload>(`/api/projects/${id}/analytics/dashboard`, { credentials: 'include' }),
-    $fetch<{ visibilityTop10: number | null; items: MarkerItem[] }>(`/api/projects/${id}/analytics/marker-queries`, { credentials: 'include' }),
-    $fetch<{ metrikaCounter: string | null; goalIds: string[] }>(`/api/projects/${id}/source`, { credentials: 'include' })
+    crmFetch<DashboardPayload>(`/api/projects/${id}/analytics/dashboard`, { credentials: 'include' }),
+    crmFetch<{ visibilityTop10: number | null; items: MarkerItem[] }>(`/api/projects/${id}/analytics/marker-queries`, { credentials: 'include' }),
+    crmFetch<{ metrikaCounter: string | null; goalIds: string[] }>(`/api/projects/${id}/source`, { credentials: 'include' })
   ])
   if (dashboard.status === 'fulfilled') visibilityTop10.value = dashboard.value.visibilityTop10
   if (marker.status === 'fulfilled') {
@@ -410,7 +410,7 @@ async function saveSource() {
   sourceSaving.value = true
   try {
     const goalIds = sourceForm.goalIds.split(/[,;\s]+/).map(item => item.trim()).filter(Boolean)
-    const saved = await $fetch<{ metrikaCounter: string | null; goalIds: string[] }>(`/api/projects/${projectKey.value}/source`, {
+    const saved = await crmFetch<{ metrikaCounter: string | null; goalIds: string[] }>(`/api/projects/${projectKey.value}/source`, {
       method: 'PUT',
       body: { metrikaCounter: sourceForm.metrikaCounter.trim(), goalIds },
       credentials: 'include'
@@ -432,7 +432,7 @@ async function saveSource() {
 async function saveQueries() {
   queriesSaving.value = true
   try {
-    const result = await $fetch<{ imported: number }>(`/api/projects/${projectKey.value}/queries/import`, {
+    const result = await crmFetch<{ imported: number }>(`/api/projects/${projectKey.value}/queries/import`, {
       method: 'POST',
       body: { rawText: queriesText.value },
       credentials: 'include'
@@ -471,7 +471,7 @@ const team = ref<TeamViewRow[]>([])
 async function loadProject() {
   if (!projectKey.value) return
   try {
-    const row = await $fetch<ApiProjectResponse>(`/api/projects/${projectKey.value}`, { credentials: 'include' })
+    const row = await crmFetch<ApiProjectResponse>(`/api/projects/${projectKey.value}`, { credentials: 'include' })
     projectId.value = row.id
     projectTitle.value = row.name
     projectSite.value = row.domain || 'домен не указан'
@@ -589,7 +589,7 @@ watch(selectedPlanMonth, async (targetMonth) => {
   monthScopedTasks.value = null
   if (!projectKey.value || !loaded.value) return
   try {
-    const rows = await $fetch<ApiTask[]>(`/api/projects/${projectKey.value}/tasks`, {
+    const rows = await crmFetch<ApiTask[]>(`/api/projects/${projectKey.value}/tasks`, {
       query: { planMonth: targetMonth },
       credentials: 'include'
     })
@@ -657,7 +657,7 @@ type IntStatus = 'connected' | 'expired' | 'off'
 const integrations = ref<Record<'yandex' | 'google' | 'callibri', IntStatus>>({ yandex: 'off', google: 'off', callibri: 'off' })
 async function readIntegrations() {
   try {
-    const rows = await $fetch<{ service: string; status: string }[]>('/api/integrations', { credentials: 'include' })
+    const rows = await crmFetch<{ service: string; status: string }[]>('/api/integrations', { credentials: 'include' })
     const map = new Map(rows.map(r => [r.service, r.status]))
     integrations.value = {
       yandex: map.get('YANDEX_METRIKA') === 'CONNECTED' ? 'connected' : 'off',
@@ -697,7 +697,7 @@ function sync() {
 const teamAddOpen = ref(false)
 async function onTeamAdded({ userId, projectRole }: { userId: string; projectRole: ApiProjectRole }) {
   try {
-    await $fetch(`/api/projects/${projectKey.value}/members`, {
+    await crmFetch(`/api/projects/${projectKey.value}/members`, {
       method: 'POST',
       credentials: 'include',
       body: { userId, projectRole }
@@ -720,7 +720,7 @@ async function onRoleSaved(projectRole: ApiProjectRole) {
   const targetUserId = roleMember.value.userId
   roleMember.value = null
   try {
-    await $fetch(`/api/projects/${projectKey.value}/members/${targetUserId}`, {
+    await crmFetch(`/api/projects/${projectKey.value}/members/${targetUserId}`, {
       method: 'PATCH',
       credentials: 'include',
       body: { projectRole }
@@ -738,7 +738,7 @@ async function removeMember(m: TeamViewRow) {
     text: 'Сотрудник потеряет доступ к задачам и отчётам этого проекта.'
   }))) return
   try {
-    await $fetch(`/api/projects/${projectKey.value}/members/${m.userId}`, {
+    await crmFetch(`/api/projects/${projectKey.value}/members/${m.userId}`, {
       method: 'DELETE',
       credentials: 'include'
     })
@@ -762,7 +762,7 @@ async function archive() {
     ok: 'В архив'
   }))) return
   try {
-    await $fetch(`/api/projects/${projectKey.value}/archive`, { method: 'POST', credentials: 'include' })
+    await crmFetch(`/api/projects/${projectKey.value}/archive`, { method: 'POST', credentials: 'include' })
     projectStatus.value = 'ARCHIVED'
     notify('Проект отправлен в архив', 'success')
   } catch (error) {
@@ -775,7 +775,7 @@ async function remove() {
     text: 'Удалятся дорожная карта, планы месяцев, задачи и отчёты проекта. Действие нельзя отменить.'
   }))) return
   try {
-    await $fetch(`/api/projects/${projectKey.value}`, { method: 'DELETE', credentials: 'include' })
+    await crmFetch(`/api/projects/${projectKey.value}`, { method: 'DELETE', credentials: 'include' })
     notify('Проект удалён', 'success')
     await navigateTo('/projects')
   } catch (error) {
@@ -827,7 +827,7 @@ function fmtMoney(v: number | null | undefined, suffix = '₽') {
 }
 
 const canDelete = computed(() => hasRole(['owner']) && can('project.delete'))
-const canBrief = computed(() => hasRole(['owner', 'seo_head', 'mgr_head', 'pm', 'employee']))
+const canBrief = computed(() => hasRole(['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist']))
 const canSources = computed(() => can('integrations.manage'))
 
 const PILL = 'px-3.5 py-1.5 rounded-full bg-white border border-zinc-200 text-sm font-medium hover:bg-zinc-50 transition disabled:opacity-50 disabled:cursor-not-allowed'

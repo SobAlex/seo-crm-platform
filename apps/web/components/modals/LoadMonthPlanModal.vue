@@ -92,7 +92,7 @@ async function submit() {
   }
   saving.value = true
   try {
-    const res = await $fetch<{ createdCount: number; planMonth: string }>(`/api/projects/${props.projectId}/load-plan-template`, {
+    const res = await crmFetch<{ createdCount: number; planMonth: string }>(`/api/projects/${props.projectId}/load-plan-template`, {
       method: 'POST',
       credentials: 'include',
       body: {

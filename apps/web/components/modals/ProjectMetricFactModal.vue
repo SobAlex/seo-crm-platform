@@ -244,7 +244,7 @@ async function handleSave() {
 
   saving.value = true
   try {
-    await $fetch(`/api/projects/${props.projectId}/metrics/facts`, {
+    await crmFetch(`/api/projects/${props.projectId}/metrics/facts`, {
       method: 'PUT',
       credentials: 'include',
       body: { items }
