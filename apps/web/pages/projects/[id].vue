@@ -66,7 +66,10 @@ interface ApiMonthlyPlan {
 }
 
 interface ApiMember {
+  id: string
   userId: string
+  isPrimary: boolean
+  isActive: boolean
   name: string
   initials: string
   email: string
@@ -101,6 +104,8 @@ interface ApiProjectResponse {
     ratePerHour: number | null
   } | null
   client: { id: string; name: string } | null
+  pmId: string | null
+  seoId: string | null
   members: ApiMember[]
   roadmapStages: ApiStage[]
   monthlyPlans: ApiMonthlyPlan[]
@@ -450,12 +455,13 @@ const PROJECT_ROLE_LABEL: Record<ApiProjectRole, string> = {
   SEO_LEAD: 'Рук. SEO',
   PM: 'Менеджер',
   EXECUTOR: 'SEO-специалист',
-  GUEST: 'Подрядчик'
+  GUEST: 'Гость'
 }
 
 interface TeamViewRow {
   id: string
   userId: string
+  isActive: boolean
   name: string
   initials: string
   note: string
@@ -467,6 +473,9 @@ interface TeamViewRow {
 }
 
 const team = ref<TeamViewRow[]>([])
+const teamForTask = computed(() => [...new Map(team.value.filter(member => member.isActive)
+  .map(member => [member.userId, member])).values()])
+const responsibleUsers = ref({ pm: '', seo: '' })
 
 async function loadProject() {
   if (!projectKey.value) return
@@ -496,6 +505,7 @@ async function loadProject() {
           }))
         }))
     projectReports.value = row.reports ?? []
+    responsibleUsers.value = { pm: row.pmId ?? '', seo: row.seoId ?? '' }
     hoursLimit.value = row.hoursLimit ?? null
     spentHoursTotal.value = row.spentHoursTotal ?? 0
     finances.value = row.finances ?? null
@@ -503,11 +513,12 @@ async function loadProject() {
     team.value = (row.members ?? []).map(m => {
       const label = PROJECT_ROLE_LABEL[m.projectRole] ?? m.projectRole
       return {
-        id: m.userId,
+        id: m.id,
         userId: m.userId,
+        isActive: m.isActive,
         name: m.name,
         initials: m.initials,
-        note: m.email,
+        note: [m.email, m.isPrimary ? 'Ответственный' : '', m.isActive ? '' : 'Доступ отключён'].filter(Boolean).join(' · '),
         role: label,
         projectRole: m.projectRole,
         tone: ROLE_TONE[label] ?? 'bg-zinc-100 text-zinc-700',
@@ -555,6 +566,7 @@ const roadmapDirs = computed(() => {
         stageTitle: stage.title,
         title: item.title || 'Работа',
         hours: Number(item.hours) || 0,
+        suggestedAssigneeId: item.role === 'seo' || item.role === 'pm' ? responsibleUsers.value[item.role] : '',
         inPlan: linkedTasks.length > 0,
         primaryTaskId: linkedTasks[0]?.id ?? null,
         tasks: linkedTasks
@@ -717,10 +729,10 @@ function openRole(m: TeamViewRow) {
 }
 async function onRoleSaved(projectRole: ApiProjectRole) {
   if (!roleMember.value) return
-  const targetUserId = roleMember.value.userId
+  const assignmentId = roleMember.value.id
   roleMember.value = null
   try {
-    await crmFetch(`/api/projects/${projectKey.value}/members/${targetUserId}`, {
+    await crmFetch(`/api/projects/${projectKey.value}/members/${assignmentId}`, {
       method: 'PATCH',
       credentials: 'include',
       body: { projectRole }
@@ -734,16 +746,16 @@ async function onRoleSaved(projectRole: ApiProjectRole) {
 
 async function removeMember(m: TeamViewRow) {
   if (!(await confirm({
-    title: 'Удалить сотрудника из команды проекта?',
-    text: 'Сотрудник потеряет доступ к задачам и отчётам этого проекта.'
+    title: 'Снять проектное назначение сотрудника?',
+    text: 'Доступ к проекту сохранится, если у сотрудника есть другое подходящее назначение.'
   }))) return
   try {
-    await crmFetch(`/api/projects/${projectKey.value}/members/${m.userId}`, {
+    await crmFetch(`/api/projects/${projectKey.value}/members/${m.id}`, {
       method: 'DELETE',
       credentials: 'include'
     })
-    team.value = team.value.filter(x => x.userId !== m.userId)
-    notify('Сотрудник удалён из команды проекта', 'success')
+    notify('Проектное назначение снято', 'success')
+    await loadProject()
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
   }
@@ -1008,7 +1020,7 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
                     v-else
                     type="button"
                     class="text-xs font-medium text-zinc-600 hover:text-zinc-900 transition whitespace-nowrap"
-                    @click="openScheduleItem({ id: it.id, title: it.title, stageTitle: it.stageTitle, hours: it.hours })"
+                    @click="openScheduleItem({ id: it.id, title: it.title, stageTitle: it.stageTitle, hours: it.hours, suggestedAssigneeId: it.suggestedAssigneeId })"
                   >+ Запланировать</button>
                 </div>
               </li>
@@ -1216,7 +1228,7 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
         </div>
         <p v-if="loaded && !team.length" class="px-5 py-6 -mx-5 border-t border-zinc-100 text-sm text-zinc-500">Команда пока не назначена</p>
         <ul v-else class="divide-y divide-zinc-100 -mx-5 border-t border-zinc-100">
-          <li v-for="m in team" :key="m.userId" class="px-5 py-3 flex items-center gap-3" :class="m.isNew && 'bg-accent/5'">
+          <li v-for="m in team" :key="m.id" class="px-5 py-3 flex items-center gap-3" :class="m.isNew && 'bg-accent/5'">
             <span class="w-8 h-8 rounded-full text-[10px] font-semibold flex items-center justify-center shrink-0" :class="m.avatar">{{ m.initials }}</span>
             <div class="min-w-0 flex-1"><div class="text-sm font-medium">{{ m.name }}</div><div class="text-xs text-zinc-500">{{ m.note }}</div></div>
             <AccessGate :allowed="can('project.assign_team')" :tip="TIP_SYSTEM">
@@ -1257,10 +1269,10 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
     <ModalsProjectMetricsPlanModal v-model="metricsPlanOpen" :project-id="projectKey" :project-name="projectTitle" :monthly-metrics="monthlyMetrics" :initial-year="Number(kpiMonth.slice(0, 4))" @saved="onMetricsSaved" />
     <ModalsProjectMetricFactModal v-model="factOpen" :project-id="projectKey" :project-name="projectTitle" :monthly-metrics="monthlyMetrics" :default-month="kpiMonth" @saved="onMetricsSaved" />
     <ModalsSource v-model="sourceOpen" @connected="onSource" />
-    <ModalsTeamAdd v-model="teamAddOpen" :project="projectTitle" :existing-ids="team.map(t => t.userId)" @added="onTeamAdded" />
+    <ModalsTeamAdd v-model="teamAddOpen" :project="projectTitle" :assignments="team" @added="onTeamAdded" />
     <ModalsTeamRole v-model="teamRoleOpen" :name="roleMember?.name" :current="roleMember?.projectRole" @saved="onRoleSaved" />
     <ModalsLoadMonthPlanModal v-model="loadPlanOpen" :project-id="projectKey" :plans="planTemplates" :month-task-counts="monthTaskCounts" :default-month="selectedPlanMonth" @applied="onPlanApplied" />
-    <ModalsScheduleRoadmapWorkModal v-model="scheduleOpen" :project-id="projectKey" :item="scheduleTarget" :members="team" :month-task-counts="monthTaskCounts" :default-month="selectedPlanMonth" @scheduled="onItemScheduled" />
-    <ProjectWorkModal v-model="workOpen" :project-id="projectKey" :stages="roadmapStages" :members="team" :month-task-counts="monthTaskCounts" :default-month="selectedPlanMonth" @created="onWorkCreated" />
+    <ModalsScheduleRoadmapWorkModal v-model="scheduleOpen" :project-id="projectKey" :item="scheduleTarget" :members="teamForTask" :month-task-counts="monthTaskCounts" :default-month="selectedPlanMonth" @scheduled="onItemScheduled" />
+    <ProjectWorkModal v-model="workOpen" :project-id="projectKey" :stages="roadmapStages" :members="teamForTask" :month-task-counts="monthTaskCounts" :default-month="selectedPlanMonth" @created="onWorkCreated" />
   </PageSplit>
 </template>

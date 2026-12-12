@@ -3,6 +3,7 @@ import { assertCan, assertCanWithContext } from '../access';
 import { AllowExternalRoles, type TenantRequest, WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
 import { personFullName } from '../common/helpers';
 import { PrismaService } from '../prisma/prisma.service';
+import { responsibleMember } from '../projects/team';
 
 @Controller('api/portal')
 @UseGuards(WorkspaceAuthGuard)
@@ -40,7 +41,8 @@ export class PortalController {
                 membership: { isActive: true, blockedAt: null },
                 user: { blockedAt: null },
               },
-              select: { user: { select: { firstName: true, lastName: true } } },
+              orderBy: [{ isPrimary: 'desc' }, { id: 'asc' }],
+              select: { projectRole: true, isPrimary: true, user: { select: { firstName: true, lastName: true } } },
               take: 2,
             },
           },
@@ -56,10 +58,10 @@ export class PortalController {
     assertCanWithContext(actor, 'portal.view', { isPortalClient: true });
     return {
       clientName: client.name,
-      projects: client.projects.map(({ members, ...project }) => ({
-        ...project,
-        managerName: members.length === 1 ? personFullName(members[0].user) : null,
-      })),
+      projects: client.projects.map(({ members, ...project }) => {
+        const manager = responsibleMember(members, 'PM');
+        return { ...project, managerName: manager ? personFullName(manager.user) : null };
+      }),
       briefs: client.briefs,
     };
   }

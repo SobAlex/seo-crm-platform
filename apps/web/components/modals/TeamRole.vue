@@ -18,7 +18,7 @@ const roleOptions: { value: ApiProjectRole; label: string }[] = [
   { value: 'SEO_LEAD', label: 'Руководитель SEO' },
   { value: 'PM', label: 'Менеджер проекта' },
   { value: 'EXECUTOR', label: 'SEO-специалист' },
-  { value: 'GUEST', label: 'Подрядчик / Гость' }
+  { value: 'GUEST', label: 'Гость' }
 ]
 const as = ref<ApiProjectRole>('EXECUTOR')
 

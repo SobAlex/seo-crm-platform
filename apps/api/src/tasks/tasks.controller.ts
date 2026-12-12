@@ -29,6 +29,12 @@ export class TasksController {
     return this.tasks.assigned(req.user);
   }
 
+  @Get('assigned/:id')
+  @AllowExternalRoles('contractor')
+  assignedDetail(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
+    return this.tasks.assignedDetail(req.user, id);
+  }
+
   @Get(':id')
   get(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
     return this.tasks.get(req.user, id);

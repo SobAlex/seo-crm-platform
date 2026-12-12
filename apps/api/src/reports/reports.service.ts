@@ -14,6 +14,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { projectWhere, reportWhere, taskViewWhere } from '../object-access';
 import { PrismaService } from '../prisma/prisma.service';
 import { projectSlug, resolveProjectId } from '../projects/slugs';
+import { responsibleMember } from '../projects/team';
 
 const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
 
@@ -208,14 +209,17 @@ export class ReportsService {
                 contacts: primaryContactEmailSelection,
               },
             },
-            members: { include: { user: { select: { firstName: true, lastName: true } } } },
+            members: {
+              where: { projectRole: 'PM', membership: { isActive: true, blockedAt: null }, user: { blockedAt: null } },
+              include: { user: { select: { firstName: true, lastName: true } } },
+            },
           },
         },
       },
     });
 
     return rows.map((row) => {
-      const manager = row.project.members.find((member) => member.projectRole === 'PM') ?? row.project.members[0];
+      const manager = responsibleMember(row.project.members, 'PM');
       const clientEmail = primaryContactEmail(row.project.client);
       return {
         id: row.id,
@@ -456,9 +460,10 @@ export class ReportsService {
           include: {
             client: { select: { name: true } },
             members: {
-              where: { projectRole: 'PM' },
+              where: { projectRole: 'PM', membership: { isActive: true, blockedAt: null }, user: { blockedAt: null } },
+              orderBy: [{ isPrimary: 'desc' }, { id: 'asc' }],
               include: { user: { select: { firstName: true, lastName: true, email: true, phone: true } } },
-              take: 1,
+              take: 2,
             },
           },
         },
@@ -466,7 +471,7 @@ export class ReportsService {
     });
     if (!report) throw new NotFoundException('Отчёт не найден');
 
-    const manager = report.project.members[0]?.user ?? report.company.members[0]?.user ?? null;
+    const manager = responsibleMember(report.project.members, 'PM')?.user ?? report.company.members[0]?.user ?? null;
     const snapshot = readSnapshot(report.snapshot, report.month);
     const tasks = snapshot.tasks.map(({ title, reportNote, spentHours, completedAt }) => ({
       title, reportNote, spentHours, completedAt,

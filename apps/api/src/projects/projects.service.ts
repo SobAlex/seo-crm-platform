@@ -1,10 +1,10 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { can, ROLE_INFO } from '@crm/access';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { can, canGrantRole, ROLE_INFO } from '@crm/access';
 import { Prisma, ProjectRole, ProjectStatus, TaskLifecycleStatus } from '@prisma/client';
 import { AuthPayload } from '../auth/auth.types';
 import { currentActor, lockCompany } from '../auth/membership-policy';
 import { assertCan, assertCanWithContext, scopeFor } from '../access';
-import { BillingService } from '../billing/billing.service';
+import { BillingService, countsAsStaff } from '../billing/billing.service';
 import { resolveClientId } from '../clients/clients.service';
 import { throwIfForeignKeyConflict } from '../common/helpers';
 import { projectWhere, reportWhere, taskViewWhere } from '../object-access';
@@ -23,6 +23,7 @@ import {
   UpsertMetricPlansDto,
 } from './dto';
 import { projectSlug, resolveProjectId } from './slugs';
+import { responsibleMember } from './team';
 
 function monthDate(value?: string): Date {
   const match = value?.match(/^(\d{4})-(\d{2})$/);
@@ -329,10 +330,14 @@ export class ProjectsService {
     const companyMembers = memberIds.length
       ? await this.prisma.companyMember.findMany({
           where: { companyId: actor.companyId, userId: { in: memberIds } },
-          select: { userId: true, role: true, hourlyRate: true },
+          select: { userId: true, role: true, hourlyRate: true, isActive: true, blockedAt: true, user: { select: { blockedAt: true } } },
         })
       : [];
     const cmMap = new Map(companyMembers.map((cm) => [cm.userId, cm]));
+    const liveTeam = project.members.filter((item) => {
+      const member = cmMap.get(item.userId);
+      return member && member.isActive && !member.blockedAt && !member.user.blockedAt && countsAsStaff(member.role);
+    });
 
     const memberRates = new Map<string, number>();
     for (const cm of companyMembers) {
@@ -379,8 +384,8 @@ export class ProjectsService {
           }
         : null,
       targetKpis: project.targetKpis,
-      pmId: project.members.find((member) => member.projectRole === ProjectRole.PM)?.userId ?? null,
-      seoId: project.members.find((member) => member.projectRole === ProjectRole.SEO_LEAD)?.userId ?? null,
+      pmId: responsibleMember(liveTeam, 'PM')?.userId ?? null,
+      seoId: responsibleMember(liveTeam, 'SEO_LEAD')?.userId ?? null,
       client: project.client ? { id: project.client.id, name: project.client.name } : null,
       projectType: project.projectType,
       members: project.members.map((m) => {
@@ -388,7 +393,10 @@ export class ProjectsService {
         const fullName = `${m.user.firstName} ${m.user.lastName}`.trim();
         const initials = `${m.user.firstName?.[0] ?? ''}${m.user.lastName?.[0] ?? ''}`.toUpperCase() || '?';
         return {
+          id: m.id,
           userId: m.userId,
+          isPrimary: m.isPrimary,
+          isActive: Boolean(cm?.isActive && !cm.blockedAt && !cm.user.blockedAt),
           name: fullName,
           initials,
           email: m.user.email,
@@ -490,7 +498,8 @@ export class ProjectsService {
     const status = dto.status ?? ProjectStatus.ACTIVE;
     const created = await this.prisma.$transaction(async (tx) => {
       await lockCompany(tx, actor.companyId);
-      const role = assertCan(await currentActor(tx, actor), 'project.create');
+      const actingMember = await currentActor(tx, actor);
+      const role = assertCan(actingMember, 'project.create');
       if (status === ProjectStatus.ACTIVE) await this.billing.assertProjectCapacity(actor.companyId, tx);
       const client = dto.clientId ? await this.ownedClient(tx, actor.companyId, dto.clientId) : null;
       const resolvedRoadmap = dto.roadmapTemplateId
@@ -538,15 +547,10 @@ export class ProjectsService {
           },
         });
       }
-      await this.setMember(tx, actor.companyId, project.id, dto.pmId, ProjectRole.PM);
-      await this.setMember(tx, actor.companyId, project.id, dto.seoId, ProjectRole.SEO_LEAD);
-
       const authorRelation = ROLE_INFO[role].projectRelation;
       if (authorRelation) {
-        const alreadyMember = await tx.projectMember.findUnique({
-          where: { projectId_userId: { projectId: project.id, userId: actor.sub } },
-        });
-        if (!alreadyMember) {
+        const explicitRole = dto.pmId === actor.sub || dto.seoId === actor.sub;
+        if (!explicitRole || role === 'account_manager') {
           const mappedRole =
             authorRelation === 'seo_lead'
               ? ProjectRole.SEO_LEAD
@@ -558,6 +562,8 @@ export class ProjectsService {
           });
         }
       }
+      await this.setResponsibleMember(tx, actingMember, project.id, dto.pmId, 'PM');
+      await this.setResponsibleMember(tx, actingMember, project.id, dto.seoId, 'SEO_LEAD');
 
       await tx.activityLog.create({
         data: {
@@ -611,8 +617,8 @@ export class ProjectsService {
           targetKpis: dto.kpis ?? current.targetKpis ?? [],
         },
       });
-      await this.setMember(tx, actor.companyId, project.id, dto.pmId, ProjectRole.PM);
-      await this.setMember(tx, actor.companyId, project.id, dto.seoId, ProjectRole.SEO_LEAD);
+      await this.setResponsibleMember(tx, actingMember, project.id, dto.pmId, 'PM');
+      await this.setResponsibleMember(tx, actingMember, project.id, dto.seoId, 'SEO_LEAD');
       if (start && (dto.targetTraffic !== undefined || dto.targetLeads !== undefined)) {
         const values = { targetTraffic: dto.targetTraffic, targetLeads: dto.targetLeads };
         const key = { projectId: project.id, periodMonth: start };
@@ -627,24 +633,64 @@ export class ProjectsService {
     return { id: updated.id, name: updated.name, domain: updated.domain, slug: projectSlug(updated.id) };
   }
 
-  private async setMember(
+  private async setResponsibleMember(
     tx: Prisma.TransactionClient,
-    companyId: string,
+    actor: AuthPayload,
     projectId: string,
     userId: string | undefined,
-    role: ProjectRole,
+    role: 'PM' | 'SEO_LEAD',
   ) {
     if (!userId) return;
-    const member = await tx.companyMember.findFirst({
-      where: { companyId, userId, isActive: true },
-      select: { userId: true },
+    const assignments = await tx.projectMember.findMany({ where: { projectId, projectRole: role } });
+    const previous = responsibleMember(assignments, role);
+    if (previous?.userId === userId) return;
+    await this.ownedProject(actor, projectId, 'project.assign_team', tx);
+    await this.teamCandidate(tx, actor, userId, role);
+    await tx.projectMember.updateMany({
+      where: { projectId, projectRole: role, isPrimary: true },
+      data: { isPrimary: false },
     });
-    if (!member) throw new NotFoundException('Сотрудник не найден');
-    await tx.projectMember.deleteMany({ where: { projectId, projectRole: role, NOT: { userId } } });
-    await tx.projectMember.upsert({
-      where: { projectId_userId: { projectId, userId } },
-      create: { projectId, userId, projectRole: role },
-      update: { projectRole: role },
+    const saved = await tx.projectMember.upsert({
+      where: { projectId_userId_projectRole: { projectId, userId, projectRole: role } },
+      create: { companyId: actor.companyId, projectId, userId, projectRole: role, isPrimary: true },
+      update: { isPrimary: true },
+    });
+    await this.logTeam(tx, actor, projectId, saved.id, 'project.team.primary', {
+      userId, role, previousUserId: previous?.userId ?? null,
+    });
+  }
+
+  private async teamCandidate(tx: Prisma.TransactionClient, actor: AuthPayload, userId: string, role: ProjectRole) {
+    const candidate = await tx.companyMember.findFirst({
+      where: { companyId: actor.companyId, userId, isActive: true, blockedAt: null, user: { blockedAt: null } },
+      include: { user: { select: { firstName: true, lastName: true, email: true } } },
+    });
+    if (!candidate || !countsAsStaff(candidate.role)) throw new NotFoundException('Действующий сотрудник не найден');
+    const staffRole = candidate.role;
+    const functionalRole = staffRole === 'owner' ||
+      (role === 'PM' ? staffRole === 'account_manager' || staffRole === 'mgr_head'
+        : role === 'SEO_LEAD' ? staffRole === 'seo_specialist' || staffRole === 'seo_head' : true);
+    const leadershipAllowed = (actor.role !== 'mgr_head' && actor.role !== 'seo_head') ||
+      actor.sub === userId || canGrantRole(actor.role, staffRole);
+    if (!functionalRole || !leadershipAllowed) throw new ForbiddenException('Эта проектная роль недоступна для сотрудника');
+    return candidate;
+  }
+
+  private async teamAssignment(tx: Prisma.TransactionClient, projectId: string, memberKey: string) {
+    const assignment = await tx.projectMember.findFirst({ where: { id: memberKey, projectId } });
+    if (assignment) return assignment;
+    const legacy = await tx.projectMember.findMany({ where: { projectId, userId: memberKey }, take: 2 });
+    if (legacy.length > 1) throw new ConflictException('Укажите конкретное назначение в команде');
+    if (!legacy.length) throw new NotFoundException('Участник не найден в проекте');
+    return legacy[0];
+  }
+
+  private logTeam(
+    tx: Prisma.TransactionClient, actor: AuthPayload, projectId: string, id: string, action: string,
+    metadata: Prisma.InputJsonObject,
+  ) {
+    return tx.activityLog.create({
+      data: { companyId: actor.companyId, projectId, actorId: actor.sub, entity: 'ProjectMember', entityId: id, action, summary: action, metadata },
     });
   }
 
@@ -685,44 +731,71 @@ export class ProjectsService {
   }
 
   async addMember(actor: AuthPayload, id: string, dto: ProjectMemberDto) {
-    const project = await this.ownedProject(actor, id, 'project.assign_team');
-    const cm = await this.prisma.companyMember.findFirst({
-      where: { companyId: actor.companyId, userId: dto.userId, isActive: true },
-      include: { user: { select: { id: true, firstName: true, lastName: true, email: true } } },
+    return this.prisma.$transaction(async (tx) => {
+      await lockCompany(tx, actor.companyId);
+      const current = await currentActor(tx, actor);
+      const project = await this.ownedProject(current, id, 'project.assign_team', tx);
+      const candidate = await this.teamCandidate(tx, current, dto.userId, dto.projectRole);
+      const key = { projectId: project.id, userId: candidate.userId, projectRole: dto.projectRole };
+      const existing = await tx.projectMember.findUnique({ where: { projectId_userId_projectRole: key } });
+      const saved = existing ?? await tx.projectMember.create({ data: { ...key, companyId: actor.companyId } });
+      if (!existing) await this.logTeam(tx, current, project.id, saved.id, 'project.team.added', key);
+      const { firstName, lastName, email } = candidate.user;
+      return {
+        id: saved.id,
+        userId: saved.userId,
+        name: [firstName, lastName].join(' ').trim(),
+        initials: [firstName[0], lastName[0]].join('').toUpperCase() || '?',
+        email,
+        companyRole: candidate.role,
+        projectRole: saved.projectRole,
+      };
     });
-    if (!cm) throw new NotFoundException('Сотрудник не найден');
-    const saved = await this.prisma.projectMember.upsert({
-      where: { projectId_userId: { projectId: project.id, userId: dto.userId } },
-      create: { projectId: project.id, userId: dto.userId, projectRole: dto.projectRole },
-      update: { projectRole: dto.projectRole },
-    });
-    return {
-      userId: cm.user.id,
-      name: `${cm.user.firstName} ${cm.user.lastName}`.trim(),
-      initials: `${cm.user.firstName?.[0] ?? ''}${cm.user.lastName?.[0] ?? ''}`.toUpperCase() || '?',
-      email: cm.user.email,
-      companyRole: cm.role,
-      projectRole: saved.projectRole,
-    };
   }
 
-  async updateMemberRole(actor: AuthPayload, id: string, userId: string, dto: UpdateProjectMemberDto) {
-    const project = await this.ownedProject(actor, id, 'project.assign_team');
-    const existing = await this.prisma.projectMember.findUnique({
-      where: { projectId_userId: { projectId: project.id, userId } },
+  async updateMemberRole(actor: AuthPayload, id: string, memberKey: string, dto: UpdateProjectMemberDto) {
+    return this.prisma.$transaction(async (tx) => {
+      await lockCompany(tx, actor.companyId);
+      const current = await currentActor(tx, actor);
+      const project = await this.ownedProject(current, id, 'project.assign_team', tx);
+      const existing = await this.teamAssignment(tx, project.id, memberKey);
+      if (existing.projectRole === dto.projectRole) return { userId: existing.userId, projectRole: existing.projectRole };
+      await this.teamCandidate(tx, current, existing.userId, dto.projectRole);
+      const duplicate = await tx.projectMember.findUnique({
+        where: { projectId_userId_projectRole: { projectId: project.id, userId: existing.userId, projectRole: dto.projectRole } },
+      });
+      if (duplicate) throw new ConflictException('Эта роль уже назначена сотруднику');
+      const updated = await tx.projectMember.update({
+        where: { id: existing.id },
+        data: { projectRole: dto.projectRole, isPrimary: false },
+      });
+      await this.logTeam(tx, current, project.id, existing.id, 'project.team.changed', {
+        userId: existing.userId, previousRole: existing.projectRole, role: updated.projectRole,
+      });
+      return { id: updated.id, userId: updated.userId, projectRole: updated.projectRole };
     });
-    if (!existing) throw new NotFoundException('Участник не найден в проекте');
-    const updated = await this.prisma.projectMember.update({
-      where: { projectId_userId: { projectId: project.id, userId } },
-      data: { projectRole: dto.projectRole },
-    });
-    return { userId: updated.userId, projectRole: updated.projectRole };
   }
 
-  async removeMember(actor: AuthPayload, id: string, userId: string) {
-    const project = await this.ownedProject(actor, id, 'project.assign_team');
-    await this.prisma.projectMember.deleteMany({ where: { projectId: project.id, userId } });
-    return { userId };
+  async removeMember(actor: AuthPayload, id: string, memberKey: string) {
+    return this.prisma.$transaction(async (tx) => {
+      await lockCompany(tx, actor.companyId);
+      const current = await currentActor(tx, actor);
+      const project = await this.ownedProject(current, id, 'project.assign_team', tx);
+      const existing = await this.teamAssignment(tx, project.id, memberKey);
+      const target = await tx.companyMember.findUniqueOrThrow({
+        where: { companyId_userId: { companyId: actor.companyId, userId: existing.userId } },
+        select: { role: true },
+      });
+      if ((current.role === 'seo_head' || current.role === 'mgr_head') && current.sub !== existing.userId &&
+          !canGrantRole(current.role, target.role)) {
+        throw new ForbiddenException('Изменение команды недоступно');
+      }
+      await tx.projectMember.delete({ where: { id: existing.id } });
+      await this.logTeam(tx, current, project.id, existing.id, 'project.team.removed', {
+        userId: existing.userId, role: existing.projectRole, wasPrimary: existing.isPrimary,
+      });
+      return { id: existing.id, userId: existing.userId };
+    });
   }
 
   async listMonthlyMetrics(actor: AuthPayload, id: string) {

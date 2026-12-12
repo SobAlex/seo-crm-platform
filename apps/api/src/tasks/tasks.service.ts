@@ -250,6 +250,29 @@ export class TasksService {
     });
   }
 
+  async assignedDetail(actor: AuthPayload, id: string) {
+    const task = await this.prisma.task.findFirst({
+      where: { ...taskViewWhere(actor), ...taskAssignmentWhere(actor), id },
+      select: {
+        id: true,
+        title: true,
+        description: true,
+        lifecycleStatus: true,
+        deadline: true,
+        timeLogs: {
+          where: { userId: actor.sub },
+          orderBy: [{ loggedAt: 'desc' }, { id: 'desc' }],
+          select: { id: true, hours: true, loggedAt: true, comment: true },
+        },
+      },
+    });
+    if (!task) throw new NotFoundException('Задача не найдена');
+    return {
+      ...task,
+      timeLogs: task.timeLogs.map((entry) => ({ ...entry, hours: Number(entry.hours) })),
+    };
+  }
+
   async list(actor: AuthPayload, filter?: { projectId?: string; planMonth?: string }) {
     const where: Prisma.TaskWhereInput = {
       ...taskViewWhere(actor),

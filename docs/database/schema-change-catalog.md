@@ -525,3 +525,8 @@
 - `ProjectIntegrationResource.ProjectIntegrationResource_companyId_connectionId_fkey` — `companyId, connectionId`.
 - `ProjectIntegrationResource.ProjectIntegrationResource_companyId_projectId_fkey` — `companyId, projectId`.
 - `AnalysisRun.AnalysisRun_companyId_projectId_fkey` — `companyId, projectId`.
+
+## Дополнения этапа 7
+
+- Миграция `20261213040000_bind_workspace_file_scope` добавляет к `WorkspaceFile` область привязки и метаданные. Однозначные исторические ссылки сопоставляются, остальные записи сохраняются без привязки. [SQL](../../apps/api/prisma/migrations/20261213040000_bind_workspace_file_scope/migration.sql)
+- Миграция `20261213043000_allow_independent_project_team_roles` включает проектную роль в ключ уникальности назначения. Ограничение основного ответственного действует отдельно для PM и SEO_LEAD. Исторические назначения сохраняются. Отметка основного переносится только для однозначной роли. [SQL](../../apps/api/prisma/migrations/20261213043000_allow_independent_project_team_roles/migration.sql)

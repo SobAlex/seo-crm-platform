@@ -7,8 +7,8 @@ type ApiProjectRole = 'PM' | 'SEO_LEAD' | 'EXECUTOR' | 'GUEST'
 const props = withDefaults(defineProps<{
   modelValue: boolean
   project?: string
-  existingIds?: string[]
-}>(), { project: 'Проект', existingIds: () => [] })
+  assignments?: { userId: string; projectRole: ApiProjectRole }[]
+}>(), { project: 'Проект', assignments: () => [] })
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
   added: [payload: { userId: string; projectRole: ApiProjectRole }]
@@ -21,15 +21,20 @@ const ROLE_OPTIONS: { value: ApiProjectRole; label: string }[] = [
   { value: 'SEO_LEAD', label: 'Руководитель SEO' },
   { value: 'PM', label: 'Менеджер проекта' },
   { value: 'EXECUTOR', label: 'SEO-специалист' },
-  { value: 'GUEST', label: 'Подрядчик / Гость' }
+  { value: 'GUEST', label: 'Гость' }
 ]
 
 const members = ref<{ id: string; name: string; role: string }[]>([])
+const form = ref<{ member: string; as: ApiProjectRole }>({ member: '', as: 'EXECUTOR' })
+
 const memberOptions = computed(() => members.value
-  .filter(m => !props.existingIds.includes(m.id))
+  .filter(member => !['client', 'contractor'].includes(member.role))
+  .filter(member => !props.assignments.some(item => item.userId === member.id && item.projectRole === form.value.as))
   .map(p => ({ value: p.id, label: `${p.name} · ${ROLE_NAME[p.role as keyof typeof ROLE_NAME] ?? p.role}` })))
 
-const form = ref<{ member: string; as: ApiProjectRole; hours: string }>({ member: '', as: 'EXECUTOR', hours: '20' })
+watch(memberOptions, (options) => {
+  if (!options.some(option => option.value === form.value.member)) form.value.member = ''
+})
 
 const open = computed({
   get: () => props.modelValue,
@@ -42,7 +47,7 @@ watch(open, async v => {
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
   }
-  form.value = { member: memberOptions.value[0]?.value ?? '', as: 'EXECUTOR', hours: '20' }
+  form.value = { member: '', as: 'EXECUTOR' }
 })
 
 function submit() {
@@ -67,9 +72,6 @@ function submit() {
     @submit="submit"
   >
     <UiField label="Сотрудник" req><USelect v-model="form.member" :options="memberOptions" placeholder="Выберите" required /></UiField>
-    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-      <UiField label="Роль в проекте" req><USelect v-model="form.as" :options="ROLE_OPTIONS" required /></UiField>
-      <UiField label="Лимит часов в месяц"><UInput v-model="form.hours" type="number" min="1" /></UiField>
-    </div>
+    <UiField label="Роль в проекте" req><USelect v-model="form.as" :options="ROLE_OPTIONS" required /></UiField>
   </UiSheet>
 </template>

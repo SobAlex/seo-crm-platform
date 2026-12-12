@@ -484,6 +484,75 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
     expect(report.clientEmail).toBe(changed.email);
   });
 
+  it('preserves independent project roles and changes the primary without dropping teammates', async () => {
+    const tenant = await register('project-team');
+    const { body: project } = await call('post', '/api/projects', tenant.workspace, tenant.host)
+      .send({ name: 'Команда', pmId: tenant.userId, seoId: tenant.userId }).expect(201);
+    const load = async () =>
+      (await call('get', '/api/projects/' + project.id, tenant.workspace, tenant.host).expect(200)).body;
+    const initial = await load();
+    expect(initial).toMatchObject({ pmId: tenant.userId, seoId: tenant.userId });
+    expect(initial.members.map(({ projectRole }: { projectRole: string }) => projectRole).sort()).toEqual(['PM', 'SEO_LEAD']);
+
+    const address = email('project-team-manager');
+    await invite(tenant, address, 'account_manager').expect(201);
+    const { body: joined } = await accept(mailbox.get(address)!).expect(201);
+    const session = await enter(joined.sessionToken, tenant.host);
+    const { body: manager } = await call('get', '/api/auth/me', session, tenant.host).expect(200);
+    const membersPath = '/api/projects/' + project.id + '/members';
+    await call('post', membersPath, tenant.workspace, tenant.host)
+      .send({ userId: manager.id, projectRole: 'SEO_LEAD' }).expect(403);
+    await call('post', membersPath, tenant.workspace, tenant.host)
+      .send({ userId: manager.id, projectRole: 'PM' }).expect(201);
+    expect((await load()).pmId).toBe(tenant.userId);
+
+    await call('put', '/api/projects/' + project.id, tenant.workspace, tenant.host)
+      .send({ name: 'Команда', pmId: manager.id, seoId: tenant.userId }).expect(200);
+    const updated = await load();
+    expect(updated).toMatchObject({ pmId: manager.id, seoId: tenant.userId });
+    expect(updated.members).toHaveLength(3);
+    const oldManager = updated.members.find((member: { userId: string; projectRole: string }) =>
+      member.userId === tenant.userId && member.projectRole === 'PM');
+    await call('delete', membersPath + '/' + oldManager.id, tenant.workspace, tenant.host).expect(200);
+    expect(await load()).toMatchObject({ pmId: manager.id, seoId: tenant.userId });
+    expect(await prisma.activityLog.count({
+      where: { projectId: project.id, entityId: oldManager.id, action: 'project.team.removed' },
+    })).toBe(1);
+  });
+
+  it('gives a contractor only their assigned task details and their own time entries', async () => {
+    const tenant = await register('contractor-details');
+    const address = email('assigned-reader');
+    await invite(tenant, address, 'contractor').expect(201);
+    const { body: joined } = await accept(mailbox.get(address)!).expect(201);
+    const session = await enter(joined.sessionToken, tenant.host);
+    const { body: contractor } = await call('get', '/api/auth/me', session, tenant.host).expect(200);
+    const { body: project } = await call('post', '/api/projects', tenant.workspace, tenant.host)
+      .send({ name: 'Проект с подрядчиком' }).expect(201);
+    const { body: task } = await call('post', '/api/tasks', tenant.workspace, tenant.host)
+      .send({ projectId: project.id, assigneeId: contractor.id, title: 'Проверить материал' }).expect(201);
+    const myHours = await prisma.taskTimeLog.create({
+      data: { taskId: task.id, userId: contractor.id, hours: 1.5, comment: 'Проверка', loggedAt: new Date() },
+    });
+    await prisma.taskTimeLog.create({
+      data: { taskId: task.id, userId: tenant.userId, hours: 4, comment: 'Внутреннее обсуждение', loggedAt: new Date() },
+    });
+    const path = '/api/tasks/assigned/' + task.id;
+    const { body: detail } = await call('get', path, session, tenant.host).expect(200);
+    expect(detail).toEqual({
+      id: task.id,
+      title: 'Проверить материал',
+      description: null,
+      lifecycleStatus: 'PLANNED',
+      deadline: null,
+      timeLogs: [{ id: myHours.id, hours: 1.5, comment: 'Проверка', loggedAt: myHours.loggedAt.toISOString() }],
+    });
+    await call('get', '/api/tasks/' + task.id, session, tenant.host).expect(403);
+    await call('put', '/api/tasks/' + task.id, tenant.workspace, tenant.host).send({ assigneeId: null }).expect(200);
+    await call('get', path, session, tenant.host).expect(404);
+    expect(await prisma.taskTimeLog.count({ where: { taskId: task.id } })).toBe(2);
+  });
+
   it('keeps the internal plan unlimited and session lifetimes independent', async () => {
     delete process.env.CRM_DEPLOYMENT;
     process.env.CRM_REGISTRATION_PLAN = 'internal-test';

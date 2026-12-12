@@ -109,7 +109,9 @@ export class MembersController {
     return rows
       .filter((row) => (row.isActive && !row.blockedAt) || (includeInactive === '1' && canDeactivateRole(actorRole, row.role)))
       .map((row) => {
-        const projects = projectMembers.filter((pm) => pm.userId === row.user.id).map((pm) => pm.project);
+        const projects = [...new Map(projectMembers
+          .filter((pm) => pm.userId === row.user.id)
+          .map((pm) => [pm.project.id, pm.project] as const)).values()];
         const myTasks = tasks.filter((t) => t.assigneeId === row.user.id);
         const activeCount = myTasks.filter((t) => t.lifecycleStatus !== TaskLifecycleStatus.DONE).length;
         const doneCount = myTasks.filter((t) => t.lifecycleStatus === TaskLifecycleStatus.DONE).length;

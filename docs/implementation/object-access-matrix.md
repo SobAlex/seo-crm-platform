@@ -8,6 +8,7 @@
 | Создание задачи | workspace | workspace | workspace | member | member | отказ | отказ |
 | Внутренний реестр задач | workspace | workspace | workspace | member | member | отказ | отказ |
 | Назначенные задачи | workspace, свои | workspace, свои | workspace, свои | member, свои | member, свои | assigned | отказ |
+| Карточка назначенной задачи, собственное время | workspace, свои | workspace, свои | workspace, свои | member, свои | member, свои | assigned | отказ |
 | Внутренние отчёты | workspace | workspace | workspace | member | member | отказ | отказ |
 | Отправка legacy-отчёта | workspace | отказ | workspace | отказ | member | отказ | отказ |
 | Просмотр клиентских карточек | workspace | workspace | workspace | отказ | workspace, проекты member | отказ | отказ |
