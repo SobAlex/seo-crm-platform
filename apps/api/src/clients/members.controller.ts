@@ -11,6 +11,8 @@ import { AuthPayload } from '../auth/auth.types';
 import { WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
 import { toDbRole } from '../auth/role-map';
 import { accessRole, assertCan } from '../access';
+import { BillingService, countsAsStaff } from '../billing/billing.service';
+import { projectWhere, taskViewWhere } from '../object-access';
 import { PrismaService } from '../prisma/prisma.service';
 
 import { StrictAuthInput } from '../auth/input-validation';
@@ -76,7 +78,11 @@ function internalNonOwner(role: string | null): role is 'seo_head' | 'mgr_head' 
 @Controller('api/members')
 @UseGuards(WorkspaceAuthGuard)
 export class MembersController {
-  constructor(private readonly prisma: PrismaService, private readonly tokens: AccountTokensService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly tokens: AccountTokensService,
+    private readonly billing: BillingService,
+  ) {}
 
   @Get()
   async list(@Req() req: { user: AuthPayload }, @Query('includeInactive') includeInactive?: string) {
@@ -91,11 +97,11 @@ export class MembersController {
           portalCard: { select: { id: true } } },
       }),
       this.prisma.projectMember.findMany({
-        where: { project: { companyId: req.user.companyId } },
+        where: { project: projectWhere(req.user, 'project.view') },
         include: { project: { select: { id: true, name: true } } },
       }),
       this.prisma.task.findMany({
-        where: { project: { companyId: req.user.companyId }, assigneeId: { not: null } },
+        where: { ...taskViewWhere(req.user), assigneeId: { not: null } },
         select: { assigneeId: true, lifecycleStatus: true, actualHours: true, plannedHours: true },
       }),
     ]);
@@ -213,6 +219,11 @@ export class MembersController {
         throw new ForbiddenException('Финансовые параметры недоступны');
       }
       if (dto.department !== undefined && !canGrantRole(actor.role, current.role)) throw new ForbiddenException();
+
+      const alreadyCounted = accessState(current) === 'active' && !current.user.blockedAt && countsAsStaff(current.role);
+      if (!alreadyCounted && state === 'active' && !current.user.blockedAt && countsAsStaff(role)) {
+        await this.billing.assertMemberCapacity(actor.companyId, tx);
+      }
 
       const now = new Date();
       const updated = await tx.companyMember.update({

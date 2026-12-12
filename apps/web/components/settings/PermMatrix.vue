@@ -27,7 +27,7 @@ const LABEL: Record<Action, string> = {
   'project.apply_template': 'Применить шаблон к проекту',
   'project.archive': 'Архивировать проект',
   'project.delete': 'Удалить проект',
-  'project.assign_team': 'Назначать и убирать команду, передать проект',
+  'project.assign_team': 'Управлять командой проекта',
   'task.create': 'Задача из карты, свободная и подзадача',
   'task.view': 'Внутренние задачи',
   'task.update': 'Вести назначенную задачу',

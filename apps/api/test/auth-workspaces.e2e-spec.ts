@@ -278,11 +278,28 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
     expect(links.map(({ id }) => id).sort()).toEqual(cards.map(({ id }) => id).sort());
     const aClient = await enter(userGlobal, a.host);
     const bClient = await enter(userGlobal, b.host);
-    for (const [tenant, client] of [[a, aClient], [b, bClient]] as const) {
+    const visibleProjects = await Promise.all([a, b].map((tenant, index) =>
+      prisma.project.create({
+        data: { companyId: tenant.id, clientId: cards[index].id, name: 'Проект ' + tenant.slug, monthlyBudget: 2000 },
+      })));
+    await prisma.project.create({ data: { companyId: a.id, name: 'Внутренний проект' } });
+    const { id: firstBriefId } = await prisma.clientBrief.create({
+      data: { clientId: cards[0].id, publicToken: randomToken(), status: 'SENT' },
+    });
+    await prisma.clientBrief.create({ data: { clientId: cards[0].id, publicToken: randomToken(), status: 'DRAFT' } });
+    for (const [tenant, client, index] of [[a, aClient, 0], [b, bClient, 1]] as const) {
       expect((await call('get', '/api/auth/me', client, tenant.host)).body.role).toBe('client');
       await call('get', '/api/clients', client, tenant.host).expect(403);
       await call('get', '/api/reports', client, tenant.host).expect(403);
       await call('get', '/api/billing/current', client, tenant.host).expect(403);
+      const { body: portal } = await call('get', '/api/portal', client, tenant.host).expect(200);
+      expect(portal.clientName).toBe(cards[index].name);
+      expect(portal.projects).toEqual([{
+        id: visibleProjects[index].id,
+        name: visibleProjects[index].name,
+        domain: null, status: 'ACTIVE', startDate: null, managerName: null,
+      }]);
+      expect(portal.briefs.map(({ id }: { id: string }) => id)).toEqual(index === 0 ? [firstBriefId] : []);
     }
     await call('patch', '/api/members/' + user.id, a.workspace, a.host)
       .send({ role: 'seo_specialist' }).expect(200);
@@ -291,6 +308,7 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
     await call('patch', '/api/members/' + user.id, a.workspace, a.host)
       .send({ role: 'client', clientId: cards[1].id }).expect(404);
     expect((await call('get', '/api/auth/me', aClient, a.host)).body.role).toBe('seo_specialist');
+    await call('get', '/api/portal', aClient, a.host).expect(403);
     await call('patch', '/api/members/' + user.id, a.workspace, a.host)
       .send({ role: 'client', clientId: cards[0].id }).expect(200);
     expect((await call('get', '/api/auth/me', aClient, a.host)).body.role).toBe('client');
@@ -393,6 +411,77 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
     await prisma.projectMember.delete({ where: { id: membership.id } });
     await call('get', path, scoped, a.host).expect(404);
     await call('get', path, a.workspace, a.host).expect(200);
+  });
+
+  it('serializes creation and reactivation against the same project quota', async () => {
+    const tenant = await register('project-quota');
+    await prisma.subscription.update({ where: { companyId: tenant.id }, data: { maxProjects: 1 } });
+    const create = (name: string, status = 'ACTIVE') =>
+      call('post', '/api/projects', tenant.workspace, tenant.host).send({ name, status });
+
+    const competing = await Promise.all([create('Проект A'), create('Проект B')]);
+    expect(competing.map((response) => response.status).sort()).toEqual([201, 403]);
+    const active = competing.find((response) => response.status === 201)!.body;
+    const { body: paused } = await create('Пауза', 'ON_HOLD').expect(201);
+    const reactivate = () => call('put', '/api/projects/' + paused.id, tenant.workspace, tenant.host)
+      .send({ name: 'Пауза', status: 'ACTIVE' });
+    await reactivate().expect(403);
+    await call('post', '/api/projects/' + active.id + '/archive', tenant.workspace, tenant.host).expect(201);
+    await reactivate().expect(200);
+    const { body: billing } = await call('get', '/api/billing/current', tenant.workspace, tenant.host).expect(200);
+    expect(billing).toMatchObject({ maxProjects: 1, projectsUsed: 1 });
+  });
+
+  it('accounts for active staff and pending reservations when roles or access change', async () => {
+    const tenant = await register('staff-quota');
+    await prisma.subscription.update({ where: { companyId: tenant.id }, data: { maxMembers: 2 } });
+    const recipients = [email('staff-quota-a'), email('staff-quota-b')];
+    const responses = await Promise.all(recipients.map((address) => invite(tenant, address, 'seo_specialist')));
+    expect(responses.map((response) => response.status).sort()).toEqual([201, 403]);
+    const recipient = recipients[responses.findIndex((response) => response.status === 201)];
+    await invite(tenant, recipient, 'seo_specialist').expect(201);
+    const bill = async () => (await call('get', '/api/billing/current', tenant.workspace, tenant.host).expect(200)).body;
+    expect(await bill()).toMatchObject({ membersUsed: 1, membersReserved: 1, membersAvailable: 0 });
+
+    const { body: joined } = await accept(mailbox.get(recipient)!).expect(201);
+    expect(await bill()).toMatchObject({ membersUsed: 2, membersReserved: 0, membersAvailable: 0 });
+    const session = await enter(joined.sessionToken, tenant.host);
+    const { body: staff } = await call('get', '/api/auth/me', session, tenant.host).expect(200);
+    const change = (id: string, body: { isActive?: boolean; role?: string }) =>
+      call('patch', '/api/members/' + id, tenant.workspace, tenant.host).send(body);
+    await change(staff.id, { isActive: false }).expect(200);
+
+    const { body: reserved } = await invite(tenant, email('staff-quota-next'), 'account_manager').expect(201);
+    await change(staff.id, { isActive: true }).expect(403);
+    const contractorEmail = email('staff-quota-external');
+    await invite(tenant, contractorEmail, 'contractor').expect(201);
+    const { body: external } = await accept(mailbox.get(contractorEmail)!).expect(201);
+    const externalSession = await enter(external.sessionToken, tenant.host);
+    const { body: contractor } = await call('get', '/api/auth/me', externalSession, tenant.host).expect(200);
+    await change(contractor.id, { role: 'seo_specialist' }).expect(403);
+    await call('delete', '/api/invites/' + reserved.id, tenant.workspace, tenant.host).expect(200);
+    await change(contractor.id, { role: 'seo_specialist' }).expect(200);
+    expect(await bill()).toMatchObject({ membersUsed: 2, membersReserved: 0, membersAvailable: 0 });
+  });
+
+  it('keeps one primary contact and reads its email after concurrent contact changes', async () => {
+    const { body: client } = await call('post', '/api/clients', a.workspace, a.host)
+      .send({ name: 'Клиент с контактами', contactPerson: 'Первый контакт', email: email('primary-original') }).expect(201);
+    const results = await Promise.all(['sales', 'office'].map((label) =>
+      call('post', '/api/clients/' + client.id + '/contacts', a.workspace, a.host)
+        .send({ name: label, email: email('primary-' + label), isPrimary: true }).expect(201),
+    ));
+    const initial = await prisma.clientContact.findMany({ where: { clientId: client.id } });
+    expect(initial).toHaveLength(3);
+    expect(initial.filter((contact) => contact.isPrimary)).toHaveLength(1);
+    const changed = results.find(({ body }) => !initial.find((contact) => contact.id === body.id)?.isPrimary)!.body;
+    await call('patch', '/api/clients/' + client.id + '/contacts/' + changed.id, a.workspace, a.host)
+      .send({ name: changed.name, email: changed.email, isPrimary: true }).expect(200);
+    expect(await prisma.client.findUniqueOrThrow({ where: { id: client.id } })).toMatchObject({ contactEmail: changed.email });
+    const project = await prisma.project.create({ data: { companyId: a.id, clientId: client.id, name: 'Отчётный проект' } });
+    const { body: report } = await call('post', '/api/reports/generate', a.workspace, a.host)
+      .send({ projectId: project.id, month: '2026-12' }).expect(201);
+    expect(report.clientEmail).toBe(changed.email);
   });
 
   it('keeps the internal plan unlimited and session lifetimes independent', async () => {

@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import type { Action } from '@crm/access';
 import { AuthPayload } from '../auth/auth.types';
+import { BillingService } from '../billing/billing.service';
 import { projectWhere } from '../object-access';
 import { resolveProjectId } from '../projects/slugs';
 import { PrismaService } from '../prisma/prisma.service';
@@ -75,6 +76,7 @@ export class AnalyticsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly metrika: YandexMetrikaDriver,
+    private readonly billing: BillingService,
   ) {}
 
   async getProjectDashboard(actor: AuthPayload, idParam: string, periodMonth?: string) {
@@ -266,6 +268,7 @@ export class AnalyticsService {
 
   async updateSource(actor: AuthPayload, idParam: string, input: { metrikaCounter?: string; goalIds?: string[] }) {
     const project = await this.resolveProject(actor, idParam, 'project.sources.link');
+    await this.billing.assertEntitlement(actor, 'integrations');
     const metrikaCounter = input.metrikaCounter === undefined ? undefined : input.metrikaCounter.trim() || null;
     const goalIds = input.goalIds?.map((id) => id.trim()).filter((id) => id.length > 0);
     const source = await this.prisma.projectSource.upsert({

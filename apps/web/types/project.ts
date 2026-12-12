@@ -51,11 +51,6 @@ export interface SourceConnected {
   account: string
 }
 
-export interface TeamPerson {
-  id: string
-  name: string
-}
-
 export interface TeamMember {
   id: string
   name: string

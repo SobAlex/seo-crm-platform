@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { can, ROLE_INFO } from '@crm/access';
 import { Prisma, ProjectRole, ProjectStatus, TaskLifecycleStatus } from '@prisma/client';
 import { AuthPayload } from '../auth/auth.types';
+import { currentActor, lockCompany } from '../auth/membership-policy';
 import { assertCan, assertCanWithContext, scopeFor } from '../access';
 import { BillingService } from '../billing/billing.service';
 import { resolveClientId } from '../clients/clients.service';
@@ -485,10 +486,12 @@ export class ProjectsService {
   }
 
   async create(actor: AuthPayload, dto: CreateProjectDto) {
-    const role = assertCan(actor, 'project.create');
-    await this.billing.assertProjectCapacity(actor.companyId);
     const start = monthDate(dto.startMonth);
+    const status = dto.status ?? ProjectStatus.ACTIVE;
     const created = await this.prisma.$transaction(async (tx) => {
+      await lockCompany(tx, actor.companyId);
+      const role = assertCan(await currentActor(tx, actor), 'project.create');
+      if (status === ProjectStatus.ACTIVE) await this.billing.assertProjectCapacity(actor.companyId, tx);
       const client = dto.clientId ? await this.ownedClient(tx, actor.companyId, dto.clientId) : null;
       const resolvedRoadmap = dto.roadmapTemplateId
         ? await this.ownedRoadmap(tx, actor.companyId, dto.roadmapTemplateId)
@@ -508,7 +511,7 @@ export class ProjectsService {
           clientId: client?.id ?? null,
           projectTypeId,
           roadmapTemplateId: resolvedRoadmap?.id ?? null,
-          status: dto.status ?? ProjectStatus.ACTIVE,
+          status,
           startDate: start,
           monthlyBudget: dto.budgetMonthly ?? null,
           hourlyRate: dto.ratePerHour ?? client?.hourlyRate ?? null,
@@ -575,9 +578,17 @@ export class ProjectsService {
   }
 
   async update(actor: AuthPayload, id: string, dto: UpdateProjectDto) {
-    const current = await this.ownedProject(actor, id, 'project.update');
-    const start = dto.startMonth ? monthDate(dto.startMonth) : current.startDate;
     const updated = await this.prisma.$transaction(async (tx) => {
+      await lockCompany(tx, actor.companyId);
+      const actingMember = await currentActor(tx, actor);
+      const current = await this.ownedProject(actingMember, id, 'project.update', tx);
+      const wasArchived = current.status === ProjectStatus.ARCHIVED || current.archivedAt !== null;
+      const archiveChanged = dto.status !== undefined && (dto.status === ProjectStatus.ARCHIVED) !== wasArchived;
+      if (archiveChanged) await this.ownedProject(actingMember, id, 'project.archive', tx);
+      if (dto.status === ProjectStatus.ACTIVE && (current.status !== ProjectStatus.ACTIVE || current.archivedAt)) {
+        await this.billing.assertProjectCapacity(actor.companyId, tx);
+      }
+      const start = dto.startMonth ? monthDate(dto.startMonth) : current.startDate;
       const client = dto.clientId ? await this.ownedClient(tx, actor.companyId, dto.clientId) : null;
       const clientId = client?.id ?? current.clientId;
       const projectTypeId = dto.projectTypeId
@@ -592,6 +603,7 @@ export class ProjectsService {
           projectTypeId,
           ...(projectTypeId !== current.projectTypeId ? { roadmapTemplateId: null } : {}),
           ...(dto.status ? { status: dto.status } : {}),
+          ...(archiveChanged ? { archivedAt: dto.status === ProjectStatus.ARCHIVED ? new Date() : null } : {}),
           startDate: start,
           monthlyBudget: dto.budgetMonthly === undefined ? current.monthlyBudget : dto.budgetMonthly,
           hourlyRate: dto.ratePerHour === undefined ? current.hourlyRate : dto.ratePerHour,
@@ -636,8 +648,13 @@ export class ProjectsService {
     });
   }
 
-  private async ownedProject(actor: AuthPayload, id: string, action: Parameters<typeof assertCanWithContext>[1]) {
-    const project = await this.prisma.project.findFirst({
+  private async ownedProject(
+    actor: AuthPayload,
+    id: string,
+    action: Parameters<typeof assertCanWithContext>[1],
+    db: Prisma.TransactionClient = this.prisma,
+  ) {
+    const project = await db.project.findFirst({
       where: { ...projectWhere(actor, action), id: resolveProjectId(id) },
     });
     if (!project) throw new NotFoundException('Проект не найден');
@@ -645,12 +662,15 @@ export class ProjectsService {
   }
 
   async archive(actor: AuthPayload, id: string) {
-    const project = await this.ownedProject(actor, id, 'project.archive');
-    await this.prisma.project.update({
-      where: { id: project.id },
-      data: { status: ProjectStatus.ARCHIVED },
+    return this.prisma.$transaction(async (tx) => {
+      await lockCompany(tx, actor.companyId);
+      const project = await this.ownedProject(await currentActor(tx, actor), id, 'project.archive', tx);
+      return tx.project.update({
+        where: { id: project.id },
+        data: { status: ProjectStatus.ARCHIVED, archivedAt: project.archivedAt ?? new Date() },
+        select: { id: true, status: true },
+      });
     });
-    return { id: project.id, status: ProjectStatus.ARCHIVED };
   }
 
   async remove(actor: AuthPayload, id: string) {

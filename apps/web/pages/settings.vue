@@ -160,6 +160,8 @@ interface BillingCurrent {
   projectsUsed: number
   maxProjects: number | null
   membersUsed: number
+  membersReserved: number
+  membersAvailable: number | null
   maxMembers: number | null
   invoices: { id: string; amount: number; status: string; description: string; paidAt: string | null; createdAt: string }[]
 }
@@ -326,7 +328,14 @@ async function loadBilling() {
           <p class="text-sm text-zinc-600">{{ billing.expiresAt ? 'Окончание периода ' + fmtDate(billing.expiresAt) : 'Без срока окончания' }}</p>
           <dl class="grid gap-4 sm:grid-cols-2 text-sm">
             <div><dt class="text-zinc-500">Активные проекты</dt><dd class="font-medium">{{ usage(billing.projectsUsed, billing.maxProjects) }}</dd></div>
-            <div><dt class="text-zinc-500">Активные сотрудники</dt><dd class="font-medium">{{ usage(billing.membersUsed, billing.maxMembers) }}</dd></div>
+            <div>
+              <dt class="text-zinc-500">Места сотрудников</dt>
+              <dd class="font-medium">{{ usage(billing.membersUsed + billing.membersReserved, billing.maxMembers) }}</dd>
+              <dd class="text-zinc-500">
+                Активных {{ billing.membersUsed }} · по приглашениям {{ billing.membersReserved }}
+                <template v-if="billing.membersAvailable !== null"> · свободно {{ billing.membersAvailable }}</template>
+              </dd>
+            </div>
           </dl>
         </section>
         <section class="rounded-2xl border border-zinc-100 bg-white p-6 space-y-3">

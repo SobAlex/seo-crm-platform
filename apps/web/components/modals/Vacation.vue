@@ -137,7 +137,7 @@ async function submit() {
       <UiField label="С" req><UInput v-model="form.from" type="date" required /></UiField>
       <UiField label="По" req :hint="daysHint || undefined"><UInput v-model="form.to" type="date" required :min="form.from || undefined" /></UiField>
     </div>
-    <UiField label="Кому передать проекты" hint="Заместитель получит задачи в работе и приёмку">
+    <UiField label="Заместитель на время отпуска">
       <USelect v-model="form.substitute" :options="substituteOptions" placeholder="Выберите заместителя" />
     </UiField>
     <UiField label="Комментарий" opt="опционально">

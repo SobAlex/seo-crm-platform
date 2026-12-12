@@ -3,6 +3,7 @@ import { BriefStatus, Prisma } from '@prisma/client';
 import { assertCan } from '../access';
 import { AuthPayload } from '../auth/auth.types';
 import { resolveClientId } from '../clients/clients.service';
+import { primaryContactEmail, primaryContactEmailSelection } from '../clients/primary-contact';
 import { MailQueueService } from '../mail/mail.queue';
 import { projectWhere } from '../object-access';
 import { PrismaService } from '../prisma/prisma.service';
@@ -228,14 +229,14 @@ export class BriefsService {
         client: {
           include: {
             company: { select: { name: true } },
-            contacts: { orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }], take: 1, select: { email: true } },
+            contacts: primaryContactEmailSelection,
           },
         },
       },
     });
     if (!brief) throw new NotFoundException('Бриф не найден');
 
-    const resolved = email?.trim() || brief.client.contacts[0]?.email || brief.client.contactEmail || '';
+    const resolved = email?.trim() || primaryContactEmail(brief.client);
     const to = resolved.trim().toLowerCase();
     if (!to) {
       throw new BadRequestException('У клиента не указан email контакта');

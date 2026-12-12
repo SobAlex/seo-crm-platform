@@ -4,6 +4,7 @@ import { IsIn, IsObject, IsOptional } from 'class-validator';
 import { AuthPayload } from '../auth/auth.types';
 import { WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
 import { assertCan } from '../access';
+import { BillingService } from '../billing/billing.service';
 import { PrismaService } from '../prisma/prisma.service';
 
 export class UpdateIntegrationDto {
@@ -38,7 +39,7 @@ function presentConfig(config: Prisma.JsonValue) {
 @Controller('api/integrations')
 @UseGuards(WorkspaceAuthGuard)
 export class IntegrationsController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly billing: BillingService) {}
 
   @Get()
   async list(@Req() req: { user: AuthPayload }) {
@@ -62,6 +63,7 @@ export class IntegrationsController {
     @Body() dto: UpdateIntegrationDto,
   ) {
     assertCan(req.user, 'integrations.manage');
+    await this.billing.assertEntitlement(req.user, 'integrations');
     if (!VALID_SERVICES.has(service as IntegrationService)) {
       throw new BadRequestException('Неизвестный сервис интеграции');
     }

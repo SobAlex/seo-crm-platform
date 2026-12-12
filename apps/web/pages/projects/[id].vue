@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // project.html → Сетка 2 (Split): шапка проекта, KPI, динамика, табы «Дорожная карта / План месяца / Отчёты / Источники», сайдбар команды и финансов.
-import type { MetricKey, ProjectMetrics, ProjectMonthlyKpiResponse, ProjectMonthlyMetricRow, SourceConnected, TeamPerson } from '~/types/project'
+import type { MetricKey, ProjectMetrics, ProjectMonthlyKpiResponse, ProjectMonthlyMetricRow, SourceConnected } from '~/types/project'
 import type { PlanTemplateOption } from '~/components/modals/LoadMonthPlanModal.vue'
 import type { ScheduleRoadmapTarget } from '~/components/modals/ScheduleRoadmapWorkModal.vue'
 import { MONTHS_SHORT } from '~/constants/directory'
@@ -749,11 +749,6 @@ async function removeMember(m: TeamViewRow) {
   }
 }
 
-const transferOpen = ref(false)
-async function onTransferred({ person }: { person: TeamPerson }) {
-  await onTeamAdded({ userId: person.id, projectRole: 'SEO_LEAD' })
-}
-
 /* ---------- Действия проекта ---------- */
 async function archive() {
   if (!(await confirm({
@@ -872,7 +867,6 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
             <button type="button" :disabled="!can('project.update')" :class="PILL" @click="factOpen = true">Внести факт за месяц</button>
           </AccessGate>
           <AccessGate :allowed="can('project.assign_team')" :tip="TIP_TEAM">
-            <button type="button" :disabled="!can('project.assign_team')" :class="PILL" @click="transferOpen = true">Передать проект</button>
           </AccessGate>
           <AccessGate :allowed="can('project.archive')" :tip="TIP_TEAM">
             <button type="button" :disabled="!can('project.archive')" :class="PILL" @click="archive">В архив</button>
@@ -1265,7 +1259,6 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
     <ModalsSource v-model="sourceOpen" @connected="onSource" />
     <ModalsTeamAdd v-model="teamAddOpen" :project="projectTitle" :existing-ids="team.map(t => t.userId)" @added="onTeamAdded" />
     <ModalsTeamRole v-model="teamRoleOpen" :name="roleMember?.name" :current="roleMember?.projectRole" @saved="onRoleSaved" />
-    <ModalsTransfer v-model="transferOpen" @transferred="onTransferred" />
     <ModalsLoadMonthPlanModal v-model="loadPlanOpen" :project-id="projectKey" :plans="planTemplates" :month-task-counts="monthTaskCounts" :default-month="selectedPlanMonth" @applied="onPlanApplied" />
     <ModalsScheduleRoadmapWorkModal v-model="scheduleOpen" :project-id="projectKey" :item="scheduleTarget" :members="team" :month-task-counts="monthTaskCounts" :default-month="selectedPlanMonth" @scheduled="onItemScheduled" />
     <ProjectWorkModal v-model="workOpen" :project-id="projectKey" :stages="roadmapStages" :members="team" :month-task-counts="monthTaskCounts" :default-month="selectedPlanMonth" @created="onWorkCreated" />

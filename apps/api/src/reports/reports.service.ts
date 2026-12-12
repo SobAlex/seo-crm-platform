@@ -8,6 +8,7 @@ import {
 import type { Action } from '@crm/access';
 import { NotificationType, Prisma, ReportStatus, TaskLifecycleStatus } from '@prisma/client';
 import { AuthPayload } from '../auth/auth.types';
+import { primaryContactEmail, primaryContactEmailSelection } from '../clients/primary-contact';
 import { MailQueueService } from '../mail/mail.queue';
 import { NotificationsService } from '../notifications/notifications.service';
 import { projectWhere, reportWhere, taskViewWhere } from '../object-access';
@@ -204,7 +205,7 @@ export class ReportsService {
               select: {
                 name: true,
                 contactEmail: true,
-                contacts: { orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }], take: 1, select: { email: true } },
+                contacts: primaryContactEmailSelection,
               },
             },
             members: { include: { user: { select: { firstName: true, lastName: true } } } },
@@ -215,7 +216,7 @@ export class ReportsService {
 
     return rows.map((row) => {
       const manager = row.project.members.find((member) => member.projectRole === 'PM') ?? row.project.members[0];
-      const clientEmail = row.project.client?.contacts[0]?.email || row.project.client?.contactEmail || '';
+      const clientEmail = primaryContactEmail(row.project.client);
       return {
         id: row.id,
         projectId: row.projectId,
@@ -249,7 +250,7 @@ export class ReportsService {
                 name: true,
                 contactEmail: true,
                 logo: true,
-                contacts: { orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }], take: 1, select: { email: true } },
+                contacts: primaryContactEmailSelection,
               },
             },
             tasks: {
@@ -273,7 +274,7 @@ export class ReportsService {
       targetKpis: Array.isArray(report.project.targetKpis) ? report.project.targetKpis : ['traffic', 'leads'],
       companyName: report.company.name,
       clientName: report.project.client?.name ?? '',
-      clientEmail: report.project.client?.contacts[0]?.email || report.project.client?.contactEmail || '',
+      clientEmail: primaryContactEmail(report.project.client),
       month: report.month,
       title: report.title,
       status: report.status,
@@ -386,7 +387,7 @@ export class ReportsService {
             client: {
               select: {
                 contactEmail: true,
-                contacts: { orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }], take: 1, select: { email: true } },
+                contacts: primaryContactEmailSelection,
               },
             },
           },
@@ -398,7 +399,7 @@ export class ReportsService {
     if (report.status === ReportStatus.DRAFT) {
       throw new ConflictException('Перед отправкой передайте отчёт на внутреннюю проверку');
     }
-    const resolved = email?.trim() || report.project.client?.contacts[0]?.email || report.project.client?.contactEmail || '';
+    const resolved = email?.trim() || primaryContactEmail(report.project.client);
     const to = resolved.trim().toLowerCase();
     if (!to) {
       throw new BadRequestException('Укажите email получателя или добавьте контакт клиента');
@@ -534,7 +535,7 @@ export class ReportsService {
               select: {
                 name: true,
                 contactEmail: true,
-                contacts: { orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }], take: 1, select: { email: true } },
+                contacts: primaryContactEmailSelection,
               },
             },
           },
@@ -546,7 +547,7 @@ export class ReportsService {
       id: report.id,
       projectId: report.projectId,
       clientName: report.project.client?.name ?? '',
-      clientEmail: report.project.client?.contacts[0]?.email || report.project.client?.contactEmail || '',
+      clientEmail: primaryContactEmail(report.project.client),
       month: report.month,
       title: report.title,
       status: report.status,

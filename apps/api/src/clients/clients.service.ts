@@ -22,7 +22,7 @@ function clientInclude(actor: AuthPayload) {
       take: 1,
       select: { id: true, status: true, publicToken: true, createdAt: true, completedAt: true },
     },
-    contacts: { orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }] },
+    contacts: { orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }] },
     documents: { orderBy: { createdAt: 'desc' } },
     comments: {
       orderBy: { createdAt: 'asc' },
@@ -133,9 +133,9 @@ export class ClientsService {
 
   async update(actor: AuthPayload, id: string, dto: ClientDto) {
     assertCan(actor, 'client.manage');
-    const current = await this.find(actor, id);
-    const primary = current.contacts.find((c) => c.isPrimary) ?? current.contacts[0];
     const row = await this.prisma.$transaction(async (tx) => {
+      const current = await this.lockClient(tx, actor, id);
+      const primary = await tx.clientContact.findFirst({ where: { clientId: current.id, isPrimary: true } });
       await tx.client.update({
         where: { id: current.id },
         data: this.data(actor.companyId, dto, dto.status ?? current.status),
@@ -179,8 +179,8 @@ export class ClientsService {
 
   async addContact(actor: AuthPayload, clientId: string, dto: ClientContactDto) {
     assertCan(actor, 'client.manage');
-    const client = await this.find(actor, clientId);
     return this.prisma.$transaction(async (tx) => {
+      const client = await this.lockClient(tx, actor, clientId);
       const existingCount = await tx.clientContact.count({ where: { clientId: client.id } });
       const makePrimary = Boolean(dto.isPrimary) || existingCount === 0;
       if (makePrimary) {
@@ -207,19 +207,17 @@ export class ClientsService {
 
   async updateContact(actor: AuthPayload, clientId: string, contactId: string, dto: ClientContactDto) {
     assertCan(actor, 'client.manage');
-    const client = await this.find(actor, clientId);
-    const existing = await this.prisma.clientContact.findFirst({ where: { id: contactId, clientId: client.id } });
-    if (!existing) throw new NotFoundException('Контакт не найден');
-    const isCurrentPrimary = existing.isPrimary || client.contacts[0]?.id === existing.id;
     return this.prisma.$transaction(async (tx) => {
+      const client = await this.lockClient(tx, actor, clientId);
+      const existing = await tx.clientContact.findFirst({ where: { id: contactId, clientId: client.id } });
+      if (!existing) throw new NotFoundException('Контакт не найден');
       if (dto.isPrimary === true) {
         await tx.clientContact.updateMany({
           where: { clientId: client.id, id: { not: existing.id } },
           data: { isPrimary: false },
         });
       }
-      const nextPrimary = dto.isPrimary !== undefined ? dto.isPrimary : isCurrentPrimary;
-      const updated = await tx.clientContact.update({
+      await tx.clientContact.update({
         where: { id: existing.id },
         data: {
           name: dto.name.trim(),
@@ -227,33 +225,42 @@ export class ClientsService {
           phone: dto.phone?.trim() || null,
           email: dto.email?.trim() || null,
           telegram: dto.telegram?.trim() || null,
-          isPrimary: nextPrimary,
+          isPrimary: dto.isPrimary,
         },
       });
       await this.syncPrimaryContactFields(tx, client.id);
-      return updated;
+      return tx.clientContact.findUniqueOrThrow({ where: { id: existing.id } });
     });
   }
 
   async removeContact(actor: AuthPayload, clientId: string, contactId: string) {
     assertCan(actor, 'client.manage');
-    const client = await this.find(actor, clientId);
-    const existing = await this.prisma.clientContact.findFirst({ where: { id: contactId, clientId: client.id } });
-    if (!existing) throw new NotFoundException('Контакт не найден');
-    await this.prisma.$transaction(async (tx) => {
-      await tx.clientContact.delete({ where: { id: existing.id } });
+    return this.prisma.$transaction(async (tx) => {
+      const client = await this.lockClient(tx, actor, clientId);
+      const removed = await tx.clientContact.deleteMany({ where: { id: contactId, clientId: client.id } });
+      if (!removed.count) throw new NotFoundException('Контакт не найден');
       await this.syncPrimaryContactFields(tx, client.id);
+      return { id: contactId };
     });
-    return { id: existing.id };
+  }
+
+  private async lockClient(tx: Prisma.TransactionClient, actor: AuthPayload, id: string) {
+    const [client] = await tx.$queryRaw<Array<{ id: string; status: ClientStatus }>>`
+      SELECT id, status FROM "Client"
+      WHERE id = ${resolveClientId(id)} AND "companyId" = ${actor.companyId}
+        AND "trashedAt" IS NULL AND "archivedAt" IS NULL
+      FOR UPDATE
+    `;
+    if (!client) throw new NotFoundException('Клиент не найден');
+    return client;
   }
 
   /** Единая синхронизация плоских полей Client с актуальным основным контактом ClientContact. */
   private async syncPrimaryContactFields(tx: Prisma.TransactionClient, clientId: string) {
-    const contacts = await tx.clientContact.findMany({
+    const primary = await tx.clientContact.findFirst({
       where: { clientId },
-      orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+      orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
     });
-    const primary = contacts[0] ?? null;
     if (primary && !primary.isPrimary) {
       await tx.clientContact.update({
         where: { id: primary.id },
@@ -345,7 +352,7 @@ export class ClientsService {
       inn: dto.inn?.trim() || null,
       city: dto.city?.trim() || null,
       website: dto.website?.trim() || null,
-      hourlyRate: rate ? rate : null,
+      hourlyRate: rate === undefined ? undefined : rate || null,
       status,
     };
   }
