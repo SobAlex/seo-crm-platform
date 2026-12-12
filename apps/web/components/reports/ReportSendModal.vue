@@ -22,14 +22,14 @@ async function submit() {
   if (!props.report || pending.value) return
   pending.value = true
   try {
-    await crmFetch(`/api/reports/${props.report.id}/send`, {
+    const result = await crmFetch<{ message: string }>(`/api/reports/${props.report.id}/send`, {
       method: 'POST',
       credentials: 'include',
       body: { email: email.value.trim() }
     })
     open.value = false
     emit('sent')
-    notify('Отчёт отправлен клиенту', 'success')
+    notify(result.message, 'success')
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
   } finally {

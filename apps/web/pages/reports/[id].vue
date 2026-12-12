@@ -181,7 +181,7 @@ async function saveReport() {
   }
 }
 
-async function moveStatus(status: 'ON_REVIEW' | 'SENT') {
+async function moveStatus(status: 'ON_REVIEW') {
   if (!report.value) return
   try {
     await crmFetch(`/api/reports/${report.value.id}/status`, {
@@ -189,7 +189,7 @@ async function moveStatus(status: 'ON_REVIEW' | 'SENT') {
       credentials: 'include',
       body: { status }
     })
-    notify(status === 'ON_REVIEW' ? 'Отчёт отправлен на проверку' : 'Статус обновлён', 'success')
+    notify('Отчёт отправлен на проверку', 'success')
     await loadReport()
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
@@ -282,7 +282,7 @@ const TIP_COMPOSE = 'Составлять отчёты может сотрудн
           <UButton color="white" :loading="saving" :disabled="!can('report.draft') || saving || !report" :data-deny-tip="TIP_COMPOSE" class="rounded-full border-zinc-200 shadow-none" @click="saveReport">Сохранить</UButton>
         </AccessGate>
         <UButton v-if="report?.status === 'DRAFT' && can('report.draft')" color="white" class="rounded-full border-zinc-200 shadow-none" @click="moveStatus('ON_REVIEW')">На проверку</UButton>
-        <UButton v-if="report && can('report.publish')" color="white" class="rounded-full border-zinc-200 shadow-none" @click="sendOpen = true">Отправить клиенту</UButton>
+        <UButton v-if="report && report.status !== 'DRAFT' && can('report.publish')" color="white" class="rounded-full border-zinc-200 shadow-none" @click="sendOpen = true">Отправить клиенту</UButton>
         <UButton v-if="report" :to="`/reports/${report.id}?view=client`">Превью клиента</UButton>
         <UButton color="white" class="rounded-full border-zinc-200 shadow-none" @click="print">PDF</UButton>
       </template>

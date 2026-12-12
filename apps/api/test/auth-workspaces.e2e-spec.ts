@@ -327,6 +327,74 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
     expect((await call('get', '/api/auth/me', sharedInB, b.host)).body.role).toBe('owner');
   });
 
+  it('scopes projects, report lists, analytics and assigned work before returning data', async () => {
+    const address = email('object-scope');
+    await invite(a, address, 'seo_specialist').expect(201);
+    const { body: joined } = await accept(mailbox.get(address)!).expect(201);
+    const scoped = await enter(joined.sessionToken, a.host);
+    const { body: member } = await call('get', '/api/auth/me', scoped, a.host).expect(200);
+    const [visible, other] = await Promise.all([
+      prisma.project.create({ data: { companyId: a.id, name: 'Рабочий проект', monthlyBudget: 12345, hourlyRate: 123 } }),
+      prisma.project.create({ data: { companyId: a.id, name: 'Другой проект' } }),
+    ]);
+    await prisma.projectMember.create({
+      data: { companyId: a.id, projectId: visible.id, userId: member.id, projectRole: 'EXECUTOR' },
+    });
+
+    const { body: projects } = await call('get', '/api/projects', scoped, a.host).expect(200);
+    expect(projects.map((project: { id: string }) => project.id)).toEqual([visible.id]);
+    const { body: detail } = await call('get', '/api/projects/' + visible.id, scoped, a.host).expect(200);
+    expect(detail).toMatchObject({ id: visible.id, monthlyBudget: null, ratePerHour: null, finances: null });
+    await call('get', '/api/projects/' + other.id, scoped, a.host).expect(404);
+    await call('get', '/api/projects/' + visible.id + '/analytics/dashboard', scoped, a.host).expect(200);
+    await call('get', '/api/projects/' + other.id + '/analytics/dashboard', scoped, a.host).expect(404);
+    await call('post', '/api/tasks', scoped, a.host)
+      .send({ projectId: visible.id, title: 'Задача специалиста', assigneeId: member.id }).expect(201);
+
+    const results = await Promise.all([visible, other].map((project) =>
+      call('post', '/api/reports/generate', a.workspace, a.host)
+        .send({ projectId: project.id, month: '2026-12' }).expect(201),
+    ));
+    const [ownReport, otherReport] = results.map(({ body }) => body);
+    const { body: reports } = await call('get', '/api/reports', scoped, a.host).expect(200);
+    expect(reports.map((report: { id: string }) => report.id)).toEqual([ownReport.id]);
+    await call('get', '/api/reports/' + ownReport.id, scoped, a.host).expect(200);
+    await call('get', '/api/reports/' + otherReport.id, scoped, a.host).expect(404);
+    await call('get', '/api/reports/2026-12', scoped, a.host).expect(404);
+    await call('get', '/api/public/reports/' + ownReport.publicToken, '', a.host).expect(404);
+    await call('get', '/api/superadmin', a.workspace, a.host).expect(404);
+  });
+
+  it('keeps a task attachment tied to its project and rechecks access on download', async () => {
+    const address = email('file-scope');
+    await invite(a, address, 'seo_specialist').expect(201);
+    const { body: joined } = await accept(mailbox.get(address)!).expect(201);
+    const scoped = await enter(joined.sessionToken, a.host);
+    const { body: member } = await call('get', '/api/auth/me', scoped, a.host).expect(200);
+    const project = await prisma.project.create({ data: { companyId: a.id, name: 'Проект с материалами' } });
+    const membership = await prisma.projectMember.create({
+      data: { companyId: a.id, projectId: project.id, userId: member.id, projectRole: 'EXECUTOR' },
+    });
+    const { body: task } = await call('post', '/api/tasks', a.workspace, a.host)
+      .send({ projectId: project.id, title: 'Рабочий материал' }).expect(201);
+    const { body: uploaded } = await call('post', '/api/files/upload', scoped, a.host)
+      .attach('file', Buffer.from('Working material'), 'material.txt').expect(201);
+    const path = '/api/files/' + uploaded.id;
+    await call('get', path, scoped, a.host).expect(200);
+    await call('get', path, a.workspace, a.host).expect(404);
+
+    const { body: comment } = await call('post', '/api/tasks/' + task.id + '/comments', scoped, a.host)
+      .send({ attachments: [{ name: uploaded.originalName, url: uploaded.url }] }).expect(201);
+    expect(comment.attachments).toEqual([{
+      name: 'material.txt', url: uploaded.url, size: 16, mimeType: 'application/octet-stream',
+    }]);
+    await call('get', path, a.workspace, a.host)
+      .expect(200).expect('Content-Type', 'application/octet-stream').expect('X-Content-Type-Options', 'nosniff');
+    await prisma.projectMember.delete({ where: { id: membership.id } });
+    await call('get', path, scoped, a.host).expect(404);
+    await call('get', path, a.workspace, a.host).expect(200);
+  });
+
   it('keeps the internal plan unlimited and session lifetimes independent', async () => {
     delete process.env.CRM_DEPLOYMENT;
     process.env.CRM_REGISTRATION_PLAN = 'internal-test';

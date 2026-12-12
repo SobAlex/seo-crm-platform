@@ -1,32 +1,35 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { can } from '@crm/access';
 import { BriefStatus, ClientStatus, Prisma } from '@prisma/client';
-import { unlink } from 'node:fs/promises';
-import { basename, join } from 'node:path';
 import { AuthPayload } from '../auth/auth.types';
 import { assertCan, assertOwnerOrHead } from '../access';
 import { personFullName, throwIfForeignKeyConflict } from '../common/helpers';
 import { generateBriefPublicToken, mapTemplateQuestionsForSnapshot } from '../briefs/brief-snapshot';
-import { normalizeAttachments, normalizeAttachmentsInput } from '../files/attachments';
-import { resolveUploadsDir } from '../files/files.constants';
+import { bindAttachments, normalizeAttachments } from '../files/attachments';
+import { projectWhere } from '../object-access';
 import { PrismaService } from '../prisma/prisma.service';
 import { projectSlug } from '../projects/slugs';
 import { ClientContactDto, ClientDocumentDto, ClientDto, CreateClientCommentDto } from './dto';
 
-const CLIENT_INCLUDE = {
-  projects: { select: { id: true, name: true, domain: true, status: true, monthlyBudget: true } },
-  briefs: {
-    orderBy: { createdAt: 'desc' },
-    take: 1,
-    select: { id: true, status: true, publicToken: true, createdAt: true, completedAt: true },
-  },
-  contacts: { orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }] },
-  documents: { orderBy: { createdAt: 'desc' } },
-  comments: {
-    orderBy: { createdAt: 'asc' },
-    include: { author: { select: { firstName: true, lastName: true } } },
-  },
-} satisfies Prisma.ClientInclude;
+function clientInclude(actor: AuthPayload) {
+  return {
+    projects: {
+      where: projectWhere(actor, 'project.view'),
+      select: { id: true, name: true, domain: true, status: true, monthlyBudget: true },
+    },
+    briefs: {
+      orderBy: { createdAt: 'desc' },
+      take: 1,
+      select: { id: true, status: true, publicToken: true, createdAt: true, completedAt: true },
+    },
+    contacts: { orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }] },
+    documents: { orderBy: { createdAt: 'desc' } },
+    comments: {
+      orderBy: { createdAt: 'asc' },
+      include: { author: { select: { firstName: true, lastName: true } } },
+    },
+  } satisfies Prisma.ClientInclude;
+}
 
 const CLIENT_SLUG: Record<string, string> = {
   cli_holod: 'holod',
@@ -66,24 +69,23 @@ export class ClientsService {
   constructor(private readonly prisma: PrismaService) {}
 
   async list(actor: AuthPayload) {
-    const role = assertCan(actor, 'client.view');
-    const showFee = can(role, 'finance.fee.view');
+    assertCan(actor, 'client.view');
     const rows = await this.prisma.client.findMany({
-      where: { companyId: actor.companyId },
+      where: { companyId: actor.companyId, trashedAt: null },
       orderBy: { createdAt: 'desc' },
-      include: CLIENT_INCLUDE,
+      include: clientInclude(actor),
     });
-    return rows.map((row) => this.present(row, showFee));
+    return rows.map((row) => this.present(row, actor));
   }
 
   async get(actor: AuthPayload, id: string) {
-    const role = assertCan(actor, 'client.view');
-    const row = await this.find(actor.companyId, id);
-    return this.present(row, can(role, 'finance.fee.view'));
+    assertCan(actor, 'client.view');
+    const row = await this.find(actor, id);
+    return this.present(row, actor);
   }
 
   async create(actor: AuthPayload, dto: ClientDto) {
-    const role = assertCan(actor, 'client.manage');
+    assertCan(actor, 'client.manage');
     const row = await this.prisma.$transaction(async (tx) => {
       const created = await tx.client.create({
         data: {
@@ -123,15 +125,15 @@ export class ClientsService {
 
       return tx.client.findUniqueOrThrow({
         where: { id: created.id },
-        include: CLIENT_INCLUDE,
+        include: clientInclude(actor),
       });
     });
-    return this.present(row, can(role, 'finance.fee.view'));
+    return this.present(row, actor);
   }
 
   async update(actor: AuthPayload, id: string, dto: ClientDto) {
-    const role = assertCan(actor, 'client.manage');
-    const current = await this.find(actor.companyId, id);
+    assertCan(actor, 'client.manage');
+    const current = await this.find(actor, id);
     const primary = current.contacts.find((c) => c.isPrimary) ?? current.contacts[0];
     const row = await this.prisma.$transaction(async (tx) => {
       await tx.client.update({
@@ -156,16 +158,16 @@ export class ClientsService {
       }
       return tx.client.findUniqueOrThrow({
         where: { id: current.id },
-        include: CLIENT_INCLUDE,
+        include: clientInclude(actor),
       });
     });
-    return this.present(row, can(role, 'finance.fee.view'));
+    return this.present(row, actor);
   }
 
   async remove(actor: AuthPayload, id: string) {
     assertCan(actor, 'client.manage');
     assertOwnerOrHead(actor);
-    const current = await this.find(actor.companyId, id);
+    const current = await this.find(actor, id);
     try {
       await this.prisma.client.delete({ where: { id: current.id } });
     } catch (error) {
@@ -177,7 +179,7 @@ export class ClientsService {
 
   async addContact(actor: AuthPayload, clientId: string, dto: ClientContactDto) {
     assertCan(actor, 'client.manage');
-    const client = await this.find(actor.companyId, clientId);
+    const client = await this.find(actor, clientId);
     return this.prisma.$transaction(async (tx) => {
       const existingCount = await tx.clientContact.count({ where: { clientId: client.id } });
       const makePrimary = Boolean(dto.isPrimary) || existingCount === 0;
@@ -205,7 +207,7 @@ export class ClientsService {
 
   async updateContact(actor: AuthPayload, clientId: string, contactId: string, dto: ClientContactDto) {
     assertCan(actor, 'client.manage');
-    const client = await this.find(actor.companyId, clientId);
+    const client = await this.find(actor, clientId);
     const existing = await this.prisma.clientContact.findFirst({ where: { id: contactId, clientId: client.id } });
     if (!existing) throw new NotFoundException('Контакт не найден');
     const isCurrentPrimary = existing.isPrimary || client.contacts[0]?.id === existing.id;
@@ -235,7 +237,7 @@ export class ClientsService {
 
   async removeContact(actor: AuthPayload, clientId: string, contactId: string) {
     assertCan(actor, 'client.manage');
-    const client = await this.find(actor.companyId, clientId);
+    const client = await this.find(actor, clientId);
     const existing = await this.prisma.clientContact.findFirst({ where: { id: contactId, clientId: client.id } });
     if (!existing) throw new NotFoundException('Контакт не найден');
     await this.prisma.$transaction(async (tx) => {
@@ -278,49 +280,49 @@ export class ClientsService {
 
   async addDocument(actor: AuthPayload, clientId: string, dto: ClientDocumentDto) {
     assertCan(actor, 'client.manage');
-    const client = await this.find(actor.companyId, clientId);
-    const originalName = dto.originalName.trim();
-    const title = dto.title?.trim() || originalName;
-    return this.prisma.clientDocument.create({
-      data: {
-        clientId: client.id,
-        uploadedById: actor.sub,
-        title,
-        originalName,
-        url: dto.url.trim(),
-        size: dto.size,
-        mimeType: dto.mimeType.trim(),
-      },
+    const client = await this.find(actor, clientId);
+    return this.prisma.$transaction(async (tx) => {
+      const [file] = await bindAttachments(tx, actor, 'CLIENT', client.id, [dto.url]);
+      return tx.clientDocument.create({
+        data: {
+          clientId: client.id,
+          uploadedById: actor.sub,
+          title: dto.title?.trim() || file.name,
+          originalName: file.name,
+          url: file.url,
+          size: file.size,
+          mimeType: file.mimeType,
+        },
+      });
     });
   }
 
   async removeDocument(actor: AuthPayload, clientId: string, docId: string) {
     assertCan(actor, 'client.manage');
-    const client = await this.find(actor.companyId, clientId);
+    const client = await this.find(actor, clientId);
     const existing = await this.prisma.clientDocument.findFirst({ where: { id: docId, clientId: client.id } });
     if (!existing) throw new NotFoundException('Документ не найден');
     await this.prisma.clientDocument.delete({ where: { id: existing.id } });
-    if (existing.url.startsWith('/uploads/')) {
-      const target = join(resolveUploadsDir(), basename(existing.url));
-      await unlink(target).catch(() => {});
-    }
     return { id: existing.id };
   }
 
   async addComment(actor: AuthPayload, clientId: string, dto: CreateClientCommentDto) {
     assertCan(actor, 'client.view');
-    const client = await this.find(actor.companyId, clientId);
-    const attachments = normalizeAttachmentsInput(dto.attachments);
-    const text = (dto.text ?? '').trim() || (attachments.length ? 'Вложение' : '');
+    const client = await this.find(actor, clientId);
+    const urls = (dto.attachments ?? []).map((attachment) => attachment.url);
+    const text = (dto.text ?? '').trim() || (urls.length ? 'Вложение' : '');
     if (!text) throw new BadRequestException('Напишите сообщение или прикрепите файл');
-    const row = await this.prisma.clientComment.create({
-      data: {
-        clientId: client.id,
-        authorId: actor.sub,
-        text,
-        attachments: attachments as unknown as Prisma.InputJsonValue,
-      },
-      include: { author: { select: { firstName: true, lastName: true } } },
+    const row = await this.prisma.$transaction(async (tx) => {
+      const attachments = await bindAttachments(tx, actor, 'CLIENT', client.id, urls);
+      return tx.clientComment.create({
+        data: {
+          clientId: client.id,
+          authorId: actor.sub,
+          text,
+          attachments: attachments.map((file) => ({ ...file })),
+        },
+        include: { author: { select: { firstName: true, lastName: true } } },
+      });
     });
     return {
       id: row.id,
@@ -348,10 +350,10 @@ export class ClientsService {
     };
   }
 
-  private async find(companyId: string, id: string) {
+  private async find(actor: AuthPayload, id: string) {
     const row = await this.prisma.client.findFirst({
-      where: { id: resolveClientId(id), companyId },
-      include: CLIENT_INCLUDE,
+      where: { id: resolveClientId(id), companyId: actor.companyId, trashedAt: null },
+      include: clientInclude(actor),
     });
     if (!row) throw new NotFoundException('Клиент не найден');
     return row;
@@ -405,7 +407,7 @@ export class ClientsService {
         author: { firstName: string; lastName: string } | null;
       }[];
     },
-    showFee = true,
+    actor: AuthPayload,
   ) {
     const brief = row.briefs[0];
     const briefDate = brief
@@ -428,7 +430,8 @@ export class ClientsService {
       inn: row.inn,
       city: row.city,
       website: row.website,
-      ratePerHour: showFee ? money(row.hourlyRate) : null,
+      ratePerHour: can(actor.role, 'finance.rate.view', { isMember: row.projects.length > 0 })
+        ? money(row.hourlyRate) : null,
       contactPerson: primaryContact?.name ?? row.contactPerson ?? '',
       contactPosition: primaryContact?.position ?? row.contactPosition ?? '',
       phone: primaryContact?.phone ?? row.contactPhone ?? '',
@@ -460,7 +463,8 @@ export class ClientsService {
         name: project.name,
         site: project.domain ?? '',
         status: project.status === 'ACTIVE' ? 'active' : 'paused',
-        monthlyBudget: project.monthlyBudget != null ? Number(project.monthlyBudget) : null,
+        monthlyBudget: can(actor.role, 'finance.fee.view', { isMember: true })
+          ? money(project.monthlyBudget ?? null) : null,
       })),
     };
   }

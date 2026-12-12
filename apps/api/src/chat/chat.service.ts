@@ -3,7 +3,7 @@ import { ChatMemberRole, ChatRoomType, Prisma, Role } from '@prisma/client';
 import { accessRole } from '../access';
 import { AuthPayload } from '../auth/auth.types';
 import { personFullName } from '../common/helpers';
-import { normalizeAttachments, normalizeAttachmentsInput } from '../files/attachments';
+import { bindAttachments, normalizeAttachments } from '../files/attachments';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateChatMessageDto, CreateGroupRoomDto, UpdateGroupRoomDto } from './dto';
 
@@ -258,18 +258,19 @@ export class ChatService {
   async sendMessage(actor: AuthPayload, roomId: string, dto: CreateChatMessageDto) {
     this.assertStaff(actor);
     const room = await this.findRoomForMember(actor.companyId, roomId, actor.sub);
-    const attachments = normalizeAttachmentsInput(dto.attachments);
-    const text = (dto.text ?? '').trim() || (attachments.length ? 'Вложение' : '');
+    const urls = (dto.attachments ?? []).map((attachment) => attachment.url);
+    const text = (dto.text ?? '').trim() || (urls.length ? 'Вложение' : '');
     if (!text) throw new BadRequestException('Напишите сообщение или прикрепите файл');
 
     const now = new Date();
     const saved = await this.prisma.$transaction(async (tx) => {
+      const attachments = await bindAttachments(tx, actor, 'CHAT', room.id, urls);
       const msg = await tx.chatMessage.create({
         data: {
           roomId: room.id,
           senderId: actor.sub,
           text,
-          attachments: attachments as unknown as Prisma.InputJsonValue,
+          attachments: attachments.map((file) => ({ ...file })),
         },
         include: {
           sender: { select: { id: true, firstName: true, lastName: true } },

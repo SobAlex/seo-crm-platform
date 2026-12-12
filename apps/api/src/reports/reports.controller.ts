@@ -15,7 +15,7 @@ export class ReportsController {
     @Query('month') month?: string,
     @Query('status') status?: string,
   ) {
-    return this.reports.getCompanyReports(req.user.companyId, { month, status });
+    return this.reports.getCompanyReports(req.user, { month, status });
   }
 
   @Get(':id')

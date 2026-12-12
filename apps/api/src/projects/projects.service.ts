@@ -6,6 +6,7 @@ import { assertCan, assertCanWithContext, scopeFor } from '../access';
 import { BillingService } from '../billing/billing.service';
 import { resolveClientId } from '../clients/clients.service';
 import { throwIfForeignKeyConflict } from '../common/helpers';
+import { projectWhere, reportWhere, taskViewWhere } from '../object-access';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   AddRoadmapItemDto,
@@ -68,17 +69,17 @@ export class ProjectsService {
 
     const rows = await this.prisma.project.findMany({
       where: {
-        companyId: actor.companyId,
-        ...(onlyMine ? { members: { some: { userId: actor.sub } } } : {}),
+        ...projectWhere(actor, 'project.view', onlyMine),
       },
       orderBy: { createdAt: 'desc' },
       include: {
         client: { select: { name: true, hourlyRate: true } },
         members: { select: { userId: true } },
-        _count: { select: { tasks: true } },
+        _count: { select: { tasks: { where: taskViewWhere(actor) } } },
         metricPlans: { orderBy: { periodMonth: 'asc' }, take: 1 },
         monthlyMetrics: { where: { month: kpiMonth }, take: 1 },
         tasks: {
+          where: taskViewWhere(actor),
           select: { lifecycleStatus: true, planMonth: true, deadline: true, actualHours: true },
         },
       },
@@ -126,8 +127,7 @@ export class ProjectsService {
     actor: AuthPayload,
     params: { kpiMonth?: string; fromMonth?: string; toMonth?: string; scope?: string },
   ) {
-    assertCan(actor, 'project.view');
-    const accessScope = scopeFor(actor, 'project.view');
+    const accessScope = scopeFor(actor, 'metrics.view');
     const onlyMine = accessScope === 'member' || params.scope === 'my' || params.scope === 'mine';
     const kpiMonth = normalizeMonthParam(params.kpiMonth);
     const fromMonth =
@@ -139,9 +139,9 @@ export class ProjectsService {
 
     const activeProjects = await this.prisma.project.findMany({
       where: {
-        companyId: actor.companyId,
+        ...projectWhere(actor, 'metrics.view', onlyMine),
         status: ProjectStatus.ACTIVE,
-        ...(onlyMine ? { members: { some: { userId: actor.sub } } } : {}),
+        archivedAt: null,
       },
       select: {
         id: true,
@@ -179,7 +179,7 @@ export class ProjectsService {
         orderBy: { month: 'asc' },
       }),
       this.prisma.task.findMany({
-        where: { projectId: { in: projectIds } },
+        where: { ...taskViewWhere(actor), projectId: { in: projectIds } },
         select: { lifecycleStatus: true, planMonth: true, deadline: true, actualHours: true },
       }),
     ]);
@@ -260,15 +260,17 @@ export class ProjectsService {
   }
 
   async get(actor: AuthPayload, id: string) {
-    assertCan(actor, 'project.view');
-    const targetProjectId = resolveProjectId(id);
-    await this.ensureProjectRoadmapItems(targetProjectId);
+    const authorizedProject = await this.ownedProject(actor, id, 'project.view');
+    if (authorizedProject.status !== ProjectStatus.ARCHIVED && !authorizedProject.archivedAt) {
+      await this.ensureProjectRoadmapItems(authorizedProject.id);
+    }
     const project = await this.prisma.project.findFirst({
-      where: { id: targetProjectId, companyId: actor.companyId },
+      where: { ...projectWhere(actor, 'project.view'), id: authorizedProject.id },
       include: {
         client: { select: { id: true, name: true, hourlyRate: true } },
         projectType: { select: { id: true, name: true } },
         tasks: {
+          where: taskViewWhere(actor),
           orderBy: { createdAt: 'asc' },
           include: {
             assignee: { select: { id: true, firstName: true, lastName: true } },
@@ -282,6 +284,7 @@ export class ProjectsService {
               orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
               include: {
                 tasks: {
+                  where: taskViewWhere(actor),
                   orderBy: { createdAt: 'asc' },
                   select: {
                     id: true,
@@ -299,7 +302,7 @@ export class ProjectsService {
         monthlyPlans: { orderBy: [{ monthIndex: 'asc' }, { sortOrder: 'asc' }] },
         metricPlans: { orderBy: { periodMonth: 'asc' } },
         metricFacts: { orderBy: { periodMonth: 'asc' } },
-        reports: { orderBy: { periodMonth: 'desc' }, select: { id: true, month: true, title: true, status: true, sentAt: true, sentToEmail: true, createdAt: true } },
+        reports: { where: reportWhere(actor, 'report.view'), orderBy: { periodMonth: 'desc' }, select: { id: true, month: true, title: true, status: true, sentAt: true, sentToEmail: true, createdAt: true } },
         members: {
           include: { user: { select: { id: true, firstName: true, lastName: true, email: true } } },
         },
@@ -309,6 +312,8 @@ export class ProjectsService {
     const isMember = project.members.some((m) => m.userId === actor.sub);
     const role = assertCanWithContext(actor, 'project.view', { isMember });
     const showFee = can(role, 'finance.fee.view', { isMember });
+    const showRate = can(role, 'finance.rate.view', { isMember });
+    const showHours = can(role, 'finance.hours.view', { isMember });
     const showCost = can(role, 'finance.cost.view', { isMember });
 
     const planTemplates = await this.prisma.monthlyPlanTemplate.findMany({
@@ -358,15 +363,15 @@ export class ProjectsService {
       roadmapTemplateId: project.roadmapTemplateId,
       budgetMonthly: showFee ? budget : null,
       monthlyBudget: showFee ? budget : null,
-      ratePerHour: showFee ? ratePerHour : null,
-      hoursLimit: money(project.monthlyHoursLimit),
-      monthlyHoursLimit: money(project.monthlyHoursLimit),
+      ratePerHour: showRate ? ratePerHour : null,
+      hoursLimit: showHours ? money(project.monthlyHoursLimit) : null,
+      monthlyHoursLimit: showHours ? money(project.monthlyHoursLimit) : null,
       spentHoursTotal,
       plannedHoursTotal,
-      finances: showFee
+      finances: showFee || showRate || showCost
         ? {
-            budgetMonthly: budget,
-            ratePerHour,
+            budgetMonthly: showFee ? budget : null,
+            ratePerHour: showRate ? ratePerHour : null,
             cost: showCost ? costRounded : null,
             margin: showCost ? margin : null,
             marginPct: showCost ? marginPct : null,
@@ -570,15 +575,7 @@ export class ProjectsService {
   }
 
   async update(actor: AuthPayload, id: string, dto: UpdateProjectDto) {
-    assertCan(actor, 'project.update');
-    const current = await this.prisma.project.findFirst({
-      where: { id: resolveProjectId(id), companyId: actor.companyId },
-      include: { members: { select: { userId: true } } },
-    });
-    if (!current) throw new NotFoundException('Проект не найден');
-    assertCanWithContext(actor, 'project.update', {
-      isMember: current.members.some((m) => m.userId === actor.sub),
-    });
+    const current = await this.ownedProject(actor, id, 'project.update');
     const start = dto.startMonth ? monthDate(dto.startMonth) : current.startDate;
     const updated = await this.prisma.$transaction(async (tx) => {
       const client = dto.clientId ? await this.ownedClient(tx, actor.companyId, dto.clientId) : null;
@@ -641,13 +638,9 @@ export class ProjectsService {
 
   private async ownedProject(actor: AuthPayload, id: string, action: Parameters<typeof assertCanWithContext>[1]) {
     const project = await this.prisma.project.findFirst({
-      where: { id: resolveProjectId(id), companyId: actor.companyId },
-      include: { members: { select: { userId: true } } },
+      where: { ...projectWhere(actor, action), id: resolveProjectId(id) },
     });
     if (!project) throw new NotFoundException('Проект не найден');
-    assertCanWithContext(actor, action, {
-      isMember: project.members.some((m) => m.userId === actor.sub),
-    });
     return project;
   }
 
@@ -811,7 +804,7 @@ export class ProjectsService {
   }
 
   async getKpiForMonth(actor: AuthPayload, id: string, rawMonth?: string) {
-    const projectRow = await this.ownedProject(actor, id, 'project.view');
+    const projectRow = await this.ownedProject(actor, id, 'metrics.view');
     const monthMatch = rawMonth?.match(/^\d{4}-(0[1-9]|1[0-2])$/);
     const now = new Date();
     const month = monthMatch
@@ -833,7 +826,7 @@ export class ProjectsService {
         where: { projectId_month: { projectId: projectRow.id, month } },
       }),
       this.prisma.task.findMany({
-        where: { projectId: projectRow.id },
+        where: { ...taskViewWhere(actor), projectId: projectRow.id },
         select: { lifecycleStatus: true, planMonth: true, deadline: true, actualHours: true },
       }),
     ]);
@@ -889,6 +882,7 @@ export class ProjectsService {
     const project = await this.ownedProject(actor, id, 'project.view');
     const rows = await this.prisma.task.findMany({
       where: {
+        ...taskViewWhere(actor),
         projectId: project.id,
         ...(planMonth ? { planMonth } : {}),
       },

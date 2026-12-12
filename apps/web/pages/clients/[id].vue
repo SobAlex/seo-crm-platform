@@ -429,7 +429,7 @@ const DOC_ICON = 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01
                 :label="clientBrief.status === 'SENT' ? 'Отправлен' : 'Черновик'"
                 :tone="clientBrief.status === 'SENT' ? 'amber' : 'zinc'"
               />
-              <NuxtLink :to="`/brief-form/${clientBrief.publicToken}`" target="_blank" class="text-xs text-accent hover:underline">Открыть анкету ↗</NuxtLink>
+              <NuxtLink v-if="clientBrief.state !== 'draft'" :to="`/brief-form/${clientBrief.publicToken}`" target="_blank" class="text-xs text-accent hover:underline">Открыть анкету ↗</NuxtLink>
             </div>
             <UInput :model-value="briefLink" readonly aria-label="Ссылка на бриф" input-class="bg-zinc-50 text-zinc-600 font-mono text-xs truncate" />
             <p v-if="primaryEmail" class="text-[11px] text-zinc-500 truncate">Контакт: {{ primaryEmail }}</p>

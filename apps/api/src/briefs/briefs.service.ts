@@ -1,10 +1,10 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { can } from '@crm/access';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { BriefStatus, Prisma } from '@prisma/client';
-import { accessRole, assertCan } from '../access';
+import { assertCan } from '../access';
 import { AuthPayload } from '../auth/auth.types';
 import { resolveClientId } from '../clients/clients.service';
 import { MailQueueService } from '../mail/mail.queue';
+import { projectWhere } from '../object-access';
 import { PrismaService } from '../prisma/prisma.service';
 import { projectSlug } from '../projects/slugs';
 import {
@@ -30,7 +30,7 @@ export class BriefsService {
 
   async getPublic(publicToken: string) {
     const brief = await this.findByTokenOrFail(publicToken);
-    return this.present(brief);
+    return this.present(brief, true);
   }
 
   async submitPublic(publicToken: string, dto: SubmitBriefDto) {
@@ -103,21 +103,22 @@ export class BriefsService {
     });
 
     const refreshed = await this.findByTokenOrFail(publicToken);
-    return this.present(refreshed);
+    return this.present(refreshed, true);
   }
 
   async getOne(actor: AuthPayload, idOrToken: string) {
-    const role = accessRole(actor.role);
+    assertCan(actor, 'client.view');
     const brief = await this.prisma.clientBrief.findFirst({
       where: {
         OR: [{ id: idOrToken }, { publicToken: idOrToken }],
-        client: { companyId: actor.companyId },
+        archivedAt: null,
+        client: { companyId: actor.companyId, trashedAt: null },
       },
       include: {
         client: {
           include: {
             company: { select: { name: true } },
-            projects: { select: { id: true, name: true, domain: true, status: true } },
+            projects: { where: projectWhere(actor, 'project.view'), select: { id: true, name: true, domain: true, status: true } },
           },
         },
         briefTemplate: {
@@ -131,14 +132,6 @@ export class BriefsService {
     });
     if (!brief) throw new NotFoundException('Бриф не найден');
 
-    if (role === 'client') {
-      if (brief.client.portalUserId !== actor.sub) {
-        throw new ForbiddenException('Недостаточно прав');
-      }
-    } else if (!can(role, 'client.view') && !can(role, 'project.view')) {
-      throw new ForbiddenException('Недостаточно прав');
-    }
-
     return this.present(brief);
   }
 
@@ -146,7 +139,7 @@ export class BriefsService {
     assertCan(actor, 'client.manage');
     const clientId = resolveClientId(rawClientId);
     const client = await this.prisma.client.findFirst({
-      where: { id: clientId, companyId: actor.companyId },
+      where: { id: clientId, companyId: actor.companyId, trashedAt: null, archivedAt: null },
       include: {
         briefs: {
           orderBy: { createdAt: 'desc' },
@@ -213,7 +206,7 @@ export class BriefsService {
   async markSent(actor: AuthPayload, id: string) {
     assertCan(actor, 'client.manage');
     const brief = await this.prisma.clientBrief.findFirst({
-      where: { id, client: { companyId: actor.companyId } },
+      where: { id, archivedAt: null, client: { companyId: actor.companyId, trashedAt: null, archivedAt: null } },
     });
     if (!brief) throw new NotFoundException('Бриф не найден');
     if (brief.status === BriefStatus.DRAFT) {
@@ -229,7 +222,7 @@ export class BriefsService {
   async sendEmail(actor: AuthPayload, id: string, email?: string) {
     assertCan(actor, 'client.manage');
     const brief = await this.prisma.clientBrief.findFirst({
-      where: { id, client: { companyId: actor.companyId } },
+      where: { id, archivedAt: null, client: { companyId: actor.companyId, trashedAt: null, archivedAt: null } },
       include: {
         briefTemplate: { select: { title: true } },
         client: {
@@ -280,13 +273,15 @@ export class BriefsService {
 
   private async findByTokenOrFail(publicToken: string) {
     const brief = await this.prisma.clientBrief.findFirst({
-      where: { publicToken },
+      where: {
+        publicToken,
+        status: { in: [BriefStatus.SENT, BriefStatus.COMPLETED] },
+        archivedAt: null,
+        client: { trashedAt: null, archivedAt: null },
+      },
       include: {
         client: {
-          include: {
-            company: { select: { name: true } },
-            projects: { select: { id: true, name: true, domain: true, status: true } },
-          },
+          include: { company: { select: { name: true } } },
         },
         briefTemplate: {
           include: {
@@ -314,7 +309,7 @@ export class BriefsService {
       contactPerson: string | null;
       contactEmail: string | null;
       company: { name: string };
-      projects: { id: string; name: string; domain: string | null; status: string }[];
+      projects?: { id: string; name: string; domain: string | null; status: string }[];
     };
     briefTemplate: {
       title: string;
@@ -336,7 +331,7 @@ export class BriefsService {
       answerText: string | null;
       selectedOptions: Prisma.JsonValue | null;
     }>;
-  }) {
+  }, publicView = false) {
     const questions =
       brief.questions.length > 0
         ? brief.questions
@@ -362,15 +357,17 @@ export class BriefsService {
       title: brief.briefTemplate?.title || 'Бриф клиента',
       companyName: brief.client.company.name,
       client: {
-        id: brief.client.id,
         name: brief.client.name,
         contactPerson: brief.client.contactPerson ?? '',
-        email: brief.client.contactEmail ?? '',
-        projects: brief.client.projects.map((p) => ({
-          id: projectSlug(p.id),
-          name: p.name,
-          site: p.domain ?? '',
-        })),
+        ...(!publicView && {
+          id: brief.client.id,
+          email: brief.client.contactEmail ?? '',
+          projects: (brief.client.projects ?? []).map((project) => ({
+            id: projectSlug(project.id),
+            name: project.name,
+            site: project.domain ?? '',
+          })),
+        }),
       },
       questions: questions.map((q, idx) => {
         const answer = byClientQuestion.get(q.id) ?? byTplIndex.get(idx);

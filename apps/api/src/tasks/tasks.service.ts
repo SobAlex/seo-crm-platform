@@ -2,10 +2,11 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { type AccessContext } from '@crm/access';
 import { NotificationType, Prisma, TaskLifecycleStatus } from '@prisma/client';
 import { AuthPayload } from '../auth/auth.types';
-import { assertCan, assertCanWithContext, scopeFor } from '../access';
+import { assertCan, assertCanWithContext } from '../access';
 import { throwIfForeignKeyConflict } from '../common/helpers';
-import { normalizeAttachments, normalizeAttachmentsInput } from '../files/attachments';
+import { bindAttachments, normalizeAttachments } from '../files/attachments';
 import { NotificationsService } from '../notifications/notifications.service';
+import { projectWhere, taskAssignmentWhere, taskViewWhere } from '../object-access';
 import { PrismaService } from '../prisma/prisma.service';
 import { resolveProjectId } from '../projects/slugs';
 import { ChangeStatusDto, CreateCommentDto, CreateTaskDto, UpdateTaskDto } from './dto';
@@ -240,12 +241,8 @@ export class TasksService {
     assertCan(actor, 'task.view');
     return this.prisma.task.findMany({
       where: {
-        companyId: actor.companyId,
-        trashedAt: null,
-        OR: [
-          { assigneeId: actor.sub },
-          { assignees: { some: { userId: actor.sub, role: { in: ['ASSIGNEE', 'COLLABORATOR'] } } } },
-        ],
+        ...taskViewWhere(actor),
+        ...taskAssignmentWhere(actor),
       },
       orderBy: { createdAt: 'desc' },
       take: 500,
@@ -254,20 +251,8 @@ export class TasksService {
   }
 
   async list(actor: AuthPayload, filter?: { projectId?: string; planMonth?: string }) {
-    assertCan(actor, 'task.view');
-    const scope = scopeFor(actor, 'task.view');
-    const baseWhere: Prisma.TaskWhereInput =
-      scope === 'assigned'
-        ? {
-            project: { companyId: actor.companyId },
-            OR: [{ assigneeId: actor.sub }, { assignees: { some: { userId: actor.sub, role: 'COLLABORATOR' } } }],
-          }
-        : scope === 'member'
-          ? { project: { companyId: actor.companyId, members: { some: { userId: actor.sub } } } }
-          : { project: { companyId: actor.companyId } };
-
     const where: Prisma.TaskWhereInput = {
-      ...baseWhere,
+      ...taskViewWhere(actor),
       ...(filter?.projectId ? { projectId: resolveProjectId(filter.projectId) } : {}),
       ...(filter?.planMonth ? { planMonth: filter.planMonth } : {}),
     };
@@ -293,6 +278,7 @@ export class TasksService {
           },
         },
           subtasks: {
+            where: taskViewWhere(actor),
             orderBy: { createdAt: 'asc' },
             select: {
               id: true,
@@ -385,7 +371,7 @@ export class TasksService {
   async get(actor: AuthPayload, id: string) {
     assertCan(actor, 'task.view');
     const task = await this.prisma.task.findFirst({
-      where: { id, project: { companyId: actor.companyId } },
+      where: { ...taskViewWhere(actor), id },
       include: {
         project: {
           select: {
@@ -398,7 +384,7 @@ export class TasksService {
           },
         },
         assignee: { select: { id: true, firstName: true, lastName: true, email: true } },
-        assignees: { where: { role: 'COLLABORATOR' }, select: { userId: true } },
+        assignees: { where: { role: { in: ['ASSIGNEE', 'COLLABORATOR'] } }, select: { userId: true, role: true } },
         category: { select: { id: true, name: true, color: true } },
         workflowStatus: { select: { id: true, name: true, sortOrder: true } },
         creator: { select: { id: true, firstName: true, lastName: true } },
@@ -412,6 +398,7 @@ export class TasksService {
           },
         },
         subtasks: {
+          where: taskViewWhere(actor),
           orderBy: { createdAt: 'asc' },
           select: {
             id: true,
@@ -526,14 +513,18 @@ export class TasksService {
   async create(actor: AuthPayload, dto: CreateTaskDto) {
     assertCan(actor, 'task.create');
     const project = await this.prisma.project.findFirst({
-      where: { id: resolveProjectId(dto.projectId), companyId: actor.companyId },
-      select: { id: true, members: { select: { userId: true } } },
+      where: {
+        ...projectWhere(actor, 'task.create'),
+        id: resolveProjectId(dto.projectId),
+        archivedAt: null,
+        status: { not: 'ARCHIVED' },
+      },
+      select: { id: true },
     });
     if (!project) throw new NotFoundException('Проект не найден');
-    assertCanWithContext(actor, 'task.create', {
-      isMember: project.members.some((m) => m.userId === actor.sub),
-    });
-    if (dto.assigneeId) await this.ensureMember(actor.companyId, dto.assigneeId);
+    if (dto.assigneeId) {
+      await this.ensureMember(actor.companyId, dto.assigneeId);
+    }
     const roadmapItem = dto.roadmapItemId
       ? await this.prisma.projectRoadmapItem.findFirst({
           where: { id: dto.roadmapItemId, projectId: project.id },
@@ -656,17 +647,18 @@ export class TasksService {
     assertCan(actor, 'comment.internal.write');
     const task = await this.load(actor, id);
     assertCanWithContext(actor, 'comment.internal.write', this.contextFor(actor, task));
-    const attachments = normalizeAttachmentsInput(dto.attachments);
-    const text = (dto.text ?? '').trim() || (attachments.length ? 'Вложение' : '');
+    const urls = (dto.attachments ?? []).map((attachment) => attachment.url);
+    const text = (dto.text ?? '').trim() || (urls.length ? 'Вложение' : '');
     if (!text) throw new BadRequestException('Напишите сообщение или прикрепите файл');
     const saved = await this.prisma.$transaction(async (tx) => {
+      const attachments = await bindAttachments(tx, actor, 'TASK', task.id, urls);
       const row = await tx.taskComment.create({
         data: {
           taskId: task.id,
           authorId: actor.sub,
           text,
           isReportNote: dto.isInReport ?? false,
-          attachments: attachments as unknown as Prisma.InputJsonValue,
+          attachments: attachments.map((file) => ({ ...file })),
         },
         include: { author: { select: { firstName: true, lastName: true } } },
       });
@@ -710,6 +702,7 @@ export class TasksService {
     actor: AuthPayload,
     task: {
       creatorId: string | null;
+      reporterId: string;
       assigneeId: string | null;
       assignees?: { userId: string }[];
       project: { members: { userId: string }[] };
@@ -717,7 +710,7 @@ export class TasksService {
   ): AccessContext {
     return {
       isMember: task.project.members.some((m) => m.userId === actor.sub),
-      isSetter: task.creatorId === actor.sub,
+      isSetter: task.reporterId === actor.sub,
       isAssignee:
         task.assigneeId === actor.sub || (task.assignees?.some((a) => a.userId === actor.sub) ?? false),
       isAuthor: task.creatorId === actor.sub,
@@ -739,10 +732,10 @@ export class TasksService {
 
   private async load(actor: AuthPayload, taskId: string): Promise<TaskRow> {
     const task = await this.prisma.task.findFirst({
-      where: { id: taskId, project: { companyId: actor.companyId } },
+      where: { ...taskViewWhere(actor), id: taskId },
       include: {
         project: { select: { companyId: true, name: true, members: { select: { userId: true } } } },
-        assignees: { where: { role: 'COLLABORATOR' }, select: { userId: true } },
+        assignees: { where: { role: { in: ['ASSIGNEE', 'COLLABORATOR'] } }, select: { userId: true, role: true } },
       },
     });
     if (!task) throw new NotFoundException('Задача не найдена');
@@ -750,7 +743,7 @@ export class TasksService {
   }
 
   private async ensureMember(companyId: string, userId: string) {
-    const member = await this.prisma.companyMember.findFirst({ where: { companyId, userId, isActive: true } });
+    const member = await this.prisma.companyMember.findFirst({ where: { companyId, userId, isActive: true, blockedAt: null, role: { not: 'client' }, user: { blockedAt: null } } });
     if (!member) throw new NotFoundException('Сотрудник не найден');
   }
 
@@ -835,6 +828,7 @@ export class TasksService {
 }
 
 type TaskRow = {
+  reporterId: string;
   id: string;
   title: string;
   projectId: string;

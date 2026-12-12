@@ -1,15 +1,10 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import type { Action } from '@crm/access';
 import { AuthPayload } from '../auth/auth.types';
+import { projectWhere } from '../object-access';
+import { resolveProjectId } from '../projects/slugs';
 import { PrismaService } from '../prisma/prisma.service';
 import { YandexMetrikaDriver } from './yandex-metrika.driver';
-
-const PROJECT_SLUGS: Record<string, string> = {
-  holod: 'prj_holod',
-  remont: 'prj_remont',
-  medlife: 'prj_medlife',
-  stroytech: 'prj_stroy',
-  holodb2b: 'prj_promo',
-};
 
 const MONTHS = ['Янв', 'Фев', 'Мар', 'Апр', 'Май', 'Июн', 'Июл', 'Авг', 'Сен', 'Окт', 'Ноя', 'Дек'];
 const MONTHS_FULL = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
@@ -83,7 +78,7 @@ export class AnalyticsService {
   ) {}
 
   async getProjectDashboard(actor: AuthPayload, idParam: string, periodMonth?: string) {
-    const project = await this.resolveProject(actor, idParam);
+    const project = await this.resolveProject(actor, idParam, 'metrics.view');
     const [plans, facts, queries] = await Promise.all([
       this.prisma.projectMetricPlan.findMany({ where: { projectId: project.id }, orderBy: { periodMonth: 'asc' } }),
       this.prisma.projectMetricFact.findMany({ where: { projectId: project.id }, orderBy: { periodMonth: 'asc' } }),
@@ -194,7 +189,7 @@ export class AnalyticsService {
   }
 
   async getMarkerQueries(actor: AuthPayload, idParam: string) {
-    const project = await this.resolveProject(actor, idParam);
+    const project = await this.resolveProject(actor, idParam, 'metrics.view');
     const [markers, total, positioned] = await Promise.all([
       this.prisma.searchQuery.findMany({
         where: { projectId: project.id, isMarker: true },
@@ -228,7 +223,7 @@ export class AnalyticsService {
   }
 
   async importQueries(actor: AuthPayload, idParam: string, rawText: string) {
-    const project = await this.resolveProject(actor, idParam);
+    const project = await this.resolveProject(actor, idParam, 'project.update');
     const parsed = rawText
       .split(/\r?\n/)
       .map((line) => parseLine(line.trim()))
@@ -257,7 +252,7 @@ export class AnalyticsService {
   }
 
   async getSource(actor: AuthPayload, idParam: string) {
-    const project = await this.resolveProject(actor, idParam);
+    const project = await this.resolveProject(actor, idParam, 'metrics.view');
     const source = await this.prisma.projectSource.findUnique({ where: { projectId: project.id } });
     return {
       metrikaCounter: source?.metrikaCounter ?? null,
@@ -270,7 +265,7 @@ export class AnalyticsService {
   }
 
   async updateSource(actor: AuthPayload, idParam: string, input: { metrikaCounter?: string; goalIds?: string[] }) {
-    const project = await this.resolveProject(actor, idParam);
+    const project = await this.resolveProject(actor, idParam, 'project.sources.link');
     const metrikaCounter = input.metrikaCounter === undefined ? undefined : input.metrikaCounter.trim() || null;
     const goalIds = input.goalIds?.map((id) => id.trim()).filter((id) => id.length > 0);
     const source = await this.prisma.projectSource.upsert({
@@ -295,11 +290,10 @@ export class AnalyticsService {
     };
   }
 
-  private async resolveProject(actor: AuthPayload, idParam: string) {
-    const mapped = PROJECT_SLUGS[idParam] ?? idParam;
-    const candidates = [...new Set([mapped, idParam, `prj_${idParam}`])];
+  private async resolveProject(actor: AuthPayload, idParam: string, action: Action) {
     const project = await this.prisma.project.findFirst({
-      where: { companyId: actor.companyId, id: { in: candidates } },
+      where: { ...projectWhere(actor, action), id: resolveProjectId(idParam) },
+      select: { id: true },
     });
     if (!project) throw new NotFoundException('Проект не найден');
     return project;

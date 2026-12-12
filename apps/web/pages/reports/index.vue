@@ -6,7 +6,7 @@ import ReportSendModal from '~/components/reports/ReportSendModal.vue'
 definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist'] })
 useHead({ title: 'Отчёты — SEO Control' })
 
-const { can, canAny, user, seesWorkspace } = useRole()
+const { can, canAny } = useRole()
 const notify = useNotify()
 
 type Status = 'draft' | 'review' | 'sent'
@@ -138,6 +138,8 @@ async function loadReports() {
     reports.value = list.map(mapReport)
     projects.value = projectList
   } catch (error) {
+    reports.value = []
+    projects.value = []
     notify(apiErrorMessage(error), 'error')
   } finally {
     loaded.value = true
@@ -147,7 +149,6 @@ async function loadReports() {
 onMounted(loadReports)
 
 const inScope = (r: Report) => {
-  if (!seesWorkspace() && !user.value.projects.includes(r.p)) return false
   const [ry, rm] = r.m.split('-')
   const needle = q.value.trim().toLowerCase()
   return (year.value === 'all' || ry === year.value) &&
@@ -303,14 +304,14 @@ const PILL = 'rounded-full h-8 px-3 text-xs font-medium'
                     <UButton :to="`/public/reports/${r.token}`" target="_blank" color="gray" variant="ghost" :class="[PILL, 'bg-zinc-100 text-zinc-700 hover:bg-zinc-200']">Веб-версия</UButton>
                   </template>
                   <template v-else-if="r.status === 'review'">
-                    <UButton :to="`/reports/${r.m}`" color="white" :class="[PILL, 'border-zinc-200 text-zinc-700 shadow-none']">Проверить</UButton>
+                    <UButton :to="`/reports/${r.id}`" color="white" :class="[PILL, 'border-zinc-200 text-zinc-700 shadow-none']">Проверить</UButton>
                     <AccessGate :allowed="can('report.publish')" :tip="TIP_SEND">
                       <UButton :disabled="!can('report.publish')" :data-deny-tip="TIP_SEND" @click="sendReport(r)">Отправить клиенту</UButton>
                     </AccessGate>
                   </template>
                   <template v-else>
                     <AccessGate :allowed="can('report.draft')" :tip="TIP_COMPOSE">
-                      <UButton :to="can('report.draft') ? `/reports/${r.m}` : undefined" :disabled="!can('report.draft')" color="white" :class="[PILL, 'border-zinc-200 text-zinc-700 shadow-none']">Редактировать</UButton>
+                      <UButton :to="can('report.draft') ? `/reports/${r.id}` : undefined" :disabled="!can('report.draft')" color="white" :class="[PILL, 'border-zinc-200 text-zinc-700 shadow-none']">Редактировать</UButton>
                     </AccessGate>
                     <AccessGate :allowed="can('report.draft')" :tip="TIP_COMPOSE">
                       <UButton :disabled="!can('report.draft')" color="black" :class="PILL" @click="submitReport(r)">На согласование</UButton>

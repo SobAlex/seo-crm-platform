@@ -1651,14 +1651,25 @@ model AuthRateLimit {
   @@index([windowStart])
 }
 
+enum WorkspaceFileScope {
+  TASK
+  CLIENT
+  CHAT
+}
+
 model WorkspaceFile {
-  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  name       String   @unique
-  companyId  String
-  company    Company  @relation(fields: [companyId], references: [id], onDelete: Restrict)
-  uploaderId String?
-  uploader   User?    @relation(fields: [uploaderId], references: [id], onDelete: SetNull)
-  createdAt  DateTime @default(now())
+  id           String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name         String              @unique
+  companyId    String
+  company      Company             @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  uploaderId   String?
+  uploader     User?               @relation(fields: [uploaderId], references: [id], onDelete: SetNull)
+  scopeKind    WorkspaceFileScope?
+  scopeId      String?
+  originalName String?
+  contentType  String?
+  size         Int?
+  createdAt    DateTime            @default(now())
 
   @@index([companyId])
 }

@@ -6,7 +6,9 @@ function publicLink(path: string) {
 }
 
 export default defineNuxtRouteMiddleware(async (to) => {
-  if (to.path === '/superadmin') throw createError({ statusCode: 404, fatal: true })
+  if (to.path.replace(/\/+$/, '').toLowerCase() === '/superadmin') {
+    throw createError({ statusCode: 404, fatal: true })
+  }
   const auth = useAuth()
   const { scope } = await auth.context()
   if (publicLink(to.path)) return

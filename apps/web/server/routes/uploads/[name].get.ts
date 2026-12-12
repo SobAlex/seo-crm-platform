@@ -5,7 +5,7 @@ export default defineEventHandler(async (event) => {
     headers: bffHeaders(event), redirect: 'error'
   })
   if (!response.ok || !response.body) throw createError({ statusCode: response.status })
-  for (const name of ['content-type', 'content-disposition', 'content-security-policy']) {
+  for (const name of ['content-type', 'content-disposition', 'content-security-policy', 'x-content-type-options']) {
     const value = response.headers.get(name)
     if (value) setResponseHeader(event, name, value)
   }
