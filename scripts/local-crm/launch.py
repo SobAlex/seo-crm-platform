@@ -19,6 +19,8 @@ import subprocess
 import sys
 import time
 
+from backup import checked_snapshot, copy_files, create_snapshot, revoke_copied_access
+
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT / ".crm-local"
 API = ROOT / "apps/api"
@@ -121,23 +123,46 @@ def process_signature(pid, token):
 
 
 class Profile:
-    def __init__(self, name):
+    def __init__(self, name, copy_name=None):
         self.name = name
+        self.copy_name = copy_name
+        self.profile_id = f"dev-copy-{copy_name}" if copy_name else name
         self.zone, self.https, self.api, self.web, self.smtp, self.pg = PROFILES[name]
         self.origin = f"https://{self.zone}:{self.https}"
-        self.path = RUNTIME / name
+        self.path = RUNTIME / self.profile_id
         self.data = self.path / "postgres"
         self.uploads = self.path / "uploads"
         self.db = f"seo_crm_{name}"
-        self.admin = f"crm_{name}_admin"
-        self.migrator = f"crm_{name}_migrate"
-        self.app = f"crm_{name}_app"
+        if copy_name:
+            self.db = f"seo_crm_copy_{copy_name}"
+        prefix = self.profile_id.replace("-", "_")
+        self.admin = f"crm_{prefix}_admin"
+        self.migrator = f"crm_{prefix}_migrate"
+        self.app = f"crm_{prefix}_app"
         digest = hashlib.sha256(str(self.path).encode()).hexdigest()[:16]
         self.pg_socket = Path("/tmp") / f"seo-crm-{os.getuid()}-{digest}"
         self.config_path = self.path / "profile.json"
-        self.process_path = RUNTIME / f"{name}.process.json"
+        self.process_path = RUNTIME / f"{self.profile_id}.process.json"
         self.build_path = RUNTIME / "build.json"
+        self.release_path = self.path / "release.json"
         self.config = None
+
+    def choose_copy_port(self):
+        used = set()
+        for path in RUNTIME.glob("dev-copy-*/profile.json"):
+            private_dir(path.parent)
+            data = load_private(path)
+            if data:
+                used.add(data.get("port"))
+        for port in range(55440, 55490):
+            if port not in used:
+                try:
+                    free_port(port)
+                except LaunchError:
+                    continue
+                self.pg = port
+                return
+        raise LaunchError("В диапазоне 55440–55489 нет свободного порта для копии.")
 
     def tools(self):
         node = execute([absolute_tool("node"), "--version"], capture=True)
@@ -193,8 +218,13 @@ class Profile:
     def load(self):
         self.verify_paths()
         self.config = load_private(self.config_path)
-        if not self.config or self.config.get("profile") != self.name or self.config.get("database") != self.db:
+        if not self.config or self.config.get("profile") != self.profile_id or self.config.get("database") != self.db:
             raise LaunchError("Конфигурация профиля отсутствует или относится к другой БД.")
+        if self.copy_name:
+            port = self.config.get("port")
+            if not isinstance(port, int) or not 55440 <= port < 55490:
+                raise LaunchError("Некорректный порт изолированной копии.")
+            self.pg = port
         for key in ("app_password", "migration_password", "bff"):
             if not re.fullmatch(r"[0-9a-f]{64}", self.config.get(key, "")):
                 raise LaunchError("Некорректный секрет в профиле.")
@@ -253,10 +283,12 @@ class Profile:
         return self
 
     def create_database(self):
-        if self.path.exists():
+        if self.path.exists() or self.path.is_symlink():
             self.verify_database()
             print("Профиль уже подготовлен, БД сохранена.")
             return False
+        if self.copy_name:
+            self.choose_copy_port()
         free_port(self.pg)
         private_dir(self.path, create=True)
         for name in ("tmp", "uploads", "logs", "mail"):
@@ -264,10 +296,11 @@ class Profile:
         execute(["initdb", "-D", self.data, "--username", self.admin, "--auth-local", "trust",
                  "--auth-host", "scram-sha-256", "--encoding", "UTF8", "--locale", "C"], env=self.clean_env())
         self.start_postgres()
-        config = dict(profile=self.name, database=self.db, app_password=secrets.token_hex(32),
+        config = dict(profile=self.profile_id, database=self.db, port=self.pg, app_password=secrets.token_hex(32),
                       migration_password=secrets.token_hex(32), bff=secrets.token_hex(32))
         config["system_id"] = self.sql(self.admin, "SELECT system_identifier FROM pg_control_system();", "postgres")
         self.sql(self.admin, f"""
+            SET log_min_error_statement = panic;
             CREATE ROLE {self.app} LOGIN PASSWORD '{config['app_password']}';
             CREATE ROLE {self.migrator} LOGIN PASSWORD '{config['migration_password']}';
             CREATE DATABASE {self.db} OWNER {self.migrator} TEMPLATE template0;
@@ -301,6 +334,8 @@ class Profile:
         return env
 
     def mail_env(self):
+        if self.copy_name:
+            return {"CRM_RUNTIME_SMTP_MODE": "capture"}
         selected = load_private(self.path / "smtp.json")
         if not selected or selected.get("mode") == "capture":
             return {"CRM_RUNTIME_SMTP_MODE": "capture"}
@@ -323,7 +358,7 @@ class Profile:
         # Prisma emits database names and migration diagnostics, never an input URL.
         execute([*self.pnpm, "--filter", "api", "exec", "prisma", *args], env=env)
 
-    def pending(self):
+    def migration_history(self):
         local = {entry.parent.name: hashlib.sha256(entry.read_bytes()).hexdigest()
                  for entry in MIGRATIONS.glob("*/migration.sql")}
         if not local:
@@ -342,10 +377,79 @@ class Profile:
             active.append(name)
         if active != expected[:len(active)]:
             raise LaunchError("История миграций расходится с веткой.")
-        return expected[len(active):]
+        return active, expected[len(active):]
+
+    def pending(self):
+        return self.migration_history()[1]
+
+    def validate_schema(self):
+        self.prisma("migrate", "status")
+        self.prisma("migrate", "diff", "--from-schema-datasource", "prisma/schema.prisma",
+                    "--to-schema-datamodel", "prisma/schema.prisma", "--exit-code")
+        if self.pending():
+            raise LaunchError("В БД остались неприменённые миграции.")
+
+    def database_inventory(self):
+        # Contents of reports/PDF remain in the dump; the manifest records only aggregate checks.
+        return self.sql(self.migrator, """
+            SELECT json_build_object(
+                'companies', (SELECT count(*) FROM "Company"),
+                'users', (SELECT count(*) FROM "User"),
+                'types', (SELECT count(*) FROM "ProjectType"),
+                'projects', (SELECT count(*) FROM "Project"),
+                'tasks', (SELECT count(*) FROM "Task"),
+                'hours', (SELECT count(*) FROM "TaskTimeLog"),
+                'expenses', (SELECT count(*) FROM "ProjectExpense"),
+                'publications', (SELECT count(*) FROM "ReportPublication"),
+                'pdf_bytes', (SELECT COALESCE(sum(octet_length(bytes)), 0) FROM "ReportPublicationPdf")
+            );
+        """)
+
+    def backup(self, revision, migrations):
+        if not migrations:
+            raise LaunchError("Сначала примените миграции и подготовьте профиль.")
+        release = load_private(self.release_path) or {}
+        revision = release.get("revision", revision)
+        backups = private_dir(self.path / "backups", create=True)
+        path = create_snapshot(self, execute, save_private, backups, revision, migrations)
+        print(f"Резервная копия: {path}")
+        return path
+
+    def restore(self, source):
+        if self.path.exists() or self.path.is_symlink():
+            raise LaunchError("Имя копии занято. Выберите новое имя, существующая БД сохранена.")
+        snapshot, metadata = checked_snapshot(source, execute, self.clean_env(), load_private, private_dir)
+        if not re.fullmatch(r"(?:acceptance|dev|dev-copy-[a-z][a-z0-9_]{0,19})", metadata.get("profile", "")):
+            raise LaunchError("Ожидается снимок профиля ACCEPTANCE или DEV.")
+        if not re.fullmatch(r"[a-f0-9]{40}", metadata.get("commit", "")):
+            raise LaunchError("В манифесте отсутствует commit.")
+        active = metadata.get("migrations")
+        local = sorted(path.parent.name for path in MIGRATIONS.glob("*/migration.sql"))
+        if not isinstance(active, list) or not active or active != local[:len(active)]:
+            raise LaunchError("История миграций снимка не соответствует этой ветке.")
+        if not self.create_database():
+            raise LaunchError("Для восстановления требуется новая БД.")
+        execute(["pg_restore", "--exit-on-error", "--single-transaction", "--no-owner",
+                 "--no-privileges", "--dbname", self.db, snapshot / "db.dump"],
+                env=self.pg_env(self.migrator))
+        active, _ = self.migration_history()
+        if active != metadata.get("migrations") or self.database_inventory() != metadata.get("control"):
+            raise LaunchError("Контрольный состав восстановленной БД расходится с манифестом.")
+        copy_files(snapshot / "uploads", self.uploads, metadata["uploads_sha256"])
+        revoke_copied_access(self)
+        self.sql(self.admin, f'REVOKE ALL ON TABLE "_prisma_migrations" FROM {self.app};')
+        save_private(self.release_path, {"revision": metadata["commit"]})
+        save_private(self.path / "restored.json", {"migrations": active})
+        print(f"DEV-копия {self.copy_name} восстановлена. Выполните pnpm dev:update --copy {self.copy_name}")
+
+    def verify_restored(self):
+        if self.copy_name and not load_private(self.path / "restored.json"):
+            raise LaunchError("Копия не восстановлена полностью. Выберите новое имя для восстановления.")
 
     def prepare(self, revision):
-        pending = self.pending()
+        active, pending = self.migration_history()
+        if pending and active:
+            self.backup(revision, active)
         build_env = self.clean_env()
         build_env.update(DATABASE_URL="postgresql://unused:unused@127.0.0.1:1/unused")
         self.build_path.unlink(missing_ok=True)
@@ -355,24 +459,27 @@ class Profile:
         execute([*self.pnpm, "build"], env=build_env)
         if pending:
             self.prisma("migrate", "deploy")
-        self.prisma("migrate", "status")
-        if self.pending():
-            raise LaunchError("В БД остались неприменённые миграции.")
+        self.validate_schema()
         self.sql(self.admin, f'REVOKE ALL ON TABLE "_prisma_migrations" FROM {self.app};')
-        save_private(self.build_path, {"profile": self.name, "revision": revision})
+        save_private(self.release_path, {"revision": revision})
+        save_private(self.build_path, {"profile": self.profile_id, "revision": revision})
+
+    @staticmethod
+    def active_at(path):
+        data = load_private(path)
+        if data and process_signature(data["pid"], data["token"]) == data["started"]:
+            return data
+        return None
 
     def active(self):
-        data = load_private(self.process_path)
-        if not data:
-            return None
-        if process_signature(data["pid"], data["token"]) != data["started"]:
-            return None
-        return data
+        return self.active_at(self.process_path)
 
     def check_other(self):
-        for name in PROFILES:
-            if name != self.name and Profile(name).active():
-                raise LaunchError(f"Сначала остановите {name.upper()}: pnpm {name}:stop")
+        for path in RUNTIME.glob("*.process.json"):
+            if path != self.process_path and self.active_at(path):
+                other = path.name.removesuffix(".process.json")
+                stop = f"pnpm dev:stop --copy {other.removeprefix('dev-copy-')}" if other.startswith("dev-copy-") else f"pnpm {other}:stop"
+                raise LaunchError(f"Сначала остановите {other.upper()}: {stop}")
 
     def ensure_stopped(self):
         self.check_other()
@@ -412,9 +519,9 @@ class Profile:
         if self.active():
             if not self.ready():
                 raise LaunchError("Процессы работают, но сервис не готов. Проверьте журналы или остановите CRM.")
-            print(f"{self.name.upper()} уже работает: {self.origin}")
+            print(f"{self.profile_id.upper()} уже работает: {self.origin}")
             return
-        if load_private(self.build_path) != {"profile": self.name, "revision": revision}:
+        if load_private(self.build_path) != {"profile": self.profile_id, "revision": revision}:
             raise LaunchError(f"Сначала соберите текущий commit: pnpm {self.name}:update")
         self.certificate()
         mail_mode = self.mail_env()["CRM_RUNTIME_SMTP_MODE"]
@@ -422,7 +529,7 @@ class Profile:
             free_port(port)
         token = secrets.token_hex(24)
         with (self.path / "logs/supervisor.log").open("ab") as log:
-            process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), self.name, "serve", token],
+            process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), self.name, "serve", *(["--copy", self.copy_name] if self.copy_name else []), "--token", token],
                                        stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
         try:
             started = process_signature(process.pid, token)
@@ -433,7 +540,7 @@ class Profile:
                 if process.poll() is not None:
                     break
                 if self.ready():
-                    print(f"{self.name.upper()} готов: {self.origin}. SMTP: {mail_mode}.")
+                    print(f"{self.profile_id.upper()} готов: {self.origin}. SMTP: {mail_mode}.")
                     return
                 time.sleep(0.25)
             raise LaunchError(f"CRM не запустилась. Проверьте журналы {self.path / 'logs'}.")
@@ -455,7 +562,7 @@ class Profile:
             else:
                 raise LaunchError("CRM ещё завершает работу. Повторите stop после проверки журналов.")
         self.process_path.unlink(missing_ok=True)
-        print(f"{self.name.upper()}: процессы CRM остановлены.")
+        print(f"{self.profile_id.upper()}: процессы CRM остановлены.")
 
     def serve(self, token):
         # Only the parent can register this supervisor while holding the command lock.
@@ -471,6 +578,7 @@ class Profile:
         web_env = self.clean_env()
         web_env.update(CRM_CENTRAL_ORIGIN=self.origin, CRM_WORKSPACE_ZONE=self.zone,
                        CRM_BFF_SECRET=self.config["bff"], NUXT_API_BASE=f"http://127.0.0.1:{self.api}",
+                       NUXT_PUBLIC_CENTRAL_ORIGIN=self.origin,
                        NITRO_HOST="127.0.0.1", NITRO_PORT=str(self.web))
         api_env = self.env(self.app)
         api_env.update(self.mail_env())
@@ -510,11 +618,13 @@ class Profile:
 
     def status(self):
         print(f"Ветка: {git('branch', '--show-current')}  Commit: {git('rev-parse', '--short', 'HEAD')}")
-        print(f"Профиль: {self.name.upper()}  БД: {self.db}  URL: {self.origin}")
+        print(f"Профиль: {self.profile_id.upper()}  БД: {self.db}  URL: {self.origin}")
         print(f"CRM: {'работает' if self.active() else 'остановлена'}  HTTPS: {'готов' if self.ready() else 'недоступен'}")
         if not self.config_path.exists():
             print("PostgreSQL: профиль ещё не подготовлен.")
-        elif not self.pg_running():
+            return
+        self.load()
+        if not self.pg_running():
             print("PostgreSQL: личный кластер остановлен, статус миграций недоступен.")
         else:
             self.verify_database(start=False)
@@ -525,12 +635,24 @@ class Profile:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", choices=PROFILES)
-    parser.add_argument("command", choices=("init", "update", "start", "stop", "status", "serve"))
-    parser.add_argument("token", nargs="?")
+    parser.add_argument("command", choices=("init", "update", "start", "stop", "status", "backup", "restore", "serve"))
+    parser.add_argument("source", nargs="?")
+    parser.add_argument("copy_target", nargs="?")
+    parser.add_argument("--copy")
+    parser.add_argument("--token")
     parser.add_argument("--allow-dev-main", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_intermixed_args()
+    copy_name = args.copy_target if args.command == "restore" else args.copy
+    if args.command == "restore" and (not args.source or not copy_name or args.copy):
+        parser.error("Использование: pnpm dev:restore /путь/к/снимку имя_копии")
+    if args.command != "restore" and (args.source or args.copy_target):
+        parser.error("Лишние аргументы.")
+    if copy_name and (args.profile != "dev" or not re.fullmatch(r"[a-z][a-z0-9_]{0,19}", copy_name)):
+        parser.error("Имя DEV-копии: от 1 до 20 латинских строчных букв, цифр и _, начиная с буквы.")
+    if copy_name and args.command == "init":
+        parser.error("Копию создаёт команда dev:restore.")
     os.umask(0o077)
-    profile = Profile(args.profile)
+    profile = Profile(args.profile, copy_name)
     if args.command == "serve":
         return profile.serve(args.token)
     with locked():
@@ -544,6 +666,10 @@ def main():
         revision = profile.git_revision(args.allow_dev_main)
         profile.check_other()
         profile.tools()
+        if args.command == "restore":
+            profile.ensure_stopped()
+            return profile.restore(args.source)
+        profile.verify_restored()
         if args.command == "start":
             profile.verify_database()
             return profile.start(revision)
@@ -553,6 +679,9 @@ def main():
                 return
         else:
             profile.verify_database()
+        if args.command == "backup":
+            active, _ = profile.migration_history()
+            return profile.backup(revision, active)
         profile.prepare(revision)
 
 

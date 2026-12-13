@@ -19,7 +19,10 @@
     "dev:start": "python3 scripts/local-crm/launch.py dev start",
     "dev:stop": "python3 scripts/local-crm/launch.py dev stop",
     "dev:status": "python3 scripts/local-crm/launch.py dev status",
-    "dev:update": "python3 scripts/local-crm/launch.py dev update"
+    "dev:update": "python3 scripts/local-crm/launch.py dev update",
+    "acceptance:backup": "python3 scripts/local-crm/launch.py acceptance backup",
+    "dev:backup": "python3 scripts/local-crm/launch.py dev backup",
+    "dev:restore": "python3 scripts/local-crm/launch.py dev restore"
   },
   "devDependencies": {
     "turbo": "^2.11.10"
