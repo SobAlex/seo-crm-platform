@@ -9,12 +9,24 @@
     "dev": "turbo run dev",
     "build": "turbo run build",
     "test": "turbo run test",
-    "typecheck": "turbo run typecheck"
+    "typecheck": "turbo run typecheck",
+    "acceptance:init": "python3 scripts/local-crm/launch.py acceptance init",
+    "acceptance:start": "python3 scripts/local-crm/launch.py acceptance start",
+    "acceptance:stop": "python3 scripts/local-crm/launch.py acceptance stop",
+    "acceptance:status": "python3 scripts/local-crm/launch.py acceptance status",
+    "acceptance:update": "python3 scripts/local-crm/launch.py acceptance update",
+    "dev:init": "python3 scripts/local-crm/launch.py dev init",
+    "dev:start": "python3 scripts/local-crm/launch.py dev start",
+    "dev:stop": "python3 scripts/local-crm/launch.py dev stop",
+    "dev:status": "python3 scripts/local-crm/launch.py dev status",
+    "dev:update": "python3 scripts/local-crm/launch.py dev update"
   },
   "devDependencies": {
     "turbo": "^2.11.10"
   },
   "pnpm": {
-    "onlyBuiltDependencies": ["bcrypt"]
+    "onlyBuiltDependencies": [
+      "bcrypt"
+    ]
   }
 }
