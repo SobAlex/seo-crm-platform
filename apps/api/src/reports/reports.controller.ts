@@ -1,3 +1,4 @@
+import { LifecycleService } from '../lifecycle/lifecycle.service';
 import { Body, Controller, Delete, Get, Header, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, StreamableFile, UseGuards } from '@nestjs/common';
 import { AuthPayload } from '../auth/auth.types';
 import { WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
@@ -8,7 +9,7 @@ import { ReportPublicationsService } from './report-publications.service';
 @Controller('api/reports')
 @UseGuards(WorkspaceAuthGuard)
 export class ReportsController {
-  constructor(private readonly reports: ReportsService, private readonly publications: ReportPublicationsService) {}
+  constructor(private readonly reports: ReportsService, private readonly publications: ReportPublicationsService, private readonly lifecycle: LifecycleService) {}
 
   @Get()
   list(
@@ -85,6 +86,6 @@ export class ReportsController {
 
   @Delete(':id')
   remove(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
-    return this.reports.deleteReport(req.user, id);
+    return this.lifecycle.change(req.user, id, { kind: 'report', operation: 'trash' });
   }
 }

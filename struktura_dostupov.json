@@ -53,7 +53,7 @@
       { "key": "dashboard.view", "group": "Обзор", "label": "Главная" },
       { "key": "company.profile.manage", "group": "Компания", "label": "Профиль компании" },
       { "key": "company.billing.manage", "group": "Компания", "label": "Тариф, счета и смена тарифа" },
-      { "key": "company.delete", "group": "Компания", "label": "Удаление компании" },
+      { "key": "company.delete", "group": "Компания", "label": "Архивирование компании" },
       { "key": "users.invite", "group": "Люди", "label": "Пригласить участника" },
       { "key": "users.deactivate", "group": "Люди", "label": "Отключить доступ" },
       { "key": "users.assign_role", "group": "Люди", "label": "Сменить роль" },

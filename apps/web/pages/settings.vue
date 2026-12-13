@@ -10,6 +10,19 @@ const notify = useNotify()
 const profileOk = computed(() => can('company.profile.manage'))
 const intOk = computed(() => can('integrations.manage'))
 const billingOk = computed(() => can('company.billing.manage'))
+const archiveName = ref('')
+const archiving = ref(false)
+const { centralUrl } = useAuth()
+
+async function archiveCompany() {
+  if (archiving.value) return
+  archiving.value = true
+  try {
+    await crmFetch('/api/lifecycle/company/archive', { method: 'POST', body: { name: archiveName.value } })
+    await navigateTo(centralUrl('/workspaces'), { external: true })
+  } catch (error) { notify(apiErrorMessage(error), 'error') }
+  finally { archiving.value = false }
+}
 
 // Табы: недоступный роли таб остаётся, но выключен с подсказкой; открывается первый доступный.
 const tabOptions = computed(() => [
@@ -207,6 +220,13 @@ async function loadBilling() {
         </AccessGate>
       </div>
     </div>
+
+    <form v-if="tab === 'general' && can('company.delete') && companyLoaded && company.name" class="rounded-2xl bg-white shadow-card p-4 lg:p-6 space-y-3" @submit.prevent="archiveCompany">
+      <h3 class="text-sm font-semibold">Архивирование компании</h3>
+      <p class="text-sm text-zinc-600">Рабочие данные и адрес кабинета сохранятся. Сотрудники потеряют доступ к кабинету.</p>
+      <UiField label="Введите название компании для подтверждения"><UInput v-model="archiveName" autocomplete="off" /></UiField>
+      <UButton type="submit" color="red" variant="outline" :loading="archiving" :disabled="archiveName.trim() !== company.name.trim()">Архивировать компанию</UButton>
+    </form>
 
     <div v-show="tab === 'integrations'" class="space-y-6">
       <p class="text-sm text-zinc-500">Подключение внешних аккаунтов пока недоступно. Фактические показатели можно вносить в проектах вручную.</p>

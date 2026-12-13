@@ -4,7 +4,6 @@ import { NotificationType, Prisma, TaskLifecycleStatus, type TaskParticipantRole
 import { AuthPayload } from '../auth/auth.types';
 import { currentActor, lockCompany } from '../auth/membership-policy';
 import { assertCan, assertCanWithContext } from '../access';
-import { throwIfForeignKeyConflict } from '../common/helpers';
 import { bindAttachments, normalizeAttachments } from '../files/attachments';
 import { NotificationsService } from '../notifications/notifications.service';
 import { projectWhere, taskAssignmentWhere, taskViewWhere } from '../object-access';
@@ -431,19 +430,6 @@ export class TasksService {
         author: comment.author ? `${comment.author.firstName} ${comment.author.lastName}`.trim() : 'Сотрудник',
       })),
     };
-  }
-
-  async remove(actor: AuthPayload, id: string) {
-    assertCan(actor, 'task.delete');
-    const task = await this.load(actor, id);
-    assertCanWithContext(actor, 'task.delete', this.contextFor(actor, task));
-    try {
-      await this.prisma.task.delete({ where: { id: task.id } });
-    } catch (error) {
-      throwIfForeignKeyConflict(error, 'Задача содержит историю или связанные данные');
-      throw error;
-    }
-    return { id: task.id };
   }
 
   async create(actor: AuthPayload, dto: CreateTaskDto) {
@@ -911,8 +897,8 @@ export class TasksService {
       return { categoryId: null, workflowStatusId: null };
     }
     const cat = await db.workflowCategory.findFirst({
-      where: { id: categoryId, companyId },
-      include: { statuses: { orderBy: { sortOrder: 'asc' } } },
+      where: { id: categoryId, companyId, archivedAt: null },
+      include: { statuses: { where: { archivedAt: null }, orderBy: { sortOrder: 'asc' } } },
     });
     if (!cat) throw new NotFoundException('Бизнес-процесс не найден');
     const matched = workflowStatusId ? cat.statuses.find((s) => s.id === workflowStatusId) : undefined;
@@ -941,7 +927,7 @@ export class TasksService {
       throw new BadRequestException('Задача не может быть родителем самой себя');
     }
     const parent = await db.task.findFirst({
-      where: { id: parentId, projectId, companyId, trashedAt: null },
+      where: { id: parentId, projectId, companyId, trashedAt: null, archivedAt: null },
       select: { id: true, parentTaskId: true },
     });
     if (!parent) {

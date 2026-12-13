@@ -915,6 +915,11 @@ onMounted(async () => {
       <h1 :title="TITLE" class="text-base font-semibold tracking-tight text-ink leading-none truncate max-w-[200px]">{{ TITLE }}</h1>
     </template>
 
+    <template #actions>
+      <SharedLifecycleActions v-if="can('task.delete') && (hasRole(['owner', 'seo_head', 'mgr_head']) || details?.reporterId === auth.user.value?.id || taskMeta.creatorId === auth.user.value?.id)"
+        kind="task" :record-id="taskApiId()" @changed="navigateTo('/tasks')" />
+    </template>
+
     <template #top>
       <div>
         <NuxtLink

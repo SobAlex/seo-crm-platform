@@ -6,6 +6,7 @@ const props = defineProps<{
   stages: { id: string; title: string; periodMonth: string; sortOrder: number; items: { id: string; title: string; hours: number; sortOrder: number }[] }[]
   freeTasks: { id: string; title: string }[]
   activePlan: string | null
+  activePlanId?: string | null
 }>()
 const emit = defineEmits<{ changed: [] }>()
 const { can } = useRole()
@@ -82,9 +83,9 @@ async function createMap() {
   await act('/roadmap', { templateId: template.value || undefined, replace: Boolean(activeRoadmap.value) })
 }
 
-async function archiveMap() {
-  if (!activeRoadmap.value || !await confirm({ title: 'Архивировать рабочую карту?', ok: 'Архивировать' })) return
-  await act('/roadmap/' + activeRoadmap.value.id + '/archive')
+async function refreshMaps() {
+  await loadMaps()
+  emit('changed')
 }
 
 async function saveStage() {
@@ -108,7 +109,7 @@ async function saveWork() {
           <USelect v-model="template" :options="[{ value: '', label: 'Пустая карта' }, ...templates.map(item => ({ value: item.id, label: item.name }))]" />
         </UiField>
         <UButton color="white" :disabled="modifying" @click="createMap">{{ activeRoadmap ? 'Заменить карту' : 'Создать карту' }}</UButton>
-        <UButton v-if="activeRoadmap" color="white" :disabled="modifying" @click="archiveMap">В архив</UButton>
+        <SharedLifecycleActions v-if="activeRoadmap" kind="roadmap" :record-id="activeRoadmap.id" @changed="refreshMaps" />
         <UButton v-else-if="lastArchived" color="white" :disabled="modifying"
           @click="act('/roadmap/' + lastArchived.id + '/restore')">Восстановить последнюю</UButton>
       </div>
@@ -131,6 +132,7 @@ async function saveWork() {
         <div class="flex gap-2">
           <UButton type="submit" :disabled="modifying">Сохранить</UButton>
           <UButton color="white" @click="stage = null">Отмена</UButton>
+          <SharedLifecycleActions v-if="stage.id" kind="stage" :record-id="stage.id" @changed="stage = null; emit('changed')" />
         </div>
       </form>
       <div v-if="can('project.update')" class="flex flex-wrap gap-2">
@@ -146,11 +148,13 @@ async function saveWork() {
         <div class="flex gap-2">
           <UButton type="submit" :disabled="modifying">Сохранить</UButton>
           <UButton color="white" @click="work = null">Отмена</UButton>
+          <SharedLifecycleActions kind="work" :record-id="work.id" @changed="work = null; emit('changed')" />
         </div>
       </form>
     </template>
     <template v-else>
       <p v-if="activePlan" class="text-sm font-medium">{{ activePlan }}</p>
+      <SharedLifecycleActions v-if="activePlanId && can('project.update')" kind="plan" :record-id="activePlanId" @changed="emit('changed')" />
       <dl v-if="hours" class="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
         <div><dt>План, ч</dt><dd>{{ hours.plannedHours }}</dd></div>
         <div><dt>Доступно, ч</dt><dd>{{ hours.availableHours ?? '—' }}</dd></div>

@@ -933,6 +933,48 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
     await staff('get', '/api/briefs/' + reopened.id).expect(200).expect(({ body }) => expect(body.questions[0].textAnswer).toBe(''));
   });
 
+  it('restores records without duplicating them, enforces active quota and archives expired trash without destroying work', async () => {
+    const tenant = await register('record-lifecycle');
+    await prisma.subscription.update({ where: { companyId: tenant.id }, data: { maxProjects: 1 } });
+    const api = (method: 'get' | 'post' | 'delete', path: string) => call(method, path, tenant.workspace, tenant.host);
+    const create = (name: string) => api('post', '/api/projects').send({ name }).expect(201);
+    const { body: project } = await create('История проекта');
+    const { body: task } = await api('post', '/api/tasks').send({ projectId: project.id, title: 'Работа', assigneeId: tenant.userId }).expect(201);
+    await api('post', '/api/tasks/' + task.id + '/time').send({ hours: 1, requestId: randomUUID() }).expect(201);
+    const change = (kind: string, id: string, operation: string, confirmation?: string) => api('post', '/api/lifecycle/' + id)
+      .send({ kind, operation, confirmation });
+    await change('project', project.id, 'archive').expect(201);
+    await api('get', '/api/projects').expect(200).expect(({ body }) => expect(body).toEqual([]));
+    const { body: replacement } = await create('Другой проект');
+    await change('project', project.id, 'restore').expect(403);
+    await api('delete', '/api/projects/' + replacement.id).expect(200);
+    await change('project', project.id, 'restore').expect(201);
+    await api('get', '/api/tasks/' + task.id).expect(200).expect(({ body }) => expect(body.actualHours).toBe(1));
+    await api('delete', '/api/tasks/' + task.id).expect(200);
+    await change('task', task.id, 'purge', 'DELETE').expect(409);
+    await prisma.task.update({ where: { id: task.id }, data: { trashedAt: new Date(Date.now() - 31 * 86_400_000) } });
+    await api('get', '/api/lifecycle?kind=task&state=trash').expect(200).expect(({ body }) => expect(body).toEqual([]));
+    const retained = await prisma.task.findUniqueOrThrow({ where: { id: task.id } });
+    expect(retained.archivedAt).toBeInstanceOf(Date);
+    expect(retained.trashedAt).toBeNull();
+    expect(await prisma.taskTimeLog.count({ where: { taskId: task.id } })).toBe(1);
+    await change('task', task.id, 'restore').expect(201);
+    expect(await prisma.task.count({ where: { id: task.id, archivedAt: null, trashedAt: null } })).toBe(1);
+
+    const empty = await prisma.project.create({ data: { companyId: tenant.id, name: 'Пустой проект', status: 'ON_HOLD' } });
+    await change('project', empty.id, 'trash').expect(201);
+    await change('project', empty.id, 'purge').expect(400);
+    await change('project', empty.id, 'purge', 'DELETE').expect(201);
+    expect(await prisma.project.count({ where: { id: empty.id } })).toBe(0);
+
+    const company = await prisma.company.findUniqueOrThrow({ where: { id: tenant.id } });
+    await api('post', '/api/lifecycle/company/archive').send({ name: 'Другая компания' }).expect(400);
+    await api('post', '/api/lifecycle/company/archive').send({ name: company.name }).expect(201);
+    await api('get', '/api/auth/me').expect(401);
+    expect((await prisma.workspaceSlug.findUniqueOrThrow({ where: { slug: tenant.slug } })).companyId).toBe(tenant.id);
+    expect(await prisma.taskTimeLog.count({ where: { taskId: task.id } })).toBe(1);
+  });
+
   it('keeps the internal plan unlimited and session lifetimes independent', async () => {
     delete process.env.CRM_DEPLOYMENT;
     process.env.CRM_REGISTRATION_PLAN = 'internal-test';

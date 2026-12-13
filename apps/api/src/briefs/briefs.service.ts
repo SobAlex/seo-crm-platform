@@ -131,7 +131,7 @@ export class BriefsService implements OnModuleInit, OnModuleDestroy {
     const brief = await this.prisma.clientBrief.findFirst({
       where: {
         id: idOrToken,
-        archivedAt: null,
+        archivedAt: null, trashedAt: null,
         client: { companyId: actor.companyId, trashedAt: null },
       },
       include: {
@@ -153,7 +153,7 @@ export class BriefsService implements OnModuleInit, OnModuleDestroy {
     });
     if (!brief) throw new NotFoundException('Бриф не найден');
 
-    const revisions = await this.prisma.clientBrief.findMany({ where: { clientId: brief.clientId, archivedAt: null },
+    const revisions = await this.prisma.clientBrief.findMany({ where: { clientId: brief.clientId, archivedAt: null, trashedAt: null },
       select: { id: true, revision: true, status: true, completedAt: true, createdAt: true },
       orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
     });
@@ -165,7 +165,7 @@ export class BriefsService implements OnModuleInit, OnModuleDestroy {
       const clientId = resolveClientId(rawClientId);
       const client = await tx.client.findFirst({ where: { id: clientId, companyId: live.companyId, trashedAt: null, archivedAt: null }, select: { id: true } });
       if (!client) throw new NotFoundException('Клиент не найден');
-      const latest = await tx.clientBrief.findFirst({ where: { clientId, archivedAt: null }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] });
+      const latest = await tx.clientBrief.findFirst({ where: { clientId, archivedAt: null, trashedAt: null }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] });
       if (latest?.status === 'DRAFT' || latest?.status === 'SENT') return this.summary(latest);
       const template = await tx.briefTemplate.findFirst({
         where: { companyId: live.companyId, archivedAt: null, questions: { some: {} }, ...(templateId && { id: templateId }) },
@@ -256,7 +256,7 @@ export class BriefsService implements OnModuleInit, OnModuleDestroy {
       let result: MailResult;
       try {
         const token = activeBriefToken(job.brief);
-        result = token && job.brief.linkNonce === job.linkNonce && job.brief.status === 'SENT' && !job.brief.archivedAt &&
+        result = token && job.brief.linkNonce === job.linkNonce && job.brief.status === 'SENT' && !job.brief.archivedAt && !job.brief.trashedAt &&
           !job.brief.client.archivedAt && !job.brief.client.trashedAt && !job.brief.client.company.archivedAt
           ? await this.mail.deliverBrief(job.recipient, { briefUrl: briefPublicUrl(token), clientName: job.brief.client.name,
             companyName: job.brief.client.company.name, briefTitle: job.brief.title ?? job.brief.briefTemplate?.title ?? 'Бриф клиента' })
@@ -283,7 +283,7 @@ export class BriefsService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async owned(db: Prisma.TransactionClient, actor: AuthPayload, id: string) {
-    const brief = await db.clientBrief.findFirst({ where: { id, archivedAt: null, client: { companyId: actor.companyId, trashedAt: null, archivedAt: null } } });
+    const brief = await db.clientBrief.findFirst({ where: { id, archivedAt: null, trashedAt: null, client: { companyId: actor.companyId, trashedAt: null, archivedAt: null } } });
     if (!brief) throw new NotFoundException('Бриф не найден');
     return brief;
   }
@@ -315,7 +315,7 @@ export class BriefsService implements OnModuleInit, OnModuleDestroy {
           controlledLink: true, linkDigest: digest(publicToken), linkExpiresAt: { gt: new Date() }, linkRevokedAt: null,
         }] : [])],
         status: { in: [BriefStatus.SENT, BriefStatus.COMPLETED] },
-        archivedAt: null,
+        archivedAt: null, trashedAt: null,
         client: { trashedAt: null, archivedAt: null, company: { archivedAt: null } },
       },
       include: {

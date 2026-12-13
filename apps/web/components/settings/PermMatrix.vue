@@ -9,7 +9,7 @@ const LABEL: Record<Action, string> = {
   'dashboard.view': 'Главная: сводка, лента и очередь приёмки',
   'company.profile.manage': 'Профиль: название, ИНН, адрес, логотип',
   'company.billing.manage': 'Тариф, счета и смена тарифа',
-  'company.delete': 'Удаление компании',
+  'company.delete': 'Архивирование компании',
   'users.invite': 'Пригласить сотрудника, подрядчика или клиента',
   'users.deactivate': 'Отключить доступ человека',
   'users.assign_role': 'Менять роль человека',

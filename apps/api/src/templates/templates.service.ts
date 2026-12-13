@@ -1,4 +1,3 @@
-import { throwIfForeignKeyConflict } from '../common/helpers';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { BriefFieldType, Prisma } from '@prisma/client';
 import { AuthPayload } from '../auth/auth.types';
@@ -609,9 +608,9 @@ export class TemplatesService {
   async workflows(actor: AuthPayload) {
     assertCan(actor, 'directory.view');
     const rows = await this.prisma.workflowCategory.findMany({
-      where: { companyId: actor.companyId },
+      where: { companyId: actor.companyId, archivedAt: null },
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-      include: { statuses: { orderBy: { sortOrder: 'asc' } } },
+      include: { statuses: { where: { archivedAt: null }, orderBy: { sortOrder: 'asc' } } },
     });
     return rows.map((row) => ({
       id: row.id,
@@ -656,7 +655,7 @@ export class TemplatesService {
           })),
         },
       },
-      include: { statuses: { orderBy: { sortOrder: 'asc' } } },
+      include: { statuses: { where: { archivedAt: null }, orderBy: { sortOrder: 'asc' } } },
     });
     return {
       id: created.id,
@@ -671,7 +670,7 @@ export class TemplatesService {
   async updateWorkflow(actor: AuthPayload, id: string, dto: WorkflowDto) {
     assertCan(actor, 'workflows.manage');
     const current = await this.prisma.workflowCategory.findFirst({
-      where: { companyId: actor.companyId, OR: [{ id }, { name: id }] },
+      where: { companyId: actor.companyId, archivedAt: null, id },
     });
     if (!current) throw new NotFoundException('Бизнес-процесс не найден');
 
@@ -688,17 +687,14 @@ export class TemplatesService {
     const updated = await this.prisma.$transaction(async (tx) => {
       if (cleaned) {
         await tx.$queryRaw`SELECT id FROM "WorkflowCategory" WHERE id = ${current.id} FOR UPDATE`;
-        const existing = await tx.workflowStatus.findMany({ where: { categoryId: current.id } });
+        const existing = await tx.workflowStatus.findMany({ where: { categoryId: current.id, archivedAt: null } });
         const byName = new Map(existing.map((status) => [status.name, status]));
         if (byName.size !== existing.length) {
           throw new BadRequestException('У существующих статусов совпадают названия, требуется явное переназначение');
         }
-        try {
-          await tx.workflowStatus.deleteMany({ where: { categoryId: current.id, name: { notIn: cleaned } } });
-        } catch (error) {
-          throwIfForeignKeyConflict(error, 'Статус используется в задаче и требует явного переназначения');
-          throw error;
-        }
+        await tx.workflowStatus.updateMany({ where: { categoryId: current.id, archivedAt: null, name: { notIn: cleaned } },
+          data: { archivedAt: new Date() },
+        });
         for (const [sortOrder, name] of cleaned.entries()) {
           const data = { sortOrder, isInitial: sortOrder === 0, isDone: sortOrder === cleaned.length - 1 };
           const match = byName.get(name);
@@ -716,7 +712,7 @@ export class TemplatesService {
           ...(dto.color !== undefined ? { color: dto.color.trim() || current.color } : {}),
           ...(dto.sortOrder !== undefined ? { sortOrder: dto.sortOrder } : {}),
         },
-        include: { statuses: { orderBy: { sortOrder: 'asc' } } },
+        include: { statuses: { where: { archivedAt: null }, orderBy: { sortOrder: 'asc' } } },
       });
     });
     return {
@@ -735,12 +731,9 @@ export class TemplatesService {
       where: { companyId: actor.companyId, id },
     });
     if (!current) throw new NotFoundException('Бизнес-процесс не найден');
-    try {
-      await this.prisma.workflowCategory.delete({ where: { id: current.id } });
-    } catch (error) {
-      throwIfForeignKeyConflict(error, 'Бизнес-процесс используется в задаче и требует явного переназначения');
-      throw error;
-    }
+    await this.prisma.workflowCategory.updateMany({ where: { id: current.id, companyId: actor.companyId, archivedAt: null },
+      data: { archivedAt: new Date() },
+    });
     return { id: current.id };
   }
 
@@ -748,8 +741,8 @@ export class TemplatesService {
     assertCan(actor, 'workflows.manage');
     return this.prisma.$transaction(async (tx) => {
       const source = await tx.workflowCategory.findFirst({
-        where: { id, companyId: actor.companyId },
-        include: { statuses: { select: { name: true, sortOrder: true, isInitial: true, isDone: true } } },
+        where: { id, companyId: actor.companyId, archivedAt: null },
+        include: { statuses: { where: { archivedAt: null }, select: { name: true, sortOrder: true, isInitial: true, isDone: true } } },
       });
       if (!source) throw new NotFoundException('Бизнес-процесс не найден');
       const order = await tx.workflowCategory.aggregate({ where: { companyId: actor.companyId }, _max: { sortOrder: true } });

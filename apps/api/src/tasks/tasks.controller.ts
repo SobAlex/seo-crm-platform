@@ -1,3 +1,4 @@
+import { LifecycleService } from '../lifecycle/lifecycle.service';
 import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { AuthPayload } from '../auth/auth.types';
 import { AllowExternalRoles, WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
@@ -7,7 +8,7 @@ import { TasksService } from './tasks.service';
 @Controller('api/tasks')
 @UseGuards(WorkspaceAuthGuard)
 export class TasksController {
-  constructor(private readonly tasks: TasksService) {}
+  constructor(private readonly tasks: TasksService, private readonly lifecycle: LifecycleService) {}
 
   @Get()
   list(
@@ -104,6 +105,6 @@ export class TasksController {
 
   @Delete(':id')
   remove(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
-    return this.tasks.remove(req.user, id);
+    return this.lifecycle.change(req.user, id, { kind: 'task', operation: 'trash' });
   }
 }

@@ -38,7 +38,7 @@ export function taskAssignmentWhere(actor: AuthPayload): Prisma.TaskWhereInput {
 }
 
 export function taskViewWhere(actor: AuthPayload): Prisma.TaskWhereInput {
-  const task = { companyId: actor.companyId, trashedAt: null };
+  const task = { companyId: actor.companyId, trashedAt: null, archivedAt: null };
   if (scopeFor(actor, 'task.view') === 'assigned') {
     return {
       ...task,
@@ -47,9 +47,9 @@ export function taskViewWhere(actor: AuthPayload): Prisma.TaskWhereInput {
       ...taskAssignmentWhere(actor),
     };
   }
-  return { ...task, project: projectWhere(actor, 'task.view') };
+  return { ...task, project: { ...projectWhere(actor, 'task.view'), archivedAt: null, status: { not: 'ARCHIVED' } } };
 }
 
 export function reportWhere(actor: AuthPayload, action: Action): Prisma.ReportWhereInput {
-  return { companyId: actor.companyId, archivedAt: null, project: projectWhere(actor, action) };
+  return { companyId: actor.companyId, archivedAt: null, trashedAt: null, project: projectWhere(actor, action) };
 }

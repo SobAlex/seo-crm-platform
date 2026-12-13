@@ -3,8 +3,8 @@ import { can } from '@crm/access';
 import { BriefStatus, ClientStatus, Prisma } from '@prisma/client';
 import { AuthPayload } from '../auth/auth.types';
 import { currentActor, lockCompany } from '../auth/membership-policy';
-import { assertCan, assertOwnerOrHead } from '../access';
-import { personFullName, throwIfForeignKeyConflict } from '../common/helpers';
+import { assertCan } from '../access';
+import { personFullName } from '../common/helpers';
 import { generateBriefPublicToken, mapTemplateQuestionsForSnapshot } from '../briefs/brief-snapshot';
 import { activeBriefToken, briefLinkSelection, type BriefLinkState } from '../briefs/brief-link';
 import { bindAttachments, normalizeAttachments } from '../files/attachments';
@@ -20,7 +20,7 @@ function clientInclude(actor: AuthPayload) {
       select: { id: true, name: true, domain: true, status: true, monthlyBudget: true },
     },
     briefs: {
-      where: { archivedAt: null },
+      where: { archivedAt: null, trashedAt: null },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: 1,
       select: { ...briefLinkSelection, id: true, revision: true, createdAt: true, completedAt: true },
@@ -74,7 +74,7 @@ export class ClientsService {
   async list(actor: AuthPayload) {
     assertCan(actor, 'client.view');
     const rows = await this.prisma.client.findMany({
-      where: { companyId: actor.companyId, trashedAt: null },
+      where: { companyId: actor.companyId, trashedAt: null, archivedAt: null },
       orderBy: { createdAt: 'desc' },
       include: clientInclude(actor),
     });
@@ -167,19 +167,6 @@ export class ClientsService {
       });
     });
     return this.present(row, actor);
-  }
-
-  async remove(actor: AuthPayload, id: string) {
-    assertCan(actor, 'client.manage');
-    assertOwnerOrHead(actor);
-    const current = await this.find(actor, id);
-    try {
-      await this.prisma.client.delete({ where: { id: current.id } });
-    } catch (error) {
-      throwIfForeignKeyConflict(error, 'Клиент связан с другими записями и не может быть удалён');
-      throw error;
-    }
-    return { id: current.id };
   }
 
   async addContact(actor: AuthPayload, clientId: string, dto: ClientContactDto) {

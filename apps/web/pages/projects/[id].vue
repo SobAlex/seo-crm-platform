@@ -728,34 +728,6 @@ async function removeMember(m: TeamViewRow) {
 }
 
 /* ---------- Действия проекта ---------- */
-async function archive() {
-  if (!(await confirm({
-    title: 'Отправить проект в архив?',
-    text: 'Проект уйдёт из активных. Задачи, отчёты и часы сохранятся — вернуть можно из архива.',
-    ok: 'В архив'
-  }))) return
-  try {
-    await crmFetch(`/api/projects/${projectKey.value}/archive`, { method: 'POST', credentials: 'include' })
-    projectStatus.value = 'ARCHIVED'
-    notify('Проект отправлен в архив', 'success')
-  } catch (error) {
-    notify(apiErrorMessage(error), 'error')
-  }
-}
-async function remove() {
-  if (!(await confirm({
-    title: `Удалить проект «${projectTitle.value}»?`,
-    text: 'Удалятся дорожная карта, планы месяцев, задачи и отчёты проекта. Действие нельзя отменить.'
-  }))) return
-  try {
-    await crmFetch(`/api/projects/${projectKey.value}`, { method: 'DELETE', credentials: 'include' })
-    notify('Проект удалён', 'success')
-    await navigateTo('/projects')
-  } catch (error) {
-    notify(apiErrorMessage(error), 'error')
-  }
-}
-
 const editOpen = ref(false)
 async function onUpdated(p: { title?: string; site?: string; kpis: MetricKey[] }) {
   if (p.title) projectTitle.value = p.title
@@ -799,7 +771,6 @@ function fmtMoney(v: number | null | undefined, suffix = '₽') {
   return v == null ? '—' : `${v.toLocaleString('ru-RU')} ${suffix}`
 }
 
-const canDelete = computed(() => hasRole(['owner']) && can('project.delete'))
 const canBrief = computed(() => hasRole(['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist']))
 
 const PILL = 'px-3.5 py-1.5 rounded-full bg-white border border-zinc-200 text-sm font-medium hover:bg-zinc-50 transition disabled:opacity-50 disabled:cursor-not-allowed'
@@ -845,18 +816,7 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
           </AccessGate>
           <AccessGate :allowed="can('project.assign_team')" :tip="TIP_TEAM">
           </AccessGate>
-          <AccessGate :allowed="can('project.archive')" :tip="TIP_TEAM">
-            <button type="button" :disabled="!can('project.archive')" :class="PILL" @click="archive">В архив</button>
-          </AccessGate>
-          <AccessGate :allowed="canDelete" tip="Удаление проекта доступно только владельцу компании">
-            <button
-              type="button"
-              :disabled="!canDelete"
-              data-deny-tip="Удаление проекта доступно только владельцу компании"
-              class="px-3.5 py-1.5 rounded-full bg-white border border-zinc-200 text-sm font-medium text-red-600 hover:bg-red-50 transition disabled:opacity-50 disabled:cursor-not-allowed"
-              @click="remove"
-            >Удалить</button>
-          </AccessGate>
+          <SharedLifecycleActions v-if="projectId && can('project.archive')" kind="project" :record-id="projectId" @changed="navigateTo('/projects')" />
         </div>
       </div>
 
@@ -947,6 +907,7 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
       :month="selectedPlanMonth"
       :stages="roadmapStages"
       :active-plan="activePlans.find(plan => plan.periodMonth.slice(0, 7) === selectedPlanMonth)?.name ?? null"
+      :active-plan-id="activePlans.find(plan => plan.periodMonth.slice(0, 7) === selectedPlanMonth)?.id ?? null"
       :free-tasks="liveTasks.filter(task => !task.monthlyPlanId)"
       @changed="loadProject"
     />

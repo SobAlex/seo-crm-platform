@@ -1,3 +1,4 @@
+import { LifecycleService } from '../lifecycle/lifecycle.service';
 import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { AuthPayload } from '../auth/auth.types';
 import { WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
@@ -24,7 +25,7 @@ import { ProjectsService } from './projects.service';
 @Controller('api/projects')
 @UseGuards(WorkspaceAuthGuard)
 export class ProjectsController {
-  constructor(private readonly projects: ProjectsService) {}
+  constructor(private readonly projects: ProjectsService, private readonly lifecycle: LifecycleService) {}
 
   @Get()
   list(
@@ -73,12 +74,12 @@ export class ProjectsController {
 
   @Post(':id/archive')
   archive(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
-    return this.projects.archive(req.user, id);
+    return this.lifecycle.change(req.user, id, { kind: 'project', operation: 'archive' });
   }
 
   @Delete(':id')
   remove(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
-    return this.projects.remove(req.user, id);
+    return this.lifecycle.change(req.user, id, { kind: 'project', operation: 'trash' });
   }
 
   @Post(':id/members')

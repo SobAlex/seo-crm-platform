@@ -174,7 +174,9 @@ export class ReportPublicationsService implements OnModuleInit, OnModuleDestroy 
     if (!tokenPattern.test(token)) return null;
     const link = await this.prisma.reportPublicationLink.findFirst({
       where: { tokenDigest: digest(token), revokedAt: null, expiresAt: { gt: new Date() }, publication: {
-        report: { archivedAt: null, ...(companyId && { companyId }), project: { trashedAt: null } },
+        report: { archivedAt: null, trashedAt: null, ...(companyId && { companyId }),
+          company: { archivedAt: null }, project: { trashedAt: null },
+        },
       } },
       include: { publication: { select: { id: true, content: true } } },
     });
@@ -208,7 +210,7 @@ export class ReportPublicationsService implements OnModuleInit, OnModuleDestroy 
     assertCanWithContext(actor, 'portal.view', { isPortalClient: true });
     const client = { companyId: actor.companyId, portalUserId: actor.sub, trashedAt: null, archivedAt: null,
       portalMembership: { is: { id: actor.memberId, role: 'client' as const, isActive: true, blockedAt: null } } };
-    return { audienceClient: client, report: { companyId: actor.companyId, archivedAt: null, project: {
+    return { audienceClient: client, report: { companyId: actor.companyId, archivedAt: null, trashedAt: null, project: {
       companyId: actor.companyId, trashedAt: null, archivedAt: null, status: { not: 'ARCHIVED' },
       client,
     } } };
@@ -217,7 +219,7 @@ export class ReportPublicationsService implements OnModuleInit, OnModuleDestroy 
   async publicPdf(token: string) {
     if (!tokenPattern.test(token)) throw new NotFoundException('Отчёт не найден');
     const row = await this.prisma.reportPublicationPdf.findFirst({ where: { publication: {
-      report: { archivedAt: null, project: { trashedAt: null } },
+      report: { archivedAt: null, trashedAt: null, company: { archivedAt: null }, project: { trashedAt: null } },
       links: { some: { tokenDigest: digest(token), revokedAt: null, expiresAt: { gt: new Date() } } },
     } }, select: { bytes: true } });
     if (!row) throw new NotFoundException('Отчёт не найден');
@@ -269,7 +271,9 @@ export class ReportPublicationsService implements OnModuleInit, OnModuleDestroy 
       data: { status: 'SENDING', startedAt: new Date() } });
     if (!claimed.count) return;
     const job = await this.prisma.reportDeliveryAttempt.findUniqueOrThrow({ where: { id },
-      include: { publication: { select: { content: true, report: { select: { archivedAt: true, project: { select: { trashedAt: true } } } } } },
+      include: { publication: { select: { content: true, report: { select: {
+        archivedAt: true, trashedAt: true, company: { select: { archivedAt: true } }, project: { select: { trashedAt: true } },
+      } } } },
         link: { select: { id: true, tokenDigest: true, expiresAt: true, revokedAt: true } },
       },
     });
@@ -277,7 +281,8 @@ export class ReportPublicationsService implements OnModuleInit, OnModuleDestroy 
     try {
       const content = document(job.publication.content);
       const info = { title: content.title, companyName: content.agency.name };
-      if (job.publication.report.archivedAt || job.publication.report.project.trashedAt) {
+      if (job.publication.report.archivedAt || job.publication.report.trashedAt || job.publication.report.project.trashedAt ||
+        job.publication.report.company.archivedAt) {
         result = { accepted: false, failureCode: 'REPORT_UNAVAILABLE' };
       } else if (job.channel === 'PDF') {
         result = await this.mail.deliverReport(job.recipient, { ...info, pdf: await this.pdf(job.publicationId) });

@@ -351,6 +351,7 @@ const DOC_ICON = 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01
     </template>
 
     <template #actions>
+      <SharedLifecycleActions v-if="client.id && can('client.manage')" kind="client" :record-id="client.id" @changed="navigateTo('/clients')" />
       <AccessGate :allowed="can('users.invite')" :tip="INVITE_TIP">
         <UButton color="white" class="rounded-full hidden md:inline-flex" :disabled="!can('users.invite')" :data-deny-tip="INVITE_TIP" @click="inviteOpen = true">Пригласить в портал</UButton>
       </AccessGate>

@@ -1,3 +1,4 @@
+import { LifecycleService } from '../lifecycle/lifecycle.service';
 import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Req, UseGuards } from '@nestjs/common';
 import { AuthPayload } from '../auth/auth.types';
 import { WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
@@ -7,7 +8,7 @@ import { ClientContactDto, ClientDocumentDto, ClientDocumentVisibilityDto, Clien
 @Controller('api/clients')
 @UseGuards(WorkspaceAuthGuard)
 export class ClientsController {
-  constructor(private readonly clients: ClientsService) {}
+  constructor(private readonly clients: ClientsService, private readonly lifecycle: LifecycleService) {}
 
   @Get()
   list(@Req() req: { user: AuthPayload }) {
@@ -31,7 +32,7 @@ export class ClientsController {
 
   @Delete(':id')
   remove(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
-    return this.clients.remove(req.user, id);
+    return this.lifecycle.change(req.user, id, { kind: 'client', operation: 'trash' });
   }
 
   @Post(':id/contacts')

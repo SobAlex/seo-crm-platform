@@ -1,4 +1,3 @@
-import { throwIfForeignKeyConflict } from '../common/helpers';
 import {
   BadRequestException,
   ConflictException,
@@ -144,7 +143,7 @@ export class ReportsService {
       const snapshot = await this.buildSnapshot(live, project.id, month, tx);
       if (existing) {
         const result = await tx.report.updateMany({
-          where: { id: existing.id, status: { in: EDITABLE_STATUSES }, archivedAt: null },
+          where: { id: existing.id, status: { in: EDITABLE_STATUSES }, archivedAt: null, trashedAt: null },
           data: {
             title: reportTitle(month),
             snapshot: snapshot as unknown as Prisma.InputJsonValue,
@@ -328,7 +327,7 @@ export class ReportsService {
     }
 
       const result = await tx.report.updateMany({
-        where: { id: report.id, status: { in: EDITABLE_STATUSES }, archivedAt: null },
+        where: { id: report.id, status: { in: EDITABLE_STATUSES }, archivedAt: null, trashedAt: null },
         data: {
           ...(dto.title?.trim() ? { title: dto.title.trim() } : {}),
           ...(dto.summaryText !== undefined ? { summaryText: dto.summaryText.trim() || null } : {}),
@@ -345,26 +344,6 @@ export class ReportsService {
     });
 
     return this.getReport(actor, reportId);
-  }
-
-  async deleteReport(actor: AuthPayload, reportId: string) {
-    try {
-      return await this.prisma.$transaction(async (tx) => {
-        await lockCompany(tx, actor.companyId);
-        const live = await currentActor(tx, actor);
-        const report = await this.owned(live, reportId, 'report.draft', tx);
-        await this.assertDraftAuthority(tx, live, report);
-        if (report.status !== 'DRAFT') throw new ConflictException('В архив можно отправить черновик');
-        if (await tx.reportPublication.count({ where: { reportId } })) {
-          throw new ConflictException('У отчёта есть история публикаций');
-        }
-        await tx.report.update({ where: { id: reportId }, data: { archivedAt: new Date() } });
-        return { id: reportId };
-      });
-    } catch (error) {
-      throwIfForeignKeyConflict(error, 'Опубликованный отчёт и история отправки сохраняются');
-      throw error;
-    }
   }
 
   async updateStatus(actor: AuthPayload, reportId: string, status: ReportStatus) {
@@ -395,7 +374,8 @@ export class ReportsService {
         publicToken, authorId: null, publications: { none: {} },
         status: { in: [ReportStatus.SENT, ReportStatus.APPROVED] },
         sentAt: { not: null },
-        archivedAt: null,
+        archivedAt: null, trashedAt: null,
+        company: { archivedAt: null },
         project: { trashedAt: null },
       },
       include: {

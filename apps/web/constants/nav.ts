@@ -20,6 +20,7 @@ export const NAV: NavItem[] = [
   { id: 'clients', to: '/clients', label: 'Клиенты', icon: 'users', roles: ['owner', 'seo_head', 'mgr_head', 'account_manager'] },
   { id: 'executors', to: '/executors', label: 'Сотрудники', icon: 'team', roles: STAFF },
   { id: 'calendar', to: '/calendar', label: 'Календарь', icon: 'calendar', roles: STAFF },
+  { id: 'lifecycle', to: '/lifecycle', label: 'Архив и корзина', icon: 'folder', roles: STAFF },
   { id: 'templates', to: '/templates', label: 'Шаблоны', icon: 'layers', roles: LEADS },
   { id: 'portal', to: '/portal', label: 'Мой проект', icon: 'home', roles: ['client'] },
 ]

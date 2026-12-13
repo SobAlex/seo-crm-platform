@@ -52,7 +52,7 @@ export class PortalController {
           },
         },
         briefs: {
-          where: { status: { in: ['SENT', 'COMPLETED'] }, archivedAt: null },
+          where: { status: { in: ['SENT', 'COMPLETED'] }, archivedAt: null, trashedAt: null },
           orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
           select: { ...briefLinkSelection, id: true, createdAt: true, revision: true },
         },
