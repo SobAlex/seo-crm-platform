@@ -14,6 +14,7 @@ defineProps<{
     data-app-header
     class="sticky top-0 z-30 min-h-[3.5rem] py-2 bg-canvas/80 backdrop-blur-xl border-b border-black/5 -mx-4 lg:-mx-8 -mt-6 px-4 lg:px-8 flex items-center justify-between gap-3"
   >
+    <h1 v-if="crumbs?.length && title" class="sr-only">{{ title }}</h1>
     <div class="flex items-center gap-3 min-w-0">
       <NuxtLink
         v-if="back"
@@ -54,7 +55,7 @@ defineProps<{
         <h1 class="text-base font-semibold tracking-tight text-ink leading-none truncate">{{ title }}</h1>
       </slot>
     </div>
-    <div v-if="$slots.actions" class="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+    <div v-if="$slots.actions" class="flex min-w-0 flex-wrap items-center justify-end gap-1.5 sm:gap-2.5">
       <slot name="actions" />
     </div>
   </header>

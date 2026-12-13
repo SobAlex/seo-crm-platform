@@ -4,6 +4,10 @@ export default defineNuxtConfig({
   devtools: { enabled: false },
   ssr: true,
   modules: ['@nuxt/ui'],
+  icon: {
+    serverBundle: { collections: ['heroicons'] },
+    fallbackToApi: false
+  },
   css: ['~/assets/css/main.css'],
   tailwindcss: {
     configPath: 'tailwind.config.ts'

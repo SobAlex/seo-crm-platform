@@ -1,20 +1,11 @@
 <script setup lang="ts">
 // task-form.html → Сетка 3 (Form): основное, участники, сроки и оценка.
-import { WORKS } from '~/types/tasks'
-
 definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist'] })
 useHead({ title: 'Создать задачу — SEO Control' })
 
 const { can, user } = useRole()
 const notify = useNotify()
 const route = useRoute()
-
-const ROADMAP: { group: string; items: { value: string; label: string }[] }[] = [
-  { group: 'Аудит', items: ['audit-tech', 'audit-behavior', 'audit-commercial'].map(v => ({ value: v, label: WORKS[v]! })) },
-  { group: 'Семантика', items: ['sem-collect', 'sem-cluster', 'sem-pages'].map(v => ({ value: v, label: WORKS[v]! })) },
-  { group: 'Внутренняя оптимизация', items: ['in-meta', 'in-content', 'in-microdata'].map(v => ({ value: v, label: WORKS[v]! })) },
-  { group: 'Внешняя оптимизация', items: ['out-links', 'out-crowd'].map(v => ({ value: v, label: WORKS[v]! })) }
-]
 
 const ROLE_OPTIONS = [
   { value: 'seo-lead', label: 'Руководитель SEO' },
@@ -26,23 +17,23 @@ const ROLE_OPTIONS = [
 const projects = ref<{ value: string; label: string }[]>([])
 const members = ref<{ value: string; label: string; role: string }[]>([])
 const workflows = ref<{ id: string; name: string }[]>([])
-const projectStages = ref<{ value: string; label: string }[]>([])
+interface WorkChoice { id: string; title: string; hours: number; role: string }
+interface WorkStage { id: string; title: string; items: WorkChoice[] }
+const projectStages = ref<WorkStage[]>([])
 const projectTasks = ref<{ id: string; title: string }[]>([])
 const saving = ref(false)
 
 const requestId = ref('')
 const responsible = ref({ pm: '', seo: '' })
 
-const qWork = typeof route.query.work === 'string' && route.query.work in WORKS ? route.query.work : ''
+const qWork = typeof route.query.work === 'string' ? route.query.work : ''
 const qProject = typeof route.query.project === 'string' ? route.query.project : ''
 const qParent = typeof route.query.parentId === 'string' ? route.query.parentId : ''
 const qMonth = typeof route.query.planMonth === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(route.query.planMonth)
   ? route.query.planMonth : undefined
-const defaultDue = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10)
 const form = reactive({
   project: '',
   categoryId: '',
-  month: 'Июнь 2025',
   roadmap: qWork,
   parent: qParent,
   title: '',
@@ -52,7 +43,7 @@ const form = reactive({
   co: [] as string[],
   watchers: [] as string[],
   estimate: '',
-  due: qMonth ? '' : defaultDue,
+  due: '',
   report: false,
   reportNote: ''
 })
@@ -67,6 +58,20 @@ const parentOptions = computed(() => [
   ...projectTasks.value.map(t => ({ value: t.id, label: t.title }))
 ])
 
+let suggested = ''
+const selectedWork = computed(() => projectStages.value.flatMap(stage => stage.items).find(item => item.id === form.roadmap))
+function suggestExecutor() {
+  const functionRole = selectedWork.value?.role ?? (form.role === 'account_manager' ? 'pm'
+    : ['seo_specialist', 'seo-lead'].includes(form.role) ? 'seo' : '')
+  const candidate = functionRole === 'pm' || functionRole === 'seo' ? responsible.value[functionRole] : ''
+  if (!form.executor || form.executor === suggested) form.executor = candidate
+  suggested = candidate
+}
+watch(() => form.role, suggestExecutor)
+watch(selectedWork, item => {
+  if (item && !form.estimate) form.estimate = String(item.hours)
+  suggestExecutor()
+})
 async function loadProjectContext(projectId: string) {
   if (!projectId) {
     projectStages.value = []
@@ -75,21 +80,19 @@ async function loadProjectContext(projectId: string) {
     return
   }
   const [stageRes, taskRes] = await Promise.allSettled([
-    crmFetch<{ pmId?: string | null; seoId?: string | null; roadmapStages?: { id: string; title: string }[] }>(`/api/projects/${projectId}`, { credentials: 'include' }),
+    crmFetch<{ pmId?: string | null; seoId?: string | null; roadmapStages?: WorkStage[] }>(`/api/projects/${projectId}`, { credentials: 'include' }),
     crmFetch<Array<{ id: string; title: string; parentId?: string | null }>>('/api/tasks', { query: { projectId }, credentials: 'include' })
   ])
   if (projectId !== form.project) return
   if (stageRes.status === 'fulfilled') {
     responsible.value = { pm: stageRes.value.pmId ?? '', seo: stageRes.value.seoId ?? '' }
-    const candidate = form.role === 'account_manager' ? responsible.value.pm
-      : form.role === 'seo_specialist' || form.role === 'seo-lead' ? responsible.value.seo : ''
-    if (!form.executor && candidate) form.executor = candidate
+
   } else {
     responsible.value = { pm: '', seo: '' }
   }
-  projectStages.value = stageRes.status === 'fulfilled'
-    ? (stageRes.value.roadmapStages ?? []).map(s => ({ value: s.id, label: s.title }))
-    : []
+  projectStages.value = stageRes.status === 'fulfilled' ? stageRes.value.roadmapStages ?? [] : []
+  if (form.roadmap && !selectedWork.value && !projectStages.value.some(stage => stage.id === form.roadmap)) form.roadmap = ''
+  suggestExecutor()
   projectTasks.value = taskRes.status === 'fulfilled'
     ? taskRes.value.filter(t => !t.parentId).map(t => ({ id: t.id, title: t.title }))
     : []
@@ -122,6 +125,7 @@ const watchers = computed(() => members.value.filter(member => member.role !== '
 watch(() => form.executor, (id) => { form.co = form.co.filter(person => person !== id) })
 
 async function submit() {
+  if (saving.value) return
   if (!form.title.trim()) {
     notify('Заполните название задачи', 'error')
     return
@@ -143,7 +147,8 @@ async function submit() {
         parentId: form.parent || undefined,
         planMonth: qMonth,
         categoryId: form.categoryId || undefined,
-        roadmapStageId: form.roadmap || undefined,
+        roadmapStageId: selectedWork.value ? undefined : form.roadmap || undefined,
+        roadmapItemId: selectedWork.value?.id,
         assigneeId: form.executor || undefined,
         collaboratorIds: form.co,
         watcherIds: form.watchers,
@@ -167,7 +172,7 @@ async function submit() {
 <template>
   <PageForm :back="{ to: '/tasks', label: 'Задачи' }" :crumbs="[{ label: 'Главная', to: '/' }, { label: 'Задачи', to: '/tasks' }, { label: 'Новая задача' }]">
     <template #actions>
-      <UButton type="submit" form="task-form">Создать</UButton>
+      <UButton type="submit" form="task-form" :loading="saving" :disabled="saving">Создать</UButton>
     </template>
 
     <div>
@@ -190,11 +195,9 @@ async function submit() {
             <UiField label="Пункт дорожной карты" opt="опционально" class="md:col-span-2">
               <select v-model="form.roadmap" name="roadmap_item" :class="FIELD">
                 <option value="">— Внеплановая (свободная задача) —</option>
-                <optgroup v-if="projectStages.length" label="Этапы выбранного проекта">
-                  <option v-for="s in projectStages" :key="s.value" :value="s.value">{{ s.label }}</option>
-                </optgroup>
-                <optgroup v-for="g in ROADMAP" :key="g.group" :label="g.group">
-                  <option v-for="o in g.items" :key="o.value" :value="o.value">{{ o.label }}</option>
+                <optgroup v-for="stage in projectStages" :key="stage.id" :label="stage.title">
+                  <option :value="stage.id">Задача этапа</option>
+                  <option v-for="item in stage.items" :key="item.id" :value="item.id">{{ item.title }}</option>
                 </optgroup>
               </select>
               <template #hint>

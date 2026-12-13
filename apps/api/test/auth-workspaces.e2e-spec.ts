@@ -1089,6 +1089,35 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
       .expect(({ body }) => expect(body.settings.projectId).toBe(''));
   });
 
+  it('retains registry settings by user and workspace and validates columns, filters and reset', async () => {
+    const tenant = await register('saved-views');
+    const other = await register('saved-views-other');
+    await invite(other, tenant.email, 'seo_specialist').expect(201);
+    await accept(mailbox.get(tenant.email)!, tenant.global).expect(201);
+    const secondSession = await enter(tenant.global, other.host);
+    const endpoint = '/api/preferences/registry/';
+    const settings = {
+      columns: ['select', 'name', 'deadline', 'project'], widths: { name: 240, deadline: 140 },
+      sort: { key: 'deadline', direction: 'asc' }, mode: 'list', pageSize: 20,
+      filters: { focus: 'exec', flag: 'overdue' }, presets: [{ name: 'Срочные', filters: { flag: 'overdue' } }],
+    };
+    await call('put', endpoint + 'tasks', tenant.workspace, tenant.host).send(settings).expect(200);
+    const newSession = await enter(tenant.global, tenant.host);
+    await call('get', endpoint + 'tasks', newSession, tenant.host).expect(200)
+      .expect(({ body }) => expect(body.settings).toEqual(settings));
+    await call('get', endpoint + 'tasks', secondSession, other.host).expect(200)
+      .expect(({ body }) => expect(body.settings).toEqual({}));
+    const { body: otherProject } = await call('post', '/api/projects', other.workspace, other.host).send({ name: 'Другой контур' }).expect(201);
+    await call('put', endpoint + 'tasks', newSession, tenant.host).send({ filters: { projectId: otherProject.id } }).expect(400);
+    await call('put', endpoint + 'tasks', newSession, tenant.host).send({ filters: { token: 'example' } }).expect(400);
+    await call('put', endpoint + 'tasks', newSession, tenant.host).send({ widths: { name: 2000 } }).expect(400);
+    await call('put', endpoint + 'projects', secondSession, other.host).send({ columns: ['name', 'fee'] }).expect(400);
+    await call('get', endpoint + 'projects', secondSession, other.host).expect(200).expect(({ body }) => expect(body.columns).not.toContain('fee'));
+    await call('get', endpoint + 'dashboard', newSession, tenant.host).expect(404);
+    await call('delete', endpoint + 'tasks', newSession, tenant.host).expect(200);
+    await call('get', endpoint + 'tasks', newSession, tenant.host).expect(200).expect(({ body }) => expect(body.settings).toEqual({}));
+  });
+
   it('keeps the internal plan unlimited and session lifetimes independent', async () => {
     delete process.env.CRM_DEPLOYMENT;
     process.env.CRM_REGISTRATION_PLAN = 'internal-test';

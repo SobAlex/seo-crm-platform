@@ -89,7 +89,11 @@ export class MembersController {
     assertCan(req.user, 'directory.view');
     const actorRole = accessRole(req.user.role);
     const showCost = can(actorRole, 'finance.cost.view');
-    const [rows, projectMembers, tasks] = await Promise.all([
+    const now = new Date();
+    const period = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+    const taskScope = taskViewWhere(req.user);
+    const [rows, projectMembers, tasks, time] = await Promise.all([
       this.prisma.companyMember.findMany({
         where: { companyId: req.user.companyId },
         orderBy: { createdAt: 'asc' },
@@ -101,10 +105,22 @@ export class MembersController {
         include: { project: { select: { id: true, name: true } } },
       }),
       this.prisma.task.findMany({
-        where: { ...taskViewWhere(req.user), assigneeId: { not: null } },
-        select: { assigneeId: true, lifecycleStatus: true, actualHours: true, plannedHours: true },
+        where: { ...taskScope, assigneeId: { not: null } },
+        select: { assigneeId: true, lifecycleStatus: true, planMonth: true, plannedHours: true },
+      }),
+      this.prisma.taskTimeLog.findMany({ where: { task: taskScope, loggedAt: { gte: period, lt: end } },
+        select: { userId: true, loggedAt: true, hours: true },
       }),
     ]);
+    const timeByMember = new Map<string, number[]>();
+    const weeks = Math.ceil(new Date(end.getTime() - 86_400_000).getUTCDate() / 7);
+    for (const row of time) {
+      if (!row.userId) continue;
+      const hours = timeByMember.get(row.userId) ?? Array<number>(weeks).fill(0);
+      hours[Math.floor((row.loggedAt.getUTCDate() - 1) / 7)] += Number(row.hours);
+      timeByMember.set(row.userId, hours);
+    }
+    const month = period.toISOString().slice(0, 7);
 
     return rows
       .filter((row) => (row.isActive && !row.blockedAt) || (includeInactive === '1' && canDeactivateRole(actorRole, row.role)))
@@ -115,9 +131,9 @@ export class MembersController {
         const myTasks = tasks.filter((t) => t.assigneeId === row.user.id);
         const activeCount = myTasks.filter((t) => t.lifecycleStatus !== TaskLifecycleStatus.DONE).length;
         const doneCount = myTasks.filter((t) => t.lifecycleStatus === TaskLifecycleStatus.DONE).length;
-        const spentHours = Math.round(
-          myTasks.reduce((sum, t) => sum + (Number(t.actualHours) || Number(t.plannedHours) || 0), 0),
-        );
+        const weeklyHours = (timeByMember.get(row.user.id) ?? Array<number>(weeks).fill(0)).map(hours => Math.round(hours * 100) / 100);
+        const spentHours = Math.round(weeklyHours.reduce((sum, hours) => sum + hours, 0) * 100) / 100;
+        const plannedHours = myTasks.filter(task => task.planMonth === month).reduce((sum, task) => sum + Number(task.plannedHours), 0);
         return {
           id: row.user.id,
           name: `${row.user.firstName} ${row.user.lastName}`.trim(),
@@ -129,14 +145,14 @@ export class MembersController {
           clientId: showCost ? row.portalCard?.id ?? null : undefined,
           department: row.department ?? (row.role === 'account_manager' || row.role === 'mgr_head' ? 'Аккаунтинг' : row.role === 'contractor' || row.role === 'client' ? '—' : 'SEO'),
           hourlyRate: showCost && row.hourlyRate != null ? Number(row.hourlyRate) : null,
-          monthlyHoursQuota: row.monthlyHoursQuota ?? (row.role === 'contractor' ? 80 : 160),
+          monthlyHoursQuota: row.monthlyHoursQuota,
           isActive: row.isActive && !row.blockedAt,
           accessState: accessState(row),
           projects,
           projectsCount: projects.length,
           activeTasksCount: activeCount,
           doneTasksCount: doneCount,
-          spentHours,
+          spentHours, plannedHours, weeklyHours,
         };
       });
   }
@@ -260,7 +276,7 @@ export class MembersController {
       });
       return {
         id: current.user.id, name: [current.user.firstName, current.user.lastName].join(' ').trim(),
-        role: updated.role, department: updated.department, monthlyHoursQuota: updated.monthlyHoursQuota ?? 160,
+        role: updated.role, department: updated.department, monthlyHoursQuota: updated.monthlyHoursQuota,
         hourlyRate: can(actor.role, 'finance.cost.view') && updated.hourlyRate !== null ? Number(updated.hourlyRate) : null,
         isActive: updated.isActive, accessState: state,
       };

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { registryBinding, useRegistryContext, useRegistryPreferences, useRegistryRows } from '~/composables/useRegistryPreferences'
 // reports.html → Сетка 1 (Registry): статусы отчётов и экспорт, фильтры проект / год / месяц / поиск, реестр, автосоздание черновиков.
 import ReportCreateModal from '~/components/reports/ReportCreateModal.vue'
 
@@ -55,6 +56,7 @@ const MONTH_NAME: Record<string, string> = { '01': 'Январь', '02': 'Фев
 const reports = ref<Report[]>([])
 const projects = ref<ApiProject[]>([])
 const loaded = ref(false)
+const listError = ref('')
 
 const BADGE: Record<Status, [string, string, string]> = {
   draft: ['bg-zinc-100 text-zinc-700', 'bg-zinc-400', 'Черновик'],
@@ -68,7 +70,16 @@ const view = ref('all')
 const target = ref('')
 const year = ref('all')
 const month = ref('all')
-const q = ref('')
+const q = ref(typeof useRoute().query.search === 'string' ? String(useRoute().query.search) : '')
+const columns = [{ key: 'name', label: 'Отчёт', required: true }, { key: 'period', label: 'Период и автор' },
+  { key: 'status', label: 'Статус' }, { key: 'actions', label: 'Действия' }]
+const preferences = useRegistryPreferences('reports', { columns, filters: {
+  status: registryBinding(view, 'status', value => ['all', 'draft', 'review', 'published', 'sent'].includes(value)),
+  projectId: registryBinding(target, 'projectId', value => !value || /^[a-z\d_-]{4,80}$/i.test(value)),
+  year: registryBinding(year, 'year', value => value === 'all' || /^(?!0000)\d{4}$/.test(value)),
+  month: registryBinding(month, 'month', value => value === 'all' || /^(0[1-9]|1[0-2])$/.test(value))
+} })
+const { visibleColumns, widths, sort, pageSize } = preferences
 
 const TARGET_OPTIONS = computed(() => [
   { value: '', label: 'Все проекты и клиенты' },
@@ -127,6 +138,8 @@ function mapReport(row: ApiReport): Report {
 }
 
 async function loadReports() {
+  loaded.value = false
+  listError.value = ''
   try {
     const [list, projectList] = await Promise.all([
       crmFetch<ApiReport[]>('/api/reports', { credentials: 'include' }),
@@ -135,9 +148,7 @@ async function loadReports() {
     reports.value = list.map(mapReport)
     projects.value = projectList
   } catch (error) {
-    reports.value = []
-    projects.value = []
-    notify(apiErrorMessage(error), 'error')
+    listError.value = apiErrorMessage(error)
   } finally {
     loaded.value = true
   }
@@ -155,6 +166,11 @@ const inScope = (r: Report) => {
 }
 const scoped = computed(() => reports.value.filter(inScope))
 const visible = computed(() => scoped.value.filter(r => view.value === 'all' || r.status === view.value))
+
+const { ordered, paged, page, pages, start } = useRegistryRows(visible, pageSize, sort,
+  (row, key) => key === 'period' ? row.m : key === 'status' ? BADGE[row.status][2] : row.title)
+
+useRegistryContext('reports', q, page, pages, loaded)
 
 const viewOptions = computed(() => ([
   { value: 'all', label: 'Все отчёты' },
@@ -192,7 +208,7 @@ async function exportRegistry() {
   try {
     const { default: writeExcel } = await import('write-excel-file')
     const header = ['Отчёт', 'Проект', 'Клиент', 'Период', 'Статус']
-    const rows = visible.value.map(report => [report.title, report.name, report.client, report.m, BADGE[report.status][2]])
+    const rows = ordered.value.map(report => [report.title, report.name, report.client, report.m, BADGE[report.status][2]])
     await writeExcel([header, ...rows].map(row => row.map(value => ({ type: String, value: value || '' }))), {
       fileName: 'seo-reports.xlsx', columns: [{ width: 40 }, { width: 32 }, { width: 30 }, { width: 18 }, { width: 22 }]
     })
@@ -254,47 +270,47 @@ const PILL = 'rounded-full h-8 px-3 text-xs font-medium'
     </template>
 
     <section class="bg-white rounded-2xl shadow-card overflow-hidden">
-      <div class="overflow-x-auto w-full">
+      <div class="px-4 pt-3"><UiRegistryOptions :preferences="preferences" resize filter-presets /></div>
+      <p v-if="listError" role="alert" class="px-4 py-3 text-sm text-red-700">{{ listError }} <UButton variant="link" @click="loadReports">Повторить</UButton></p>
+      <p v-else-if="!loaded" role="status" class="px-4 py-3 text-sm text-zinc-600">Загружаем отчёты…</p>
+      <div v-else class="overflow-x-auto w-full">
         <table class="w-full block md:table">
-          <thead class="hidden md:table-header-group">
-            <tr class="border-b border-black/[0.04] text-[11px] font-medium text-zinc-400 uppercase tracking-wider bg-zinc-50/50">
-              <th class="text-left py-3 px-4 lg:px-6">Проект и клиент</th>
-              <th class="text-left py-3 px-4">Период и автор</th>
-              <th class="text-left py-3 px-4">Статус отчёта</th>
-              <th class="text-right py-3 px-4 lg:px-6">Действия</th>
-            </tr>
-          </thead>
+          <UiRegistryHeader :columns="columns" :order="visibleColumns" :sortable="['name', 'period', 'status']"
+            :widths="widths" :sort="sort" @sort="preferences.changeSort" />
           <tbody class="divide-y divide-black/[0.04] block md:table-row-group">
             <tr
-              v-for="r in visible"
+              v-for="r in paged"
               :key="r.id"
               class="hover:bg-zinc-50/50 transition grid grid-cols-2 gap-x-4 gap-y-3 p-4 md:p-0 md:table-row align-top"
             >
-              <td data-label="Проект и клиент" class="md:px-4 lg:px-6 md:py-3 lg:py-4 col-span-2 md:col-span-1 min-w-0 before:block before:text-[11px] before:text-zinc-500 before:mb-0.5 before:content-[attr(data-label)] md:before:hidden">
-                <NuxtLink :to="`/projects/${r.p}`" class="text-sm font-semibold text-zinc-900 hover:underline">{{ r.name }}</NuxtLink>
-                <div class="text-xs text-zinc-400 mt-0.5">Клиент: {{ r.client || '—' }}</div>
-              </td>
-              <td data-label="Период и автор" :class="TD">
-                <span class="text-sm font-medium text-zinc-800">{{ monthLabel(r.m) }}</span>
-                <div class="text-xs text-zinc-400 mt-0.5">составил: {{ r.by }}</div>
-              </td>
-              <td data-label="Статус отчёта" :class="TD">
-                <SharedStatusBadge :label="BADGE[r.status][2]" :badge-class="BADGE[r.status][0]" />
-                <div v-if="r.status === 'sent'" class="text-xs text-zinc-500 mt-0.5">отправлен {{ r.sent || '—' }}<template v-if="r.sentTo"> · {{ r.sentTo }}</template></div>
-                <div v-else-if="r.note" class="text-xs mt-0.5" :class="r.late ? 'text-red-600' : 'text-zinc-500'">{{ r.note }}</div>
-              </td>
-              <td data-label="Действия" class="md:px-4 lg:px-6 md:py-3 lg:py-4 col-span-2 md:col-span-1 md:text-right before:block before:text-[11px] before:text-zinc-500 before:mb-0.5 before:content-[attr(data-label)] md:before:hidden">
-                <div class="inline-flex items-center justify-end gap-2 flex-wrap">
-                  <UButton :to="`/reports/${r.id}`" color="white" :class="PILL">Открыть отчёт</UButton>
-                  <UButton v-if="r.token && r.status === 'sent'" :to="`/public/reports/${r.token}`" target="_blank" rel="noopener noreferrer" color="white" :class="PILL">Историческая версия</UButton>
-                  <UButton v-if="r.status === 'draft' && can('report.draft')" color="white" :class="PILL" @click="submitReport(r)">На проверку</UButton>
-                </div>
-              </td>
+              <template v-for="key in visibleColumns" :key="key">
+                <td v-if="key === 'name'" data-label="Проект и клиент" class="md:px-4 lg:px-6 md:py-3 lg:py-4 col-span-2 md:col-span-1 min-w-0 before:block before:text-[11px] before:text-zinc-500 before:mb-0.5 before:content-[attr(data-label)] md:before:hidden">
+                  <NuxtLink :to="`/reports/${r.id}`" class="break-words text-sm font-semibold text-zinc-900 hover:underline">{{ r.title }}</NuxtLink>
+                  <p class="text-xs text-zinc-600">{{ r.name }}</p>
+                  <div class="text-xs text-zinc-400 mt-0.5">Клиент: {{ r.client || '—' }}</div>
+                </td>
+                <td v-else-if="key === 'period'" data-label="Период и автор" :class="TD">
+                  <span class="text-sm font-medium text-zinc-800">{{ monthLabel(r.m) }}</span>
+                  <div class="text-xs text-zinc-400 mt-0.5">составил: {{ r.by }}</div>
+                </td>
+                <td v-else-if="key === 'status'" data-label="Статус отчёта" :class="TD">
+                  <SharedStatusBadge :label="BADGE[r.status][2]" :badge-class="BADGE[r.status][0]" />
+                  <div v-if="r.status === 'sent'" class="text-xs text-zinc-500 mt-0.5">отправлен {{ r.sent || '—' }}<template v-if="r.sentTo"> · {{ r.sentTo }}</template></div>
+                  <div v-else-if="r.note" class="text-xs mt-0.5" :class="r.late ? 'text-red-600' : 'text-zinc-500'">{{ r.note }}</div>
+                </td>
+                <td v-else-if="key === 'actions'" data-label="Действия" class="md:px-4 lg:px-6 md:py-3 lg:py-4 col-span-2 md:col-span-1 md:text-right before:block before:text-[11px] before:text-zinc-500 before:mb-0.5 before:content-[attr(data-label)] md:before:hidden">
+                  <div class="inline-flex items-center justify-end gap-2 flex-wrap">
+                    <UButton :to="`/reports/${r.id}`" color="white" :class="PILL">Открыть отчёт</UButton>
+                    <UButton v-if="r.token && r.status === 'sent'" :to="`/public/reports/${r.token}`" target="_blank" rel="noopener noreferrer" color="white" :class="PILL">Историческая версия</UButton>
+                    <UButton v-if="r.status === 'draft' && can('report.draft')" color="white" :class="PILL" @click="submitReport(r)">На проверку</UButton>
+                  </div>
+                </td>
+              </template>
             </tr>
           </tbody>
         </table>
       </div>
-      <div v-if="loaded && !visible.length" class="px-4 lg:px-6 py-14 text-center">
+      <div v-if="loaded && !listError && !visible.length" class="px-4 lg:px-6 py-14 text-center">
         <div class="mx-auto w-12 h-12 rounded-2xl bg-zinc-100 text-zinc-400 flex items-center justify-center mb-3">
           <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M21 21l-4.35-4.35M10.5 18a7.5 7.5 0 100-15 7.5 7.5 0 000 15z" /></svg>
         </div>
@@ -302,6 +318,7 @@ const PILL = 'rounded-full h-8 px-3 text-xs font-medium'
         <p class="text-xs text-zinc-500 mt-1">Попробуйте изменить параметры поиска или сбросить фильтры</p>
         <UButton color="gray" variant="ghost" size="xs" class="mt-4 bg-zinc-100 hover:bg-zinc-200 text-zinc-700" @click="resetFilters">Сбросить фильтры</UButton>
       </div>
+      <UiRegistryPager v-model:page="page" v-model:size="pageSize" :count="paged.length" :total="visible.length" :start="start" :pages="pages" />
     </section>
 
     <ReportCreateModal v-model="createOpen" @created="onCreated" />

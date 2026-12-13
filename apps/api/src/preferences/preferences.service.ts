@@ -16,10 +16,12 @@ export class PreferencesService {
     return row?.settings;
   }
 
-  async save(actor: AuthPayload, screen: string, settings: Prisma.InputJsonObject) {
+  async save(actor: AuthPayload, screen: string, input: Prisma.InputJsonObject
+    | ((actor: AuthPayload, tx: Prisma.TransactionClient) => Promise<Prisma.InputJsonObject>)) {
     return this.prisma.$transaction(async tx => {
       await lockCompany(tx, actor.companyId);
       const live = await currentActor(tx, actor);
+      const settings = typeof input === 'function' ? await input(live, tx) : input;
       const key = { companyId: live.companyId, userId: live.sub, screen };
       const row = await tx.userWorkspacePreference.upsert({ where: { companyId_userId_screen: key },
         update: { settings }, create: { ...key, settings }, select: { settings: true },
