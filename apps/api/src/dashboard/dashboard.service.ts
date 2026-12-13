@@ -20,7 +20,9 @@ export interface Row { id: string; title: string; detail?: string; href?: string
 interface Widget { count: number | null; items: Row[]; error?: boolean; href?: string }
 const choices = (items: Row[]): Widget => ({ count: items.length, items: items.slice(0, 12) });
 const active = { status: 'ACTIVE' as const, trashedAt: null, archivedAt: null };
-const contractorWidgets = new Set( DEFAULT_WIDGETS.contractor );
+const contractorWidgets = new Set(DEFAULT_WIDGETS.contractor);
+const TEAMS = { seo: ['seo_head', 'seo_specialist'], managers: ['mgr_head', 'account_manager'] };
+const isTeam = (value: unknown): value is keyof typeof TEAMS => value === 'seo' || value === 'managers';
 
 @Injectable()
 export class DashboardService {
@@ -41,18 +43,29 @@ export class DashboardService {
       : DEFAULT_WIDGETS[accessRole(actor.role)].filter(key => allowed.includes(key));
     return { widgets: [...new Set(widgets)], month: metricMonth(typeof stored.month === 'string' ? stored.month : undefined),
       projectId: typeof stored.projectId === 'string' ? stored.projectId : '', userId: typeof stored.userId === 'string' ? stored.userId : '',
+      team: stored.team === '' || isTeam(stored.team) ? stored.team
+        : actor.role === 'seo_head' ? 'seo' as const : actor.role === 'mgr_head' ? 'managers' as const : '' as const,
       scope: stored.scope === 'mine' ? 'mine' as const : 'all' as const,
     };
   }
 
   async save(actor: AuthPayload, dto: DashboardSettingsDto) {
     assertCan(actor, 'task.view');
-    const allowed = this.allowed(actor);
-    if (dto.widgets.some(key => !allowed.includes(key))) throw new BadRequestException('Выбран недоступный виджет');
     const saved = { widgets: [...new Set(dto.widgets)], month: metricMonth(dto.month),
-      projectId: dto.projectId || '', userId: dto.userId || '', scope: dto.scope ?? 'all',
+      projectId: dto.projectId || '', userId: dto.userId || '', team: dto.team ?? '', scope: dto.scope ?? 'all',
     };
-    await this.preferences.save(actor, 'dashboard', saved);
+    await this.preferences.save(actor, 'dashboard', async (live, tx) => {
+      const allowed = this.allowed(live);
+      if (dto.widgets.some(key => !allowed.includes(key))) throw new BadRequestException('Выбран недоступный виджет');
+      if (saved.projectId && (scopeFor(live, 'project.view') === 'deny' || !await tx.project.findFirst({
+        where: { ...projectWhere(live, 'project.view', saved.scope === 'mine'), ...active, id: saved.projectId }, select: { id: true },
+      }))) throw new NotFoundException('Проект недоступен');
+      if ((saved.userId || saved.team) && scopeFor(live, 'project.view') !== 'workspace') throw new NotFoundException('Фильтр команды недоступен');
+      if (saved.userId && !await tx.companyMember.findFirst({ where: { companyId: live.companyId, userId: saved.userId,
+        role: { not: 'client' }, isActive: true, blockedAt: null, user: { blockedAt: null } }, select: { id: true },
+      })) throw new NotFoundException('Сотрудник недоступен');
+      return saved;
+    });
     return saved;
   }
 
@@ -62,7 +75,7 @@ export class DashboardService {
     return this.settings(actor);
   }
 
-  async data(actor: AuthPayload, override: { month?: string; projectId?: string; userId?: string; scope?: string }) {
+  async data(actor: AuthPayload, override: { month?: string; projectId?: string; userId?: string; scope?: string; team?: string }) {
     assertCan(actor, 'task.view');
     const saved = await this.settings(actor);
     const month = metricMonth(override.month ?? saved.month);
@@ -70,10 +83,12 @@ export class DashboardService {
     const until = nextMonth(month);
     const role = accessRole(actor.role);
     const external = role === 'contractor';
+    const workspace = !external && scopeFor(actor, 'project.view') === 'workspace';
+    const team = workspace ? (override.team === '' || isTeam(override.team) ? override.team : saved.team) : '';
     const selected = { month, projectId: external ? '' : override.projectId ?? saved.projectId,
       userId: external ? '' : override.userId ?? saved.userId, scope: override.scope === 'mine' || !override.scope && saved.scope === 'mine' ? 'mine' : 'all',
+      team,
     };
-    const workspace = !external && scopeFor(actor, 'project.view') === 'workspace';
     const [projectOptions, members] = await Promise.all([
       external ? [] as { id: string; name: string; clientId: string | null }[] : this.prisma.project.findMany({ where: { ...projectWhere(actor, 'project.view', selected.scope === 'mine'), ...active },
         select: { id: true, name: true, clientId: true }, orderBy: { name: 'asc' },
@@ -81,7 +96,7 @@ export class DashboardService {
       workspace ? this.prisma.companyMember.findMany({ where: { companyId: actor.companyId, isActive: true, blockedAt: null,
         role: { not: 'client' }, user: { blockedAt: null } }, select: { userId: true, monthlyHoursQuota: true,
           role: true, user: { select: { firstName: true, lastName: true } } }, orderBy: { user: { lastName: 'asc' } },
-      }) : [] as { userId: string; monthlyHoursQuota: number | null; user: { firstName: string | null; lastName: string | null } }[],
+      }) : [] as { userId: string; role: string; monthlyHoursQuota: number | null; user: { firstName: string; lastName: string } }[],
     ]);
     if (selected.projectId && !projectOptions.some(row => row.id === selected.projectId)) {
       if (override.projectId) throw new NotFoundException('Проект недоступен');
@@ -105,6 +120,7 @@ export class DashboardService {
       lifecycleStatus: true, reviewComment: true, planMonth: true, plannedHours: true,
       primaryMembership: { select: { isActive: true, blockedAt: true, user: { select: { blockedAt: true } } } },
       assignees: { select: { userId: true, role: true } },
+      project: { select: { members: { where: { userId: actor.sub, projectRole: { not: 'GUEST' } }, select: { id: true } } } },
     } as const;
     type TaskRow = Prisma.TaskGetPayload<{ select: typeof taskFields }>;
     const tasks: Promise<TaskRow[]> = needsTasks ? this.prisma.task.findMany({ where: { AND: [tasksWhere, {
@@ -115,8 +131,9 @@ export class DashboardService {
     const taskUrl = (id: string) => external ? '/tasks/assigned?task=' + id : '/tasks/' + id;
     const taskRow = (task: Awaited<typeof tasks>[number]): Row => ({ id: task.id, title: task.title, href: taskUrl(task.id),
       detail: [names.get(task.projectId), task.deadline?.toISOString().slice(0, 10)].filter(Boolean).join(' · '),
-      review: task.lifecycleStatus === 'ON_REVIEW' && can(role, 'task.review', {
+      review: task.lifecycleStatus === 'ON_REVIEW' && (workspace || task.project.members.length > 0) && can(role, 'task.review', {
         isSetter: task.reporterId === actor.sub,
+        isAssignee: task.assigneeId === actor.sub || task.assignees.some(row => row.userId === actor.sub && row.role === 'COLLABORATOR'),
       }),
     });
     const open = (task: Awaited<typeof tasks>[number]) => task.lifecycleStatus !== 'DONE';
@@ -184,7 +201,7 @@ export class DashboardService {
         task: { companyId: actor.companyId, projectId: { in: projectIds } },
       }, _sum: { hours: true } });
       const work = await tasks;
-      return choices(members.filter(row => !selected.userId || row.userId === selected.userId).map(row => {
+      return choices(members.filter(row => (!selected.userId || row.userId === selected.userId) && (!team || TEAMS[team].includes(row.role))).map(row => {
         const planned = work.filter(task => task.assigneeId === row.userId && task.planMonth === month).reduce((sum, task) => sum + Number(task.plannedHours), 0);
         const spent = Number(logs.find(log => log.userId === row.userId)?._sum.hours ?? 0);
         const norm = row.monthlyHoursQuota;
@@ -214,9 +231,13 @@ export class DashboardService {
     };
     compute.reports = async () => {
       const drafts = await this.prisma.report.findMany({ where: { ...reportWhere(actor, 'report.view'), projectId: { in: projectIds }, month,
-        OR: [{ status: { in: ['DRAFT', 'ON_REVIEW'] } }, { status: 'PUBLISHED', publications: { none: { deliveries: { some: { status: 'ACCEPTED' } } } } }],
-      }, select: { id: true, title: true, projectId: true, status: true } });
-      return choices(drafts.map(row => ({ id: row.id, title: row.title, href: '/reports/' + row.id,
+        status: { in: ['DRAFT', 'ON_REVIEW', 'PUBLISHED'] },
+      }, select: { id: true, title: true, projectId: true, status: true,
+        publications: { orderBy: { version: 'desc' }, take: 1, select: {
+          deliveries: { where: { status: { in: ['ACCEPTED', 'DELIVERED'] } }, take: 1, select: { id: true } },
+        } },
+      } });
+      return choices(drafts.filter(row => row.status !== 'PUBLISHED' || !row.publications[0]?.deliveries.length).map(row => ({ id: row.id, title: row.title, href: '/reports/' + row.id,
         detail: [names.get(row.projectId), row.status === 'PUBLISHED' ? 'Ожидает отправки' : row.status === 'ON_REVIEW' ? 'На проверке' : 'Черновик'].filter(Boolean).join(' · ') })));
     };
     compute.approvals = async () => choices((await approvals).map(row => ({ id: row.id, title: row.title,

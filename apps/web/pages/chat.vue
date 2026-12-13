@@ -33,6 +33,7 @@ const messages = ref<ChatFeedMessage[]>([])
 const historyCursor = ref<string | null>(null)
 const nextOlder = ref<string | null>(null)
 const unsent = shallowRef<{ roomId: string; draft: CommentDraft } | null>(null)
+const sending = ref(false)
 const { confirm } = useConfirm()
 const messagesLoading = ref(false)
 const messageError = ref('')
@@ -207,7 +208,8 @@ async function updateGroup() {
 
 async function sendChatMessage(d: CommentDraft) {
   const roomId = activeRoomId.value
-  if (!roomId) return
+  if (!roomId || sending.value) return
+  sending.value = true
   try {
     const saved = await sendRoomMessage(roomId, d)
     if (!saved) return
@@ -219,7 +221,7 @@ async function sendChatMessage(d: CommentDraft) {
   } catch (error) {
     unsent.value = { roomId, draft: d }
     notify(apiErrorMessage(error), 'error')
-  }
+  } finally { sending.value = false }
 }
 
 async function removeMessage(id: string) {
@@ -408,14 +410,15 @@ onBeforeUnmount(() => {
             </ul>
           </div>
 
-          <div v-if="unsent?.roomId === activeRoomId" class="flex items-center gap-2 px-4 py-2 text-sm text-red-700">
+          <div v-if="unsent?.roomId === activeRoomId" role="alert" class="flex items-center gap-2 px-4 py-2 text-sm text-red-700">
             Сообщение не отправлено
-            <UButton color="white" size="xs" @click="sendChatMessage(unsent.draft)">Повторить</UButton>
+            <UButton color="white" size="xs" :loading="sending" @click="sendChatMessage(unsent.draft)">Повторить</UButton>
           </div>
           <CommonRichComposer
-            :can-write="true"
+            :can-write="!sending && unsent?.roomId !== activeRoomId"
             :show-report-toggle="false"
             :show-time="false"
+            :submit-on-enter="true"
             placeholder="Написать сообщение… Скриншот через ⌘V / Ctrl+V"
             @send="sendChatMessage"
           />

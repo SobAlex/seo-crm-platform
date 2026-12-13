@@ -87,6 +87,11 @@ export class ProjectsController {
     return this.projects.addMember(req.user, id, dto);
   }
 
+  @Get(':id/members/history')
+  history(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Query('before') before?: string) {
+    return this.projects.teamHistory(req.user, id, before);
+  }
+
   @Patch(':id/members/:userId')
   patchMemberRole(
     @Req() req: { user: AuthPayload },

@@ -1,4 +1,5 @@
-import { createError, getRequestIP, sendStream, setResponseHeader, type H3Event } from 'h3'
+import { createError, getRequestHeader, getRequestIP, sendStream, setResponseHeader, type H3Event } from 'h3'
+import { resolveRateSource } from './rate-source'
 
 export function apiOrigin() {
   return useRuntimeConfig().apiBase
@@ -10,7 +11,8 @@ export function bffHeaders(event: H3Event): HeadersInit {
   const headers: Record<string, string> = {
     'x-crm-bff': secret,
     'x-crm-host': requestHost(event),
-    'x-crm-rate-source': getRequestIP(event, { xForwardedFor: false }) || 'local'
+    'x-crm-rate-source': resolveRateSource(getRequestIP(event, { xForwardedFor: false }),
+      getRequestHeader(event, 'x-crm-client-ip'), process.env.CRM_TRUSTED_PROXY_IPS)
   }
   const session = readSessionCookie(event)
   if (session) headers['x-crm-session'] = session

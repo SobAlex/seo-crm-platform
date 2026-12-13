@@ -182,7 +182,7 @@ export class ReportPublicationsService implements OnModuleInit, OnModuleDestroy 
     const link = await this.prisma.reportPublicationLink.findFirst({
       where: { tokenDigest: digest(token), revokedAt: null, expiresAt: { gt: new Date() }, publication: {
         report: { archivedAt: null, trashedAt: null, ...(companyId && { companyId }),
-          company: { archivedAt: null }, project: { trashedAt: null },
+          company: { archivedAt: null }, project: { trashedAt: null, archivedAt: null, status: { not: 'ARCHIVED' } },
         },
       } },
       include: { publication: { select: { id: true, content: true } } },
@@ -197,12 +197,14 @@ export class ReportPublicationsService implements OnModuleInit, OnModuleDestroy 
 
   async portalList(actor: AuthPayload) {
     const rows = await this.prisma.reportPublication.findMany({ where: this.portalWhere(actor),
-      orderBy: [{ publishedAt: 'desc' }, { id: 'asc' }], select: { id: true, content: true, pdfRef: true, response: { select: responseSelect } },
+      orderBy: [{ publishedAt: 'desc' }, { id: 'asc' }], select: { id: true, content: true, pdfRef: true, response: { select: responseSelect },
+        report: { select: { projectId: true } },
+      },
     });
     return rows.flatMap((row) => {
       if (!row.content || Array.isArray(row.content) || typeof row.content !== 'object' || row.content.kind !== 'report-v1') return [];
       const report = document(row.content);
-      return [{ id: row.id, ...publicReportDocument(report), ...responseFields(row.response), pdfAvailable: Boolean(row.pdfRef) }];
+      return [{ id: row.id, projectId: row.report.projectId, ...publicReportDocument(report), ...responseFields(row.response), pdfAvailable: Boolean(row.pdfRef) }];
     });
   }
 
@@ -273,7 +275,8 @@ export class ReportPublicationsService implements OnModuleInit, OnModuleDestroy 
   async publicPdf(token: string) {
     if (!tokenPattern.test(token)) throw new NotFoundException('Отчёт не найден');
     const row = await this.prisma.reportPublicationPdf.findFirst({ where: { publication: {
-      report: { archivedAt: null, trashedAt: null, company: { archivedAt: null }, project: { trashedAt: null } },
+      report: { archivedAt: null, trashedAt: null, company: { archivedAt: null },
+        project: { trashedAt: null, archivedAt: null, status: { not: 'ARCHIVED' } } },
       links: { some: { tokenDigest: digest(token), revokedAt: null, expiresAt: { gt: new Date() } } },
     } }, select: { bytes: true } });
     if (!row) throw new NotFoundException('Отчёт не найден');

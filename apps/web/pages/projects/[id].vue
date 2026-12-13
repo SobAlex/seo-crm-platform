@@ -479,6 +479,7 @@ interface TeamViewRow {
 const team = ref<TeamViewRow[]>([])
 const teamForTask = computed(() => [...new Map(team.value.filter(member => member.isActive)
   .map(member => [member.userId, member])).values()])
+const teamRevision = ref(0)
 const responsibleUsers = ref({ pm: '', seo: '' })
 
 async function loadProject() {
@@ -515,6 +516,7 @@ async function loadProject() {
     spentHoursTotal.value = row.spentHoursTotal ?? 0
     finances.value = row.finances ?? null
 
+    teamRevision.value += 1
     team.value = (row.members ?? []).map(m => {
       const label = PROJECT_ROLE_LABEL[m.projectRole] ?? m.projectRole
       return {
@@ -798,7 +800,6 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
         <h2 class="text-2xl lg:text-3xl font-semibold tracking-tight">{{ projectTitle }}</h2>
         <p class="text-sm text-zinc-500 mt-1">{{ projectSite }} · Старт {{ projectStart }}<span v-if="projectStatus === 'ARCHIVED'" class="ml-2 text-amber-700 font-medium">· В архиве</span></p>
         <div class="flex flex-wrap gap-2 mt-3">
-          <NuxtLink to="/audit" class="px-3.5 py-1.5 rounded-full bg-white border border-zinc-200 text-sm font-medium hover:bg-zinc-50 transition">ИИ-аудит</NuxtLink>
           <AccessGate :allowed="canBrief" :tip="TIP_TEAM">
             <NuxtLink
               :to="clientId ? `/brief?client=${clientId}` : '/brief'"
@@ -1106,6 +1107,7 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
             </AccessGate>
           </li>
         </ul>
+        <ProjectTeamHistory v-if="projectId" :project-id="projectId" :revision="teamRevision" />
       </section>
 
       <section v-if="can('finance.fee.view')" class="bg-white rounded-2xl shadow-card p-5">

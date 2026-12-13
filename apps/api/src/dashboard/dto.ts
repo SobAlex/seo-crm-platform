@@ -20,6 +20,10 @@ export class DashboardSettingsDto {
   userId?: string;
 
   @IsOptional()
+  @IsIn(['', 'seo', 'managers'])
+  team?: '' | 'seo' | 'managers';
+
+  @IsOptional()
   @IsIn(['mine', 'all'])
   scope?: 'mine' | 'all';
 }

@@ -523,6 +523,12 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
       member.userId === tenant.userId && member.projectRole === 'PM');
     await call('delete', membersPath + '/' + oldManager.id, tenant.workspace, tenant.host).expect(200);
     expect(await load()).toMatchObject({ pmId: manager.id, seoId: tenant.userId });
+    await call('get', membersPath + '/history', session, tenant.host).expect(200).expect(({ body }) => {
+      expect(body.items.map((entry: { action: string }) => entry.action))
+        .toEqual(expect.arrayContaining(['project.team.primary', 'project.team.added', 'project.team.removed']));
+      expect(body.items[0]).toMatchObject({ action: 'project.team.removed', role: 'PM' });
+    });
+    await call('get', membersPath + '/history', b.workspace, b.host).expect(404);
     expect(await prisma.activityLog.count({
       where: { projectId: project.id, entityId: oldManager.id, action: 'project.team.removed' },
     })).toBe(1);
@@ -636,6 +642,14 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
     });
     const { body: taskView } = await call('get', path + '?month=' + month + '&taskId=' + task.id, tenant.workspace, tenant.host).expect(200);
     expect(taskView.expenses.map(({ id }: { id: string }) => id)).toEqual([results[0].body.id]);
+    await call('get', '/api/projects?kpiMonth=' + month, tenant.workspace, tenant.host).expect(200)
+      .expect(({ body }) => expect(body[0].metrics.hours).toEqual({ spent: 18, limit: 30 }));
+    await call('get', '/api/projects/' + project.id + '/kpi?month=' + month, tenant.workspace, tenant.host).expect(200)
+      .expect(({ body }) => expect(body.hours).toEqual({ spent: 18, limit: 30, pct: 60 }));
+    await call('put', '/api/dashboard/settings', tenant.workspace, tenant.host)
+      .send({ widgets: ['budget'], month, projectId: project.id }).expect(200);
+    await call('get', '/api/dashboard', tenant.workspace, tenant.host).expect(200)
+      .expect(({ body }) => expect(body.widgets[0].items[0].detail).toContain('Доступно 30.00 ч · Остаток 12.00 ч'));
 
     await call('put', '/api/projects/' + project.id, tenant.workspace, tenant.host)
       .send({ name: 'Бюджетный проект', budgetMonthly: 80000, ratePerHour: 2000 }).expect(200);
@@ -860,6 +874,12 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
     await call('delete', publication(first.id) + '/links/' + link.id, tenant.workspace, tenant.host).expect(200);
     await call('get', publicPath).expect(404);
     await call('get', publicPath + '/pdf').expect(404);
+    const { body: liveLink } = await call('post', publication(second.id) + '/links', tenant.workspace, tenant.host).expect(201);
+    const archivedPath = '/api' + new URL(liveLink.url).pathname;
+    await call('get', archivedPath).expect(200);
+    await call('post', '/api/projects/' + project.id + '/archive', tenant.workspace, tenant.host).expect(201);
+    await call('get', archivedPath).expect(404);
+    await call('get', archivedPath + '/pdf').expect(404);
     expect(await prisma.reportPublication.count({ where: { reportId: report.id } })).toBe(2);
   });
 
@@ -892,7 +912,7 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
     await reply(actual, 'REJECTED', 'Уточните метрики').expect(201);
     await reply(actual, 'APPROVED').expect(409);
     await portal('get', '/api/portal/publications').expect(200)
-      .expect(({ body }) => expect(body[0]).toMatchObject({ id: publication.id, clientResponse: 'REJECTED' }));
+      .expect(({ body }) => expect(body[0]).toMatchObject({ id: publication.id, projectId: project.id, clientResponse: 'REJECTED' }));
     expect(await prisma.notification.count({ where: { companyId: tenant.id, userId: tenant.userId, eventKey: 'report:client:' + publication.id } })).toBe(1);
     const { body: task } = await staff('post', '/api/tasks').send({ projectId: project.id, title: 'Результат', assigneeId: tenant.userId }).expect(201);
     for (const action of ['start', 'submit']) await staff('post', '/api/tasks/' + task.id + '/transition').send({ action }).expect(201);
@@ -1116,6 +1136,59 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
     await call('get', endpoint + 'dashboard', newSession, tenant.host).expect(404);
     await call('delete', endpoint + 'tasks', newSession, tenant.host).expect(200);
     await call('get', endpoint + 'tasks', newSession, tenant.host).expect(200).expect(({ body }) => expect(body.settings).toEqual({}));
+  });
+
+  it('enforces corporate and object scope across all seven roles', async () => {
+    const tenant = await register('stage-seven-matrix');
+    const foreign = await register('stage-seven-matrix-foreign');
+    const owner = (method: Parameters<typeof call>[0], path: string) => call(method, path, tenant.workspace, tenant.host);
+    const { body: client } = await owner('post', '/api/clients')
+      .send({ name: 'Карточка приёмки', contactPerson: 'Контакт', email: email('matrix-card') }).expect(201);
+    const { body: project } = await owner('post', '/api/projects')
+      .send({ name: 'Объект матрицы', clientId: client.id }).expect(201);
+    const { body: hidden } = await owner('post', '/api/projects').send({ name: 'Другой проект' }).expect(201);
+    const { body: task } = await owner('post', '/api/tasks').send({ title: 'Задача матрицы', projectId: project.id }).expect(201);
+    const path = '/api/projects/' + project.id;
+    const outsiderProject = (await call('post', '/api/projects', foreign.workspace, foreign.host).send({ name: 'Чужая компания' }).expect(201)).body.id;
+    const contexts: Record<string, { token: string; userId: string }> = { owner: { token: tenant.workspace, userId: tenant.userId } };
+    for (const role of ['seo_head', 'mgr_head', 'seo_specialist', 'account_manager', 'contractor', 'client'] as const) {
+      const address = email('matrix-' + role.replace('_', '-'));
+      await invite(tenant, address, role, role === 'client' ? client.id : undefined).expect(201);
+      const { body } = await accept(mailbox.get(address)!).expect(201);
+      const token = await enter(body.sessionToken, tenant.host);
+      const profile = (await call('get', '/api/auth/me', token, tenant.host).expect(200)).body;
+      expect(profile.role).toBe(role);
+      contexts[role] = { token, userId: profile.id };
+    }
+    await owner('post', path + '/members').send({ userId: contexts.seo_specialist.userId, projectRole: 'GUEST' }).expect(201);
+    await owner('post', path + '/members').send({ userId: contexts.account_manager.userId, projectRole: 'PM' }).expect(201);
+    await owner('put', '/api/tasks/' + task.id).send({ assigneeId: contexts.contractor.userId }).expect(200);
+    for (const [role, { token }] of Object.entries(contexts)) {
+      const get = (target: string) => call('get', target, token, tenant.host);
+      const staff = !['contractor', 'client'].includes(role);
+      const lead = ['owner', 'seo_head', 'mgr_head'].includes(role);
+      await get(path).expect(staff ? 200 : 403);
+      await get('/api/projects/' + hidden.id).expect(lead ? 200 : staff ? 404 : 403);
+      await get('/api/projects/' + outsiderProject).expect(staff ? 404 : 403);
+      await get('/api/dashboard').expect(role === 'client' ? 403 : 200);
+      await get('/api/portal').expect(role === 'client' ? 200 : 403);
+      await get('/api/tasks/' + task.id).expect(staff ? 200 : 403);
+      await get('/api/chat/rooms').expect(staff ? 200 : 403);
+    }
+    const guest = contexts.seo_specialist.token;
+    await call('put', path, guest, tenant.host).send({ name: 'Гостевое изменение' }).expect(404);
+    await call('post', '/api/tasks', guest, tenant.host).send({ title: 'Гостевая задача', projectId: project.id }).expect(404);
+    await call('post', '/api/tasks/' + task.id + '/comments', guest, tenant.host).send({ text: 'Гостевой комментарий' }).expect(403);
+    await owner('put', '/api/dashboard/settings').send({ widgets: ['teamLoad'], team: 'seo' }).expect(200);
+    await owner('get', '/api/dashboard').expect(200).expect(({ body }) => {
+      const team = body.widgets[0].items.map((entry: { id: string }) => entry.id).sort();
+      expect(team).toEqual([contexts.seo_head.userId, contexts.seo_specialist.userId].sort());
+    });
+    await owner('put', '/api/dashboard/settings').send({ widgets: ['activeProjects'], projectId: outsiderProject }).expect(404);
+    await call('put', '/api/dashboard/settings', guest, tenant.host).send({ widgets: ['myTasks'], team: 'managers' }).expect(404);
+    await call('get', '/api/tasks/assigned/' + task.id, contexts.contractor.token, tenant.host).expect(200);
+    await owner('put', '/api/tasks/' + task.id).send({ assigneeId: null }).expect(200);
+    await call('get', '/api/tasks/assigned/' + task.id, contexts.contractor.token, tenant.host).expect(404);
   });
 
   it('keeps the internal plan unlimited and session lifetimes independent', async () => {

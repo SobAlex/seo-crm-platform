@@ -606,13 +606,27 @@ function startEditing() {
   isEditing.value = true
 }
 
-function cancelEditing() {
+const { confirm: confirmUnsavedTask } = useConfirm()
+function hasUnsavedTaskEdit() {
+  return isEditing.value && (taskEdit.title !== remoteTitle.value || taskEdit.description !== taskMeta.description ||
+    taskEdit.categoryId !== taskMeta.categoryId || taskEdit.roadmapStageId !== taskMeta.roadmapStageId ||
+    Number(taskEdit.estimate) !== Number(taskMeta.plannedHours))
+}
+async function cancelEditing() {
+  if (hasUnsavedTaskEdit() && !await confirmUnsavedTask({ title: 'Отменить изменения задачи?', ok: 'Отменить изменения', toast: false })) return
   syncEditFormFromMeta()
   isEditing.value = false
 }
 
+onBeforeRouteLeave(() => {
+  if (taskSaving.value) return false
+  if (!hasUnsavedTaskEdit()) return true
+  return confirmUnsavedTask({ title: 'Выйти без сохранения задачи?', ok: 'Выйти', toast: false })
+})
+
 async function saveTaskFields() {
   const id = taskApiId()
+  if (taskSaving.value) return
   if (!id || !taskEdit.title.trim()) {
     notify('Заполните название задачи', 'error')
     return
@@ -628,7 +642,10 @@ async function saveTaskFields() {
         description: taskEdit.description.trim(),
         categoryId: taskEdit.categoryId,
         workflowStatusId: sameCategory && taskEdit.categoryId ? (taskMeta.workflowStatusId || undefined) : undefined,
-        roadmapStageId: taskEdit.roadmapStageId,
+        ...(taskEdit.roadmapStageId === taskMeta.roadmapStageId ? {} : {
+          roadmapStageId: taskEdit.roadmapStageId,
+          roadmapItemId: null
+        }),
         estimatedHours: taskEdit.estimate ? Number(taskEdit.estimate) : 0
       }
     })
@@ -990,8 +1007,8 @@ onMounted(async () => {
 
       <form v-else class="space-y-4" @submit.prevent="saveTaskFields">
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <UiField label="Название задачи" class="sm:col-span-2">
-            <UInput v-model="taskEdit.title" required />
+          <UiField label="Название задачи" for="edit-task-title" class="sm:col-span-2">
+            <UInput id="edit-task-title" v-model="taskEdit.title" required />
           </UiField>
           <UiField label="Описание задачи" class="sm:col-span-2">
             <CommonRichDescriptionEditor v-model="taskEdit.description" />

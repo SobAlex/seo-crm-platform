@@ -1,5 +1,5 @@
 <script setup lang="ts">
-interface Settings { widgets: string[]; month: string; projectId: string; userId: string; scope: 'all' | 'mine' }
+interface Settings { widgets: string[]; month: string; projectId: string; userId: string; team: '' | 'seo' | 'managers'; scope: 'all' | 'mine' }
 interface WorkItem { id: string; title: string; detail?: string; href?: string; review?: boolean }
 interface Widget { key: string; count: number | null; items: WorkItem[]; error?: boolean; href?: string }
 interface Dashboard {
@@ -10,6 +10,7 @@ interface Dashboard {
   members: { id: string; name: string }[]
 }
 const props = withDefaults(defineProps<{ external?: boolean }>(), { external: false })
+const route = useRoute()
 const notify = useNotify()
 const { confirm } = useConfirm()
 const data = ref<Dashboard | null>(null)
@@ -22,18 +23,32 @@ const returned = ref<WorkItem | null>(null)
 const reason = ref('')
 const returnOpen = computed({ get: () => Boolean(returned.value), set: open => { if (!open) returned.value = null } })
 
-async function load(filters?: Settings) {
+function urlFilters() {
+  const scalar = (key: string) => typeof route.query[key] === 'string' ? String(route.query[key]) : undefined
+  const month = scalar('month')
+  const scope = scalar('scope')
+  const team = scalar('team')
+  return {
+    month: month && /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(month) ? month : undefined,
+    projectId: scalar('projectId'),
+    userId: scalar('userId'),
+    scope: scope === 'all' || scope === 'mine' ? scope : undefined,
+    team: team === 'seo' || team === 'managers' || team === '' ? team : undefined
+  }
+}
+
+async function load(filters?: Settings, initial = false) {
   loading.value = true
   error.value = ''
   try {
     data.value = await crmFetch<Dashboard>('/api/dashboard', { query: filters ? {
-      month: filters.month, projectId: filters.projectId, userId: filters.userId, scope: filters.scope
-    } : undefined })
+      month: filters.month, projectId: filters.projectId, userId: filters.userId, scope: filters.scope, team: filters.team
+    } : initial ? urlFilters() : undefined })
     settings.value = { ...data.value.settings, widgets: [...data.value.settings.widgets] }
   } catch (failure) { error.value = apiErrorMessage(failure) }
   finally { loading.value = false }
 }
-onMounted(() => load())
+onMounted(() => load(undefined, true))
 
 async function save() {
   if (!settings.value) return
@@ -99,6 +114,10 @@ const orderedCatalog = computed(() => [...(data.value?.catalog || [])].sort((a, 
         :options="[{ value: '', label: 'Все проекты' }, ...data.projects.map(row => ({ value: row.id, label: row.name }))]" /></UiField>
       <UiField v-if="data?.members.length" label="Сотрудник"><USelect v-model="settings.userId" :disabled="loading" @change="load(settings)"
         :options="[{ value: '', label: 'Все сотрудники' }, ...data.members.map(row => ({ value: row.id, label: row.name }))]" /></UiField>
+      <UiField v-if="data?.catalog.some(widget => widget.key === 'teamLoad')" label="Команда">
+        <USelect v-model="settings.team" :disabled="loading" @change="load(settings)"
+          :options="[{ value: '', label: 'Все команды' }, { value: 'seo', label: 'SEO' }, { value: 'managers', label: 'Менеджеры' }]" />
+      </UiField>
       <UButton color="white" :disabled="loading" @click="configuring = !configuring">Настроить виджеты</UButton>
       <UButton color="white" :disabled="loading" @click="load(settings)">Обновить</UButton>
     </div>

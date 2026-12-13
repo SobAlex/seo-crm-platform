@@ -11,8 +11,8 @@ export class DashboardController {
 
   @Get()
   data(@Req() req: TenantRequest, @Query('month') month?: string, @Query('projectId') projectId?: string,
-    @Query('userId') userId?: string, @Query('scope') scope?: string) {
-    return this.dashboard.data(req.user, { month, projectId, userId, scope });
+    @Query('userId') userId?: string, @Query('scope') scope?: string, @Query('team') team?: string) {
+    return this.dashboard.data(req.user, { month, projectId, userId, scope, team });
   }
 
   @Put('settings')

@@ -134,7 +134,7 @@ async function removeClient(client: ClientRow) {
 const createOpen = ref(false)
 const briefOpen = ref(false)
 const briefClient = ref<string | undefined>()
-const origin = useRequestURL().origin
+const { centralUrl } = useAuth()
 
 function openBrief(id: string) {
   briefClient.value = id
@@ -147,36 +147,11 @@ async function copyBriefLink(c: ClientRow) {
     openBrief(c.id)
     return
   }
-  const url = `${origin}/brief-form/${token}`
-  try { await navigator.clipboard?.writeText(url) } catch { /* ignore */ }
-  if (c.brief.id && c.brief.status === 'DRAFT') {
-    try {
-      await crmFetch(`/api/briefs/${c.brief.id}/send`, { method: 'POST', credentials: 'include' })
-      c.brief.status = 'SENT'
-      c.brief.state = 'sent'
-    } catch { /* ignore */ }
-  }
-  notify('Ссылка на анкету скопирована', 'success')
-}
-
-async function createBriefLink(c: ClientRow) {
-  if (!can('client.manage')) return
   try {
-    const created = await crmFetch<{ id: string; status: 'DRAFT' | 'SENT' | 'COMPLETED'; publicToken: string }>(
-      `/api/briefs/client/${c.id}`,
-      { method: 'POST', credentials: 'include' }
-    )
-    c.brief = {
-      id: created.id,
-      status: created.status,
-      state: created.status === 'COMPLETED' ? 'filled' : created.status === 'SENT' ? 'sent' : 'draft',
-      publicToken: created.publicToken
-    }
-    const url = `${origin}/brief-form/${created.publicToken}`
-    try { await navigator.clipboard?.writeText(url) } catch { /* ignore */ }
-    notify('Ссылка на бриф создана и скопирована', 'success')
-  } catch (error) {
-    notify(apiErrorMessage(error), 'error')
+    await navigator.clipboard.writeText(centralUrl('/brief-form/' + token))
+    notify('Ссылка на анкету скопирована', 'success')
+  } catch {
+    openBrief(c.id)
   }
 }
 
@@ -279,7 +254,7 @@ const LINK = 'text-xs text-blue-600 hover:underline mt-0.5 whitespace-nowrap dis
                   <div v-else class="flex flex-col items-start">
                     <SharedStatusBadge label="Не создан" tone="zinc" />
                     <AccessGate :allowed="can('client.manage')" :tip="MANAGE_TIP" @click.stop>
-                      <button type="button" :disabled="!can('client.manage')" :data-deny-tip="MANAGE_TIP" :class="LINK" @click.stop="createBriefLink(c)">Создать ссылку</button>
+                      <button type="button" :disabled="!can('client.manage')" :data-deny-tip="MANAGE_TIP" :class="LINK" @click.stop="openBrief(c.id)">Создать ссылку</button>
                     </AccessGate>
                   </div>
                 </td>

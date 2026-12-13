@@ -7,6 +7,7 @@ import { assertCan, assertCanWithContext, scopeFor } from '../access';
 import { calendarMonth, metricMonth, percentage } from '../analytics/metrics';
 import { BillingService, countsAsStaff } from '../billing/billing.service';
 import { resolveClientId } from '../clients/clients.service';
+import { personFullName } from '../common/helpers';
 import { projectWhere, reportWhere, taskViewWhere } from '../object-access';
 import { PrismaService } from '../prisma/prisma.service';
 import {
@@ -697,6 +698,37 @@ export class ProjectsService {
     });
   }
 
+  async teamHistory(actor: AuthPayload, id: string, before?: string) {
+    const project = await this.ownedProject(actor, id, 'project.view');
+    const where = { companyId: actor.companyId, projectId: project.id, entity: 'ProjectMember',
+      action: { in: ['project.team.primary', 'project.team.added', 'project.team.changed', 'project.team.removed'] },
+    };
+    const cursor = before ? await this.prisma.activityLog.findFirst({ where: { ...where, id: before },
+      select: { id: true, createdAt: true },
+    }) : null;
+    if (before && !cursor) throw new NotFoundException('Запись истории не найдена');
+    const history = await this.prisma.activityLog.findMany({ where: { ...where, ...(cursor && {
+      OR: [{ createdAt: { lt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { lt: cursor.id } }],
+    }) }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 26,
+      select: { id: true, action: true, metadata: true, createdAt: true, actor: { select: { firstName: true, lastName: true } } },
+    });
+    const raw = history.slice(0, 25).map(({ metadata, ...entry }) => {
+      const facts = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : {};
+      const field = (key: string) => typeof facts[key] === 'string' ? facts[key] as string : null;
+      return { ...entry, userId: field('userId'), previousUserId: field('previousUserId'),
+        role: field('projectRole') ?? field('role'), previousRole: field('previousRole') };
+    });
+    const people = await this.prisma.companyMember.findMany({ where: { companyId: actor.companyId,
+      userId: { in: [...new Set(raw.flatMap(row => [row.userId, row.previousUserId]).filter((userId): userId is string => Boolean(userId)))] },
+    }, select: { userId: true, user: { select: { firstName: true, lastName: true } } } });
+    const names = new Map(people.map(row => [row.userId, personFullName(row.user)]));
+    return {
+      items: raw.map(({ actor: by, userId, previousUserId, ...row }) => ({ ...row, actor: by ? personFullName(by) : null,
+        member: userId ? names.get(userId) ?? null : null, previousMember: previousUserId ? names.get(previousUserId) ?? null : null })),
+      before: history.length > 25 ? raw.at(-1)?.id ?? null : null,
+    };
+  }
+
   private async ownedProject(
     actor: AuthPayload,
     id: string,
@@ -715,6 +747,7 @@ export class ProjectsService {
       await lockCompany(tx, actor.companyId);
       const current = await currentActor(tx, actor);
       const project = await this.ownedProject(current, id, 'project.assign_team', tx);
+      if (project.archivedAt || project.status === 'ARCHIVED') throw new ConflictException('Проект находится в архиве');
       const candidate = await this.teamCandidate(tx, current, dto.userId, dto.projectRole);
       const key = { projectId: project.id, userId: candidate.userId, projectRole: dto.projectRole };
       const existing = await tx.projectMember.findUnique({ where: { projectId_userId_projectRole: key } });
@@ -738,6 +771,7 @@ export class ProjectsService {
       await lockCompany(tx, actor.companyId);
       const current = await currentActor(tx, actor);
       const project = await this.ownedProject(current, id, 'project.assign_team', tx);
+      if (project.archivedAt || project.status === 'ARCHIVED') throw new ConflictException('Проект находится в архиве');
       const existing = await this.teamAssignment(tx, project.id, memberKey);
       if (existing.projectRole === dto.projectRole) return { userId: existing.userId, projectRole: existing.projectRole };
       await this.teamCandidate(tx, current, existing.userId, dto.projectRole);
@@ -761,6 +795,7 @@ export class ProjectsService {
       await lockCompany(tx, actor.companyId);
       const current = await currentActor(tx, actor);
       const project = await this.ownedProject(current, id, 'project.assign_team', tx);
+      if (project.archivedAt || project.status === 'ARCHIVED') throw new ConflictException('Проект находится в архиве');
       const existing = await this.teamAssignment(tx, project.id, memberKey);
       const target = await tx.companyMember.findUniqueOrThrow({
         where: { companyId_userId: { companyId: actor.companyId, userId: existing.userId } },

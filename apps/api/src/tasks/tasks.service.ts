@@ -3,7 +3,7 @@ import { can, type AccessContext } from '@crm/access';
 import { NotificationType, Prisma, TaskLifecycleStatus, type TaskParticipantRole } from '@prisma/client';
 import { AuthPayload } from '../auth/auth.types';
 import { currentActor, lockCompany } from '../auth/membership-policy';
-import { assertCan, assertCanWithContext } from '../access';
+import { assertCan, assertCanWithContext, scopeFor } from '../access';
 import { bindAttachments, normalizeAttachments } from '../files/attachments';
 import { NotificationsService } from '../notifications/notifications.service';
 import { projectWhere, taskAssignmentWhere, taskViewWhere } from '../object-access';
@@ -175,6 +175,7 @@ export class TasksService {
           project: { select: { id: true, name: true, domain: true } },
           assignee: { select: { id: true, firstName: true, lastName: true, email: true } },
           creator: { select: { id: true, firstName: true, lastName: true } },
+          assignees: { where: { role: { in: ['COLLABORATOR', 'WATCHER'] } }, select: { userId: true, role: true } },
           category: { select: { id: true, name: true, color: true } },
           workflowStatus: { select: { id: true, name: true, sortOrder: true } },
           parentTask: {
@@ -228,6 +229,8 @@ export class TasksService {
         project: { id: row.project.id, name: row.project.name, siteUrl: row.project.domain },
         creatorId: row.creatorId,
         reporterId: row.reporterId,
+        collaboratorIds: row.assignees.filter(participant => participant.role === 'COLLABORATOR').map(participant => participant.userId),
+        watcherIds: row.assignees.filter(participant => participant.role === 'WATCHER').map(participant => participant.userId),
         creatorName,
         creator: row.creator ? { id: row.creator.id, name: creatorName } : null,
         categoryId: row.categoryId,
@@ -289,7 +292,7 @@ export class TasksService {
             name: true,
             domain: true,
             companyId: true,
-            members: { select: { userId: true } },
+            members: { select: { userId: true, projectRole: true } },
             roadmapStages: { orderBy: [{ monthIndex: 'asc' }, { sortOrder: 'asc' }], select: { id: true, title: true } },
           },
         },
@@ -338,6 +341,7 @@ export class TasksService {
     if (!task) throw new NotFoundException('Задача не найдена');
     const ctx = this.contextFor(actor, task);
     assertCanWithContext(actor, 'task.view', ctx);
+    const mayWork = this.mayWork(actor, task.project.members);
     const assigneeName = task.assignee ? `${task.assignee.firstName} ${task.assignee.lastName}`.trim() : '';
     const creatorName = task.creator ? `${task.creator.firstName} ${task.creator.lastName}`.trim() : '';
     return {
@@ -379,12 +383,12 @@ export class TasksService {
       assigneeNeedsReplacement: task.lifecycleStatus !== 'DONE' && task.primaryMembership !== null &&
         (!task.primaryMembership.isActive || Boolean(task.primaryMembership.blockedAt || task.primaryMembership.user.blockedAt)),
       capabilities: {
-        manageParticipants: can(actor.role, 'task.assign', ctx) && (ctx.isSetter || this.isLead(actor)),
-        changeDeadline: ctx.isSetter === true,
-        workStep: ctx.isAssignee === true && can(actor.role, 'task.update', ctx),
-        review: can(actor.role, 'task.review', ctx),
-        submit: task.assigneeId === actor.sub && can(actor.role, 'task.update', ctx),
-        logTime: can(actor.role, 'time.log', ctx) &&
+        manageParticipants: mayWork && can(actor.role, 'task.assign', ctx) && (ctx.isSetter || this.isLead(actor)),
+        changeDeadline: mayWork && ctx.isSetter === true,
+        workStep: mayWork && ctx.isAssignee === true && can(actor.role, 'task.update', ctx),
+        review: mayWork && can(actor.role, 'task.review', ctx),
+        submit: mayWork && task.assigneeId === actor.sub && can(actor.role, 'task.update', ctx),
+        logTime: mayWork && can(actor.role, 'time.log', ctx) &&
           Boolean(ctx.isAssignee || ctx.isSetter || task.assignees.some(({ userId }) => userId === actor.sub)),
       },
       parentId: task.parentTaskId,
@@ -882,6 +886,10 @@ export class TasksService {
     }
   }
 
+  private mayWork(actor: AuthPayload, members: { userId: string; projectRole: string }[]) {
+    return scopeFor(actor, 'task.update') !== 'member' || members.some(member => member.userId === actor.sub && member.projectRole !== 'GUEST');
+  }
+
   private mutate<T>(
     actor: AuthPayload,
     taskId: string,
@@ -895,6 +903,7 @@ export class TasksService {
       `;
       if (!locked) throw new NotFoundException('Задача не найдена');
       const task = await this.load(activeActor, taskId, tx);
+      if (!this.mayWork(activeActor, task.project.members)) throw new ForbiddenException('Гостю доступен просмотр проекта');
       if (task.archivedAt || task.project.archivedAt || task.project.status === 'ARCHIVED') {
         throw new ConflictException('Задача находится в архиве');
       }
@@ -907,7 +916,7 @@ export class TasksService {
     const task = await db.task.findFirst({
       where: { ...taskViewWhere(actor), id: taskId },
       include: {
-        project: { select: { companyId: true, name: true, archivedAt: true, status: true, members: { select: { userId: true } } } },
+        project: { select: { companyId: true, name: true, archivedAt: true, status: true, members: { select: { userId: true, projectRole: true } } } },
         assignees: { select: { userId: true, role: true } },
       },
     });
@@ -1017,5 +1026,5 @@ type TaskRow = {
   creatorId: string | null;
   assigneeId: string | null;
   assignees: { userId: string; role: TaskParticipantRole }[];
-  project: { companyId: string; name: string; archivedAt: Date | null; status: string; members: { userId: string }[] };
+  project: { companyId: string; name: string; archivedAt: Date | null; status: string; members: { userId: string; projectRole: string }[] };
 };

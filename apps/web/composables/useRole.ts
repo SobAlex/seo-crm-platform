@@ -11,27 +11,14 @@ import {
   type Role
 } from '@crm/access'
 
-export interface DemoUser {
-  /** Идентификатор человека в mock-данных (data-assignee, data-creator прототипа). */
-  id: string
-  name: string
-  email: string
-  initials: string
-  /** Классы бейджа роли. */
-  badge: string
-  desc: string
-  /** Проекты, где человек в команде. */
-  projects: string[]
-}
-
-export const DEMO_USERS: Record<Role, DemoUser> = {
-  owner: { id: 'smirnov', name: 'Александр Смирнов', email: 'owner@romashka.ru', initials: 'АС', badge: 'bg-zinc-900 text-white', desc: 'Делает всё в компании, включая профиль, тариф, смену ролей и удаление компании.', projects: [] },
-  seo_head: { id: 'sidorov', name: 'Иван Сидоров', email: 'sidorov@romashka.ru', initials: 'ИС', badge: 'bg-blue-50 text-blue-700', desc: 'Полный доступ, кроме профиля компании, тарифа, смены ролей и удаления компании. Шаблоны и интеграции ему доступны.', projects: ['holod', 'remont'] },
-  mgr_head: { id: 'vetrova', name: 'Ольга Ветрова', email: 'vetrova@romashka.ru', initials: 'ОВ', badge: 'bg-violet-50 text-violet-700', desc: 'Тот же доступ, что у руководителя SEO: всё, кроме профиля, тарифа, смены ролей и удаления компании.', projects: ['medlife', 'stroytech'] },
-  seo_specialist: { id: 'petrov', name: 'Алексей Петров', email: 'petrov@romashka.ru', initials: 'АП', badge: 'bg-emerald-50 text-emerald-700', desc: 'Проекты своей команды, задачи и отчёты. Без шаблонов, интеграций и профиля компании.', projects: ['holod', 'remont'] },
-  account_manager: { id: 'morozov', name: 'Никита Морозов', email: 'morozov@romashka.ru', initials: 'НМ', badge: 'bg-amber-50 text-amber-700', desc: 'Ведёт клиентов и проекты своей команды: задачи, отчёты и портал. Без шаблонов, интеграций и профиля компании.', projects: ['holod', 'remont', 'medlife'] },
-  contractor: { id: 'kim', name: 'Мария Ким', email: 'kim@romashka.ru', initials: 'МК', badge: 'bg-zinc-100 text-zinc-700', desc: 'Видит и выполняет только назначенные задачи. Может комментировать их и вести свои часы.', projects: ['holod'] },
-  client: { id: 'krylova', name: 'Елена Крылова', email: 'e.krylova@medlife.ru', initials: 'ЕК', badge: 'bg-cyan-50 text-cyan-700', desc: 'Свой проект только для просмотра: результаты, дорожная карта и принятые отчёты.', projects: ['medlife'] }
+export const ROLE_TONES: Record<Role, string> = {
+  owner: 'bg-zinc-900 text-white',
+  seo_head: 'bg-blue-50 text-blue-700',
+  mgr_head: 'bg-violet-50 text-violet-700',
+  seo_specialist: 'bg-emerald-50 text-emerald-700',
+  account_manager: 'bg-amber-50 text-amber-700',
+  contractor: 'bg-zinc-100 text-zinc-700',
+  client: 'bg-cyan-50 text-cyan-700',
 }
 
 export const STAFF: Role[] = ['owner', 'seo_head', 'mgr_head', 'seo_specialist', 'account_manager']
@@ -55,7 +42,15 @@ export function useRole() {
     if (!isRole(value)) throw createError({ statusCode: 401 })
     return value
   })
-  const user = computed(() => DEMO_USERS[role.value])
+  const user = computed(() => {
+    const current = auth.user.value
+    return {
+      id: current?.id ?? '',
+      name: current ? personName(current) : '',
+      initials: current ? personInitials(current) : '',
+      badge: ROLE_TONES[role.value]
+    }
+  })
   const info = computed(() => ROLE_INFO[role.value])
   const profile = computed(() => profileOf(role.value))
   const roleLabel = computed(() => info.value.name)

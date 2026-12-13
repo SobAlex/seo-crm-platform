@@ -140,7 +140,8 @@ export class LifecycleService implements OnModuleInit, OnModuleDestroy {
     const grant = scopeFor(actor, rule.action);
     if (grant === 'workspace') return Prisma.sql`true`;
     const membership = Prisma.sql`EXISTS (SELECT 1 FROM "ProjectMember" m
-      WHERE m."companyId" = ${actor.companyId} AND m."userId" = ${actor.sub} AND m."projectId" = ${rule.project})`;
+      WHERE m."companyId" = ${actor.companyId} AND m."userId" = ${actor.sub} AND m."projectId" = ${rule.project}
+        AND m."projectRole" <> 'GUEST')`;
     if (grant === 'member') return membership;
     if (grant === 'self' && kind === 'task') return Prisma.sql`${membership} AND (r."reporterId" = ${actor.sub} OR r."creatorId" = ${actor.sub})`;
     if (kind === 'report' && scopeFor(actor, 'report.draft') === 'member') return Prisma.sql`${membership} AND r."authorId" = ${actor.sub}`;

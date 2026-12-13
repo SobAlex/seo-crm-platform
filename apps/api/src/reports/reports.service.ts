@@ -378,7 +378,7 @@ export class ReportsService {
         sentAt: { not: null },
         archivedAt: null, trashedAt: null,
         company: { archivedAt: null },
-        project: { trashedAt: null },
+        project: { trashedAt: null, archivedAt: null, status: { not: 'ARCHIVED' } },
       },
       include: {
         company: {

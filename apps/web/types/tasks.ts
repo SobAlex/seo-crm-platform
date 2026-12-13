@@ -37,6 +37,8 @@ export interface BoardTask {
   workflowStatusName?: string | null
   assignee: string
   co: string[]
+  reporter?: string
+  watchers?: string[]
   creator: string
   creatorName?: string
   acceptor: string

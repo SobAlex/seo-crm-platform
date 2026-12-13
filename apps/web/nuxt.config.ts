@@ -6,6 +6,11 @@ export default defineNuxtConfig({
   modules: ['@nuxt/ui'],
   icon: {
     serverBundle: { collections: ['heroicons'] },
+    clientBundle: { scan: true, icons: [
+      'heroicons:chevron-down-20-solid', 'heroicons:chevron-up-20-solid', 'heroicons:chevron-left-20-solid',
+      'heroicons:chevron-right-20-solid', 'heroicons:check-20-solid', 'heroicons:x-mark-20-solid',
+      'heroicons:arrow-path-20-solid', 'heroicons:information-circle-20-solid'
+    ] },
     fallbackToApi: false
   },
   css: ['~/assets/css/main.css'],

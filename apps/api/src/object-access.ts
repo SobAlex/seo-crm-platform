@@ -4,8 +4,15 @@ import type { Prisma } from '@prisma/client';
 import { scopeFor } from './access';
 import type { AuthPayload } from './auth/auth.types';
 
-function projectMembership(actor: AuthPayload): Prisma.ProjectMemberListRelationFilter {
-  return { some: { companyId: actor.companyId, userId: actor.sub } };
+const projectChanges = new Set<Action>([
+  'project.update', 'project.apply_template', 'project.archive', 'project.assign_team', 'project.sources.link',
+  'task.create', 'task.update', 'task.assign',
+  'finance.expense.write', 'finance.expense.correct', 'finance.budget.manage',
+  'report.draft', 'report.review', 'report.publish', 'report.send', 'portal.request.create',
+]);
+
+export function workingProjectMember(actor: AuthPayload): Prisma.ProjectMemberWhereInput {
+  return { companyId: actor.companyId, userId: actor.sub, projectRole: { not: 'GUEST' } };
 }
 
 export function projectWhere(
@@ -17,7 +24,9 @@ export function projectWhere(
   const company = { companyId: actor.companyId, trashedAt: null };
 
   if (scope === 'member' || (scope === 'workspace' && onlyMine)) {
-    return { ...company, members: projectMembership(actor) };
+    const membership = scope === 'member' && projectChanges.has(action)
+      ? workingProjectMember(actor) : { companyId: actor.companyId, userId: actor.sub };
+    return { ...company, members: { some: membership } };
   }
   if (scope === 'workspace') return company;
 

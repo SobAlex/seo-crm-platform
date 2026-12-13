@@ -12,7 +12,7 @@ definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'se
 useHead({ title: 'Задачи — SEO Control' })
 
 const auth = useAuth()
-const { can, hasRole, role, user, isLead, seesWorkspace } = useRole()
+const { can, hasRole, role, user, isLead } = useRole()
 const notify = useNotify()
 const route = useRoute()
 const router = useRouter()
@@ -143,6 +143,9 @@ async function loadTasks() {
         title: string
         projectId: string
         projectName: string
+        reporterId: string
+        collaboratorIds: string[]
+        watcherIds: string[]
         creatorId: string | null
         creatorName?: string
         categoryId: string | null
@@ -187,7 +190,9 @@ async function loadTasks() {
         workflowStatusName: row.workflowStatusName,
         assignee: row.assigneeId || '',
         assigneeName: resolvedAssigneeName,
-        co: [],
+        co: row.collaboratorIds,
+        watchers: row.watcherIds,
+        reporter: row.reporterId,
         work: row.roadmapItemId ?? undefined,
         creator: row.creatorId || '',
         creatorName: row.creatorName || '',
@@ -231,18 +236,12 @@ const canDeleteTask = (t: BoardTask) => can('task.delete', { isAuthor: t.creator
 
 // Фильтрация: видимость по роли (при авторизации сервер уже фильтрует выдачу), фокус и фильтры тулбара.
 const isExec = (t: BoardTask) => t.assignee === me.value || t.co.includes(me.value) || (isContractor.value && Boolean(t.projectLabel))
-const visibleToMe = (t: BoardTask) => {
-  if (auth.user.value) return true
-  if (!seesWorkspace() && !user.value.projects.includes(t.project)) return false
-  return !isContractor.value || isExec(t)
-}
 const pickPeople = computed(() => focus.value === 'all' && !isContractor.value && ['owner', 'seo_head', 'mgr_head', 'account_manager'].includes(role.value))
 const personal = computed(() => isContractor.value || focus.value === 'exec' || focus.value === 'set')
 
 function matches(t: BoardTask, f: TaskFocus) {
-  if (!visibleToMe(t)) return false
   if (f === 'exec' && !isExec(t)) return false
-  if (f === 'set' && !(t.creator === me.value && t.assignee !== me.value)) return false
+  if (f === 'set' && t.reporter !== me.value) return false
   if (project.value && t.project !== project.value) return false
   if (direction.value === '__none__' && t.dir) return false
   if (direction.value && direction.value !== '__none__' && t.dir !== direction.value) return false
@@ -476,7 +475,7 @@ function toggleRow(id: number | string, on: boolean) {
 
 // Перемещение задач. Порученную задачу принимает постановщик (или руководитель/менеджер), принять можно только с проверки.
 // Перенос в «В работе» ставит первый этап направления, в «Принята» — финальный; промежуточные этапы сохраняются.
-const canAccept = (t: BoardTask) => can('task.review') && (isLead.value || role.value === 'account_manager' || t.creator === me.value)
+const canAccept = (t: BoardTask) => can('task.review', { isSetter: t.reporter === me.value })
 const acceptorName = (t: BoardTask) => (t.acceptor ? personName(t.acceptor) : 'постановщик')
 const fail = (msg: string) => { notify(msg, 'error'); return false }
 

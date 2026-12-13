@@ -20,7 +20,7 @@ const { data: portal, pending, error, refresh, clear } = useAsyncData('client-po
   crmFetch<Portal>('/api/portal'))
 type Metric = { plan: number | null; fact: number | null }
 interface PublishedReport {
-  id: string; title: string; monthLabel: string; version: number; summaryText: string | null; pdfAvailable: boolean
+  id: string; projectId: string; title: string; monthLabel: string; version: number; summaryText: string | null; pdfAvailable: boolean
   clientResponse: 'APPROVED' | 'REJECTED' | null
   clientResponseComment: string | null
   project: { name: string }
@@ -39,6 +39,14 @@ const comments = reactive<Record<string, string>>({})
 const responding = ref('')
 const notify = useNotify()
 const metricNames = { traffic: 'Трафик', leads: 'Лиды', top10: 'Запросы в топ-10, %' }
+const projectProgress = computed(() => {
+  const result = new Map<string, { month: string; works: number }>()
+  for (const publication of publications.value ?? []) {
+    if (result.has(publication.projectId)) continue
+    result.set(publication.projectId, { month: publication.monthLabel, works: publication.snapshot.tasks.length })
+  }
+  return result
+})
 const approvalLabels: Record<string, string> = { PENDING: 'Ожидает ответа', APPROVED: 'Принято', REJECTED: 'Отклонено', REVOKED: 'Отозвано' }
 function expired(dueDate: string | null) { return Boolean(dueDate && new Date(dueDate).getTime() <= Date.now()) }
 function printMetric(value: number | null) { return value?.toLocaleString('ru-RU') ?? '—' }
@@ -91,6 +99,10 @@ function refreshPortal() {
             <dl class="text-sm space-y-1">
               <div v-if="project.managerName" class="flex flex-wrap gap-x-2">
                 <dt class="text-zinc-500">Менеджер</dt><dd>{{ project.managerName }}</dd>
+              </div>
+              <div v-if="projectProgress.has(project.id)" class="flex flex-wrap gap-x-2">
+                <dt class="text-zinc-500">Работ в последнем отчёте</dt>
+                <dd>{{ projectProgress.get(project.id)?.works }} · {{ projectProgress.get(project.id)?.month }}</dd>
               </div>
               <div v-if="project.startDate" class="flex flex-wrap gap-x-2">
                 <dt class="text-zinc-500">Начало работ</dt><dd>{{ fmtDate(project.startDate) }}</dd>

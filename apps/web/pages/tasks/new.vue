@@ -5,6 +5,7 @@ useHead({ title: 'Создать задачу — SEO Control' })
 
 const { can, user } = useRole()
 const notify = useNotify()
+const { confirm } = useConfirm()
 const route = useRoute()
 
 const ROLE_OPTIONS = [
@@ -22,6 +23,8 @@ interface WorkStage { id: string; title: string; items: WorkChoice[] }
 const projectStages = ref<WorkStage[]>([])
 const projectTasks = ref<{ id: string; title: string }[]>([])
 const saving = ref(false)
+const initializing = ref(true)
+const loadError = ref('')
 
 const requestId = ref('')
 const responsible = ref({ pm: '', seo: '' })
@@ -46,6 +49,14 @@ const form = reactive({
   due: '',
   report: false,
   reportNote: ''
+})
+const dirty = computed(() => Boolean(form.title.trim() || form.description.trim() || form.estimate || form.due ||
+  form.co.length || form.watchers.length || form.reportNote.trim()))
+let savedTask = false
+onBeforeRouteLeave(() => {
+  if (saving.value && !savedTask) return false
+  if (savedTask || !dirty.value) return true
+  return confirm({ title: 'Выйти без сохранения задачи?', ok: 'Выйти', toast: false })
 })
 
 const workflowOptions = computed(() => [
@@ -86,7 +97,6 @@ async function loadProjectContext(projectId: string) {
   if (projectId !== form.project) return
   if (stageRes.status === 'fulfilled') {
     responsible.value = { pm: stageRes.value.pmId ?? '', seo: stageRes.value.seoId ?? '' }
-
   } else {
     responsible.value = { pm: '', seo: '' }
   }
@@ -103,7 +113,9 @@ watch(() => form.project, (id, prev) => {
   void loadProjectContext(id)
 })
 
-onMounted(async () => {
+async function loadFormOptions() {
+  initializing.value = true
+  loadError.value = ''
   try {
     const [projectRows, people, wfRows] = await Promise.all([
       crmFetch<Array<{ id: string; name: string }>>('/api/projects', { credentials: 'include' }),
@@ -115,9 +127,10 @@ onMounted(async () => {
     workflows.value = wfRows
     form.project = (qProject && projects.value.some(p => p.value === qProject)) ? qProject : (projects.value[0]?.value ?? '')
   } catch (error) {
-    notify(apiErrorMessage(error), 'error')
-  }
-})
+    loadError.value = apiErrorMessage(error)
+  } finally { initializing.value = false }
+}
+onMounted(loadFormOptions)
 
 const executors = computed(() => [{ value: '', label: 'Не назначен' }, ...members.value])
 const collaborators = computed(() => members.value.filter(member => member.value !== form.executor))
@@ -125,7 +138,7 @@ const watchers = computed(() => members.value.filter(member => member.role !== '
 watch(() => form.executor, (id) => { form.co = form.co.filter(person => person !== id) })
 
 async function submit() {
-  if (saving.value) return
+  if (saving.value || initializing.value) return
   if (!form.title.trim()) {
     notify('Заполните название задачи', 'error')
     return
@@ -159,6 +172,7 @@ async function submit() {
         reportNote: form.reportNote || undefined
       }
     })
+    savedTask = true
     notify('Задача создана', 'success')
     await navigateTo(`/tasks/${saved.id}`)
   } catch (error) {
@@ -172,20 +186,22 @@ async function submit() {
 <template>
   <PageForm :back="{ to: '/tasks', label: 'Задачи' }" :crumbs="[{ label: 'Главная', to: '/' }, { label: 'Задачи', to: '/tasks' }, { label: 'Новая задача' }]">
     <template #actions>
-      <UButton type="submit" form="task-form" :loading="saving" :disabled="saving">Создать</UButton>
+      <UButton type="submit" form="task-form" :loading="saving" :disabled="saving || initializing || !form.project">Создать</UButton>
     </template>
 
     <div>
       <div class="mb-6 lg:mb-8">
         <h2 class="text-2xl lg:text-3xl font-semibold tracking-tight">Создать задачу</h2>
       </div>
+      <p v-if="loadError" role="alert" class="mb-4 text-sm text-red-700">{{ loadError }} <UButton variant="link" @click="loadFormOptions">Повторить</UButton></p>
+      <p v-else-if="initializing" role="status" class="mb-4 text-sm text-zinc-600">Загружаем проекты и участников…</p>
 
       <form id="task-form" class="flex flex-col gap-4 lg:gap-6" @submit.prevent="submit">
         <section class="bg-white rounded-2xl shadow-card p-4 lg:p-6">
           <h3 class="text-sm font-semibold tracking-tight mb-5">Основное</h3>
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4 lg:gap-5">
-            <UiField label="Проект" class="md:col-span-2">
-              <USelect v-model="form.project" :options="projects" placeholder="Выберите проект" />
+            <UiField label="Проект" for="new-task-project" class="md:col-span-2">
+              <USelect id="new-task-project" v-model="form.project" :options="projects" :disabled="initializing" placeholder="Выберите проект" />
             </UiField>
 
             <UiField label="Направление (бизнес-процесс)" opt="опционально" class="md:col-span-2">
@@ -209,12 +225,12 @@ async function submit() {
               <USelect v-model="form.parent" :options="parentOptions" />
             </UiField>
 
-            <UiField label="Название задачи" class="md:col-span-2">
-              <UInput v-model="form.title" name="title" required placeholder="Кратко и по делу" />
+            <UiField label="Название задачи" for="new-task-title" class="md:col-span-2">
+              <UInput id="new-task-title" v-model="form.title" name="title" required placeholder="Кратко и по делу" />
             </UiField>
 
-            <UiField label="Описание задачи" hint="Опишите результат и критерии приёмки в одном тексте — исполнитель увидит их в карточке задачи." class="md:col-span-2">
-              <UTextarea v-model="form.description" :rows="5" resize placeholder="Что нужно сделать и когда задача считается готовой" />
+            <UiField label="Описание задачи" for="new-task-description" class="md:col-span-2">
+              <UTextarea id="new-task-description" v-model="form.description" :rows="5" resize placeholder="Что нужно сделать и когда задача считается готовой" />
             </UiField>
           </div>
         </section>
@@ -262,7 +278,7 @@ async function submit() {
         </section>
 
         <div class="flex flex-col sm:flex-row gap-3">
-          <UButton type="submit" :loading="saving" :disabled="saving">{{ saving ? 'Создание…' : 'Создать' }}</UButton>
+          <UButton type="submit" :loading="saving" :disabled="saving || initializing || !form.project">{{ saving ? 'Создание…' : 'Создать' }}</UButton>
           <UButton color="white" to="/tasks" class="justify-center">Отмена</UButton>
         </div>
       </form>

@@ -1,11 +1,11 @@
 import { NotificationsService } from '../notifications/notifications.service';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, type ClientApproval, type TaskLifecycleStatus } from '@prisma/client';
-import { assertCan, assertCanWithContext } from '../access';
+import { assertCan, assertCanWithContext, scopeFor } from '../access';
 import type { AuthPayload } from '../auth/auth.types';
 import { currentActor, lockCompany } from '../auth/membership-policy';
 import { bindAttachments, normalizeAttachments } from '../files/attachments';
-import { projectWhere, taskViewWhere } from '../object-access';
+import { projectWhere, taskViewWhere, workingProjectMember } from '../object-access';
 import { PrismaService } from '../prisma/prisma.service';
 import { resolveProjectId } from '../projects/slugs';
 import { portalApprovalWhere } from './approval-scope';
@@ -39,7 +39,7 @@ export class ApprovalsService {
 
   async draft(actor: AuthPayload, rawProject: string, dto: ApprovalDraftDto, editId?: string) {
     return this.withActor(actor, async (tx, live) => {
-      const project = await this.project(tx, live, rawProject);
+      const project = await this.project(tx, live, rawProject, true);
       const title = dto.title.trim();
       if (!title) throw new BadRequestException('Укажите название согласования');
       const current = editId ? await this.owned(tx, live, project.id, editId) : null;
@@ -83,7 +83,7 @@ export class ApprovalsService {
 
   async ready(actor: AuthPayload, rawProject: string, id: string) {
     return this.withActor(actor, async (tx, live) => {
-      const project = await this.project(tx, live, rawProject);
+      const project = await this.project(tx, live, rawProject, true);
       const row = await this.owned(tx, live, project.id, id);
       if (row.status !== 'DRAFT') throw new ConflictException('Согласование уже отправлено');
       const task = row.taskId && await tx.task.findFirst({ where: { id: row.taskId, projectId: project.id, trashedAt: null, archivedAt: null },
@@ -183,8 +183,9 @@ export class ApprovalsService {
     });
   }
 
-  private async project(db: Prisma.TransactionClient, actor: AuthPayload, rawId: string) {
+  private async project(db: Prisma.TransactionClient, actor: AuthPayload, rawId: string, mutate = false) {
     const row = await db.project.findFirst({ where: { ...projectWhere(actor, 'project.view'),
+      ...(mutate && scopeFor(actor, 'task.update') === 'member' && { members: { some: workingProjectMember(actor) } }),
       id: resolveProjectId(rawId), archivedAt: null, status: { not: 'ARCHIVED' } }, select: { id: true, clientId: true },
     });
     if (!row) throw new NotFoundException('Проект не найден');
