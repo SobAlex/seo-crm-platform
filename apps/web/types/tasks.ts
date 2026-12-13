@@ -38,6 +38,7 @@ export interface BoardTask {
   assignee: string
   co: string[]
   reporter?: string
+  canComplete?: boolean
   watchers?: string[]
   creator: string
   creatorName?: string

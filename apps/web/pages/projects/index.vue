@@ -45,7 +45,7 @@ interface OverviewPayload {
     traffic: { actual: number | null; plan: number | null }
     leads: { actual: number | null; plan: number | null }
     top10: { actual: number | null; plan: number | null }
-    works: { done: number; total: number }
+    works: { done: number; total: number; planned: number }
     hours: { spent: number; limit: number }
   }
   availableMonths: string[]
@@ -67,7 +67,7 @@ interface ApiProjectListItem {
     traffic: { actual: number | null; plan: number | null }
     leads: { actual: number | null; plan: number | null }
     top10: { actual: number | null; plan: number | null }
-    works: { done: number; total: number }
+    works: { done: number; total: number; planned: number }
     hours: { spent: number; limit: number | null }
   }
 }
@@ -241,7 +241,7 @@ function applyOverview(data: OverviewPayload) {
       of: `из ${data.kpi.works.total}`,
       bar: worksTheme.bar,
       style: `width: ${worksPct != null ? Math.min(worksPct, 100) : 0}%`,
-      note: worksPct != null ? `${worksPct}% плана` : 'задач нет',
+      note: data.kpi.works.total ? `В исходном плане: ${data.kpi.works.planned}` : 'задач нет',
       tone: worksTheme.text
     },
     {

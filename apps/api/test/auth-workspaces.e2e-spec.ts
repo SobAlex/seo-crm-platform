@@ -666,6 +666,197 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
     expect(corrected.history).toHaveLength(2);
   });
 
+  it('retains the original plan while accounting for dated work and publishing separate monthly snapshots', async () => {
+    const tenant = await register('task-periods');
+    const staff = (method: Parameters<typeof call>[0], path: string) => call(method, path, tenant.workspace, tenant.host);
+    const { body: project } = await staff('post', '/api/projects').send({ name: 'Переходящие задачи' }).expect(201);
+    const projectPath = '/api/projects/' + project.id;
+    const january = '2026-01';
+    const february = '2026-02';
+    const march = '2026-03';
+    const plan = await prisma.projectMonthlyPlan.create({ data: {
+      projectId: project.id, periodMonth: new Date(january + '-01'), monthIndex: 1, name: 'Январь',
+    } });
+    const assignedOn = new Date(january + '-15T10:00:00Z');
+    const fixture = (title: string) => prisma.task.create({ data: {
+      projectId: project.id, creatorId: tenant.userId, reporterId: tenant.userId, assigneeId: tenant.userId,
+      title, createdAt: assignedOn, deadline: new Date(january + '-31'), monthlyPlanId: plan.id, planMonth: january,
+      isInReport: true, plannedHours: 6,
+    } });
+    const task = await fixture('Проверить переходящий результат');
+    const single = await fixture('Выполнить за январь');
+    const taskPath = '/api/tasks/' + task.id;
+    const command = (id: string, action: string) => staff('post', '/api/tasks/' + id + '/transition').send({ action });
+    await command(task.id, 'start').expect(201);
+    await command(single.id, 'start').expect(201);
+    await command(single.id, 'complete').expect(201);
+    await prisma.taskStatusHistory.updateMany({
+      where: { taskId: single.id, newStatus: 'DONE' }, data: { createdAt: new Date(january + '-28T12:00:00Z') },
+    });
+    const note = async (month: string, text: string) => {
+      const { body } = await staff('post', taskPath + '/comments').send({ text, isInReport: true }).expect(201);
+      await prisma.taskComment.update({ where: { id: body.id }, data: { createdAt: new Date(month + '-20T14:00:00Z') } });
+    };
+    const time = (month: string, hours: number) => staff('post', taskPath + '/time')
+      .send({ hours, loggedAt: month + '-25T12:00:00Z' }).expect(201);
+    await time(january, 2.25);
+    await note(january, 'Январский результат');
+    const { body: file } = await staff('post', '/api/files/upload').attach('file', Buffer.from('Артефакт задачи'), 'result.txt').expect(201);
+    await staff('post', taskPath + '/comments').send({ text: 'Файл для команды',
+      attachments: [{ name: file.originalName, url: file.url }] }).expect(201);
+    const expense = (month: string, amount: string, source: string) => staff('post', projectPath + '/budget/expenses')
+      .send({ taskId: task.id, amount, source, category: 'DEVELOPMENT', description: 'Затраты', incurredOn: month + '-20' }).expect(201);
+    await expense(january, '1200', 'PROJECT_BUDGET');
+    const generate = async (month: string) => (await staff('post', '/api/reports/generate')
+      .send({ projectId: project.id, month }).expect(201)).body;
+    const januaryReport = await generate(january);
+    expect(januaryReport.snapshot.tasks).toHaveLength(2);
+    expect(januaryReport.snapshot.tasks).toEqual(expect.arrayContaining([
+      { id: task.id, title: task.title, reportNote: 'Январский результат', spentHours: 2.25, completedAt: null },
+      { id: single.id, title: single.title, reportNote: null, spentHours: 0, completedAt: '2026-01-28T12:00:00.000Z' },
+    ]));
+    const reportPath = '/api/reports/' + januaryReport.id;
+    await staff('put', reportPath + '/status').send({ status: 'ON_REVIEW' }).expect(200);
+    const { body: version } = await staff('post', reportPath + '/publications').expect(201);
+    const { body: link } = await staff('post', reportPath + '/publications/' + version.id + '/links').expect(201);
+    const publicPath = '/api' + new URL(link.url).pathname;
+    const original = (await call('get', publicPath).expect(200)).body.snapshot;
+    const pdf = (await call('get', publicPath + '/pdf').expect(200)).body;
+
+    for (const deadline of [february + '-10', march + '-10', february + '-27']) {
+      await staff('patch', taskPath).send({ deadline }).expect(200);
+    }
+    await staff('patch', taskPath).send({ planMonth: february }).expect(409);
+    await staff('patch', taskPath).send({ planMonth: null }).expect(409);
+    await note(february, 'Февральский результат');
+    await time(february, 3.5);
+    await expense(february, '400', 'CLIENT_SEPARATE');
+    await command(task.id, 'complete').expect(201);
+    await prisma.taskStatusHistory.updateMany({
+      where: { taskId: task.id, newStatus: 'DONE' }, data: { createdAt: new Date(february + '-27T12:00:00Z') },
+    });
+    const { body: details } = await staff('get', taskPath).expect(200);
+    expect(details).toMatchObject({ id: task.id, planMonth: january, monthlyPlanId: plan.id,
+      createdAt: assignedOn.toISOString(), deadline: '2026-02-27T00:00:00.000Z', actualHours: 5.75,
+      reporterId: tenant.userId, assigneeId: tenant.userId, lifecycleStatus: 'DONE' });
+    expect(details.comments.map((comment: { text: string }) => comment.text)).toEqual(['Январский результат', 'Февральский результат', 'Файл для команды']);
+    await staff('get', '/api/files/' + file.id).expect(200);
+    await call('get', '/api/files/' + file.id, b.workspace, b.host).expect(404);
+    const monthRows = async (period: string) => (await staff('get', projectPath + '/tasks?planMonth=' + period).expect(200)).body;
+    expect(await monthRows(january)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: task.id, plannedInPeriod: true, isCarryover: false, periodActualHours: 2.25, completedInPeriod: false }),
+      expect.objectContaining({ id: single.id, plannedInPeriod: true, completedInPeriod: true }),
+    ]));
+    expect(await monthRows(february)).toEqual([
+      expect.objectContaining({ id: task.id, originMonth: january, isCarryover: true, plannedInPeriod: false,
+        completedInPeriod: true, periodActualHours: 3.5 }),
+    ]);
+    expect(await monthRows(march)).toEqual([]);
+    await staff('get', '/api/tasks?planMonth=' + february + '&projectId=' + project.id).expect(200)
+      .expect(({ body }) => expect(body.map((row: { id: string }) => row.id)).toEqual([task.id]));
+    for (const [month, planned, count, hours] of [[january, 2, 2, 2.25], [february, 0, 1, 3.5]]) {
+      await staff('get', projectPath + '/kpi?month=' + month).expect(200).expect(({ body }) => {
+        expect(body.tasks).toMatchObject({ planned, total: count, done: 1 });
+        expect(body.hours.spent).toBe(hours);
+      });
+      await staff('get', projectPath + '/budget?month=' + month + '&taskId=' + task.id).expect(200).expect(({ body }) => {
+        expect(body.taskExpenses).toMatchObject({
+          month: month === january ? { PROJECT_BUDGET: '1200.00', CLIENT_SEPARATE: '0.00' }
+            : { PROJECT_BUDGET: '0.00', CLIENT_SEPARATE: '400.00' },
+          total: { PROJECT_BUDGET: '1200.00', CLIENT_SEPARATE: '400.00' },
+        });
+        expect(body.expenses).toHaveLength(1);
+      });
+    }
+    await staff('get', projectPath + '/monthly-plans/' + february + '/hours').expect(200)
+      .expect(({ body }) => expect(body).toMatchObject({ plannedHours: '0.00', spentHours: '3.50' }));
+    const februaryReport = await generate(february);
+    const onlyFebruary = [{ id: task.id, title: task.title, reportNote: 'Февральский результат', spentHours: 3.5,
+      completedAt: '2026-02-27T12:00:00.000Z' }];
+    expect(februaryReport.snapshot.tasks).toEqual(onlyFebruary);
+    await staff('put', '/api/reports/' + februaryReport.id).send({ taskIds: [single.id] }).expect(400);
+    await staff('put', '/api/reports/' + februaryReport.id).send({ taskIds: [task.id, task.id] }).expect(200)
+      .expect(({ body }) => expect(body.snapshot.tasks).toEqual(onlyFebruary));
+    expect((await generate(march)).snapshot.tasks).toEqual([]);
+    await time(january, 1);
+    expect((await call('get', publicPath).expect(200)).body.snapshot).toEqual(original);
+    expect((await call('get', publicPath + '/pdf').expect(200)).body).toEqual(pdf);
+
+    const { body: free } = await staff('post', '/api/tasks')
+      .send({ projectId: project.id, title: 'Свободная задача', assigneeId: tenant.userId, deadline: march + '-22', isInReport: true }).expect(201);
+    await staff('get', '/api/tasks/' + free.id).expect(200)
+      .expect(({ body }) => expect(body).toMatchObject({ planMonth: null, monthlyPlanId: null }));
+    expect(await monthRows(march)).toEqual([expect.objectContaining({ id: free.id, plannedInPeriod: false, periodActualHours: 0 })]);
+    expect((await generate(march)).snapshot.tasks).toEqual([]);
+    await staff('post', '/api/tasks/' + free.id + '/time').send({ hours: 1, loggedAt: march + '-24' }).expect(201);
+    expect((await generate(march)).snapshot.tasks).toEqual([expect.objectContaining({ id: free.id, spentHours: 1 })]);
+    const { body: unmarked } = await staff('post', '/api/tasks/' + free.id + '/comments').send({ text: 'Проверка отметки' }).expect(201);
+    await prisma.taskComment.update({ where: { id: unmarked.id }, data: { createdAt: new Date(march + '-25') } });
+    await staff('patch', taskPath + '/comments/' + unmarked.id + '/report').send({ isInReport: true }).expect(404);
+    await staff('patch', '/api/tasks/' + free.id).send({ isInReport: false }).expect(200);
+    const markPath = '/api/tasks/' + free.id + '/comments/' + unmarked.id + '/report';
+    await staff('patch', markPath).send({ isInReport: true }).expect(200);
+    expect((await generate(march)).snapshot.tasks).toEqual([expect.objectContaining({ id: free.id, reportNote: 'Проверка отметки' })]);
+    await staff('patch', markPath).send({ isInReport: false }).expect(200);
+    expect((await generate(march)).snapshot.tasks).toEqual([]);
+  });
+
+  it('only completes directly for the current reporter who is also the primary assignee', async () => {
+    const tenant = await register('direct-completion');
+    const member = async (label: string) => {
+      const address = email(label);
+      await invite(tenant, address, 'seo_specialist').expect(201);
+      const { body } = await accept(mailbox.get(address)!).expect(201);
+      const token = await enter(body.sessionToken, tenant.host);
+      const { body: user } = await call('get', '/api/auth/me', token, tenant.host).expect(200);
+      return { userId: user.id, token };
+    };
+    const worker = await member('direct-worker');
+    const collaborator = await member('direct-collaborator');
+    const watcher = await member('direct-watcher');
+    const staff = (method: Parameters<typeof call>[0], path: string, token = tenant.workspace) => call(method, path, token, tenant.host);
+    const { body: project } = await staff('post', '/api/projects').send({ name: 'Объектные права завершения' }).expect(201);
+    await prisma.projectMember.createMany({ data: [worker, collaborator, watcher].map(person => ({
+      projectId: project.id, companyId: tenant.id, userId: person.userId, projectRole: 'EXECUTOR',
+    })) });
+    const { body: task } = await staff('post', '/api/tasks').send({
+      title: 'Проверка состава', projectId: project.id, assigneeId: tenant.userId,
+      collaboratorIds: [collaborator.userId], watcherIds: [watcher.userId],
+    }).expect(201);
+    const path = '/api/tasks/' + task.id;
+    const action = (name: string, token?: string) => staff('post', path + '/transition', token).send({ action: name });
+    const capability = (expected: boolean, token?: string) => staff('get', path, token).expect(200)
+      .expect(({ body }) => expect(body.capabilities.complete).toBe(expected));
+    await action('complete').expect(409);
+    await action('start').expect(201);
+    await capability(true);
+    for (const person of [collaborator, watcher]) {
+      await capability(false, person.token);
+      await action('complete', person.token).expect(403);
+    }
+    await staff('patch', path + '/participants').send({ assigneeId: worker.userId }).expect(200);
+    await capability(false);
+    await action('complete').expect(403);
+    await action('complete', worker.token).expect(403);
+    await staff('patch', path + '/participants').send({ reporterId: worker.userId }).expect(200);
+    await capability(true, worker.token);
+    await action('complete').expect(403);
+    const finishes = await Promise.all([action('complete', worker.token), action('complete', worker.token)]);
+    expect(finishes.map(result => result.status).sort()).toEqual([201, 409]);
+    expect(await prisma.taskStatusHistory.findMany({ where: { taskId: task.id, newStatus: 'DONE' } }))
+      .toEqual([expect.objectContaining({ oldStatus: 'IN_PROGRESS', changedById: worker.userId })]);
+
+    const { body: delegated } = await staff('post', '/api/tasks').send({
+      title: 'Порученная задача', projectId: project.id, assigneeId: worker.userId,
+    }).expect(201);
+    const delegatedPath = '/api/tasks/' + delegated.id + '/transition';
+    await staff('post', delegatedPath, worker.token).send({ action: 'start' }).expect(201);
+    await staff('post', delegatedPath).send({ action: 'accept' }).expect(409);
+    await staff('post', delegatedPath, worker.token).send({ action: 'submit' }).expect(201);
+    await staff('post', delegatedPath, worker.token).send({ action: 'accept' }).expect(403);
+    await staff('post', delegatedPath).send({ action: 'accept' }).expect(201);
+  });
+
   it('keeps working maps independent and planned work unique while preserving history', async () => {
     const tenant = await register('working-plan');
     const period = '2027-01';
@@ -915,15 +1106,21 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
       .expect(({ body }) => expect(body[0]).toMatchObject({ id: publication.id, projectId: project.id, clientResponse: 'REJECTED' }));
     expect(await prisma.notification.count({ where: { companyId: tenant.id, userId: tenant.userId, eventKey: 'report:client:' + publication.id } })).toBe(1);
     const { body: task } = await staff('post', '/api/tasks').send({ projectId: project.id, title: 'Результат', assigneeId: tenant.userId }).expect(201);
-    for (const action of ['start', 'submit']) await staff('post', '/api/tasks/' + task.id + '/transition').send({ action }).expect(201);
+    const taskTransition = (action: string) => staff('post', '/api/tasks/' + task.id + '/transition').send({ action });
+    await taskTransition('start').expect(201);
     const { body: upload } = await staff('post', '/api/files/upload').attach('file', Buffer.from('Клиентский материал'), 'material.txt').expect(201);
     const path = '/api/projects/' + project.id + '/approvals';
     const { body: approval } = await staff('post', path).send({ title: 'Согласуйте результат', taskId: task.id, attachments: [upload.url] }).expect(201);
+    await taskTransition('complete').expect(409);
+    await taskTransition('submit').expect(201);
     await staff('post', path + '/' + approval.id + '/ready').expect(201);
+    await taskTransition('accept').expect(409);
     const send = () => staff('post', path + '/' + approval.id + '/send');
     await send().expect(403);
     await prisma.projectMember.create({ data: { companyId: tenant.id, userId: tenant.userId, projectId: project.id, projectRole: 'PM' } });
     await send().expect(201);
+    await taskTransition('complete').expect(409);
+    await taskTransition('accept').expect(409);
     expect((await prisma.task.findUniqueOrThrow({ where: { id: task.id } })).lifecycleStatus).toBe('WAITING_CLIENT');
     const approvals = '/api/portal/approvals';
     const respond = (session: string, status: string) => portal('post', approvals + '/' + approval.id + '/respond', session).send({ status, comment: 'Проверено' });
@@ -935,6 +1132,14 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
     const replies = await Promise.all([respond(actual, 'APPROVED'), respond(actual, 'REJECTED')]);
     expect(replies.map(row => row.status).sort()).toEqual([201, 409]);
     expect((await prisma.task.findUniqueOrThrow({ where: { id: task.id } })).lifecycleStatus).toBe('ON_REVIEW');
+    if (replies[1].status === 201) {
+      await taskTransition('accept').expect(409);
+      const { body: revision } = await staff('post', path).send({ title: 'Уточнённые материалы', priorApprovalId: approval.id }).expect(201);
+      await staff('post', path + '/' + revision.id + '/ready').expect(201);
+      await staff('post', path + '/' + revision.id + '/send').expect(201);
+      await portal('post', approvals + '/' + revision.id + '/respond', actual).send({ status: 'APPROVED' }).expect(201);
+    }
+    await taskTransition('accept').expect(201);
 
     const { body: docFile } = await staff('post', '/api/files/upload').attach('file', Buffer.from('Публичный документ'), 'document.txt').expect(201);
     const { body: doc } = await staff('post', '/api/clients/' + client.id + '/documents').send({ url: docFile.url,

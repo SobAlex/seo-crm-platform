@@ -30,6 +30,7 @@ interface Budget {
   hasBudget: boolean
   hasRate: boolean
   expenses: Expense[]
+  taskExpenses: { ownOnly: boolean; month: Record<ExpenseSource, string>; total: Record<ExpenseSource, string> } | null
   history: { id: string; entityId: string; summary: string; createdAt: string }[]
   breakdown: { category: string; amount: string; source: string }[]
   canWrite: boolean
@@ -42,6 +43,7 @@ const categories = {
   SERVICES: 'Платные сервисы', DESIGN: 'Дизайн', OTHER: 'Другие расходы'
 }
 const sources = { PROJECT_BUDGET: 'Из чека проекта', CLIENT_SEPARATE: 'Заказчик оплачивает отдельно' }
+type ExpenseSource = keyof typeof sources
 const choices = (labels: Record<string, string>) => Object.entries(labels).map(([value, label]) => ({ value, label }))
 const labelFor = (labels: Record<string, string>, value: string) => labels[value] ?? value
 const today = new Date().toISOString().slice(0, 10)
@@ -224,6 +226,14 @@ async function saveConditions() {
           </li>
         </ul>
       </template>
+      <dl v-else-if="data.taskExpenses" class="grid sm:grid-cols-2 gap-4 text-sm">
+        <div v-for="(label, source) in sources" :key="source">
+          <dt class="font-medium">{{ label }}{{ data.taskExpenses.ownOnly ? ' · мои расходы' : '' }}</dt>
+          <dd class="text-zinc-600">
+            Месяц {{ amountLabel(data.taskExpenses.month[source]) }} · Всего {{ amountLabel(data.taskExpenses.total[source]) }}
+          </dd>
+        </div>
+      </dl>
       <form v-if="conditions" class="grid sm:grid-cols-2 gap-3 rounded-xl border p-4" @submit.prevent="saveConditions">
         <UiField label="Чек периода"><UInput v-model="conditions.budget" inputmode="decimal" /></UiField>
         <UiField label="Расчётная ставка"><UInput v-model="conditions.hourlyRate" inputmode="decimal" /></UiField>

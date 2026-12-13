@@ -6,10 +6,16 @@ import { currentActor, lockCompany } from '../auth/membership-policy';
 import { assertCan, assertCanWithContext, scopeFor } from '../access';
 import { bindAttachments, normalizeAttachments } from '../files/attachments';
 import { NotificationsService } from '../notifications/notifications.service';
-import { projectWhere, taskAssignmentWhere, taskViewWhere } from '../object-access';
+import { projectWhere, reportWhere, taskAssignmentWhere, taskViewWhere } from '../object-access';
 import { PrismaService } from '../prisma/prisma.service';
 import { resolveProjectId } from '../projects/slugs';
+import { metricMonth } from '../analytics/metrics';
 import { ChangeStatusDto, CorrectTaskTimeDto, CreateCommentDto, CreateTaskDto, type TaskCommand, TaskTimeDto, UpdateTaskDto, UpdateTaskParticipantsDto } from './dto';
+import { taskMonthOrigin, taskPeriod } from './task-period';
+
+const unfinishedClientApproval = {
+  next: { is: null }, status: { not: 'APPROVED' },
+} satisfies Prisma.ClientApprovalWhereInput;
 
 @Injectable()
 export class TasksService {
@@ -42,7 +48,7 @@ export class TasksService {
       if (command === from) return { task, notice: null };
       const action =
         command === 'IN_PROGRESS' ? (from === 'ON_REVIEW' ? 'rework' : 'start')
-          : command === 'ON_REVIEW' ? 'submit' : command === 'DONE' ? 'accept'
+          : command === 'ON_REVIEW' ? 'submit' : command === 'DONE' ? (from === 'IN_PROGRESS' ? 'complete' : 'accept')
             : command === 'REWORK' ? 'rework' : command;
       const note = reason?.trim() || null;
       const ctx = this.contextFor(currentActor, task);
@@ -67,6 +73,14 @@ export class TasksService {
         } else {
           throw new ConflictException('Переход недоступен из текущего статуса задачи');
         }
+      } else if (action === 'complete') {
+        assertCanWithContext(currentActor, 'task.update', ctx);
+        assertCanWithContext(currentActor, 'task.review', ctx);
+        if (task.reporterId !== currentActor.sub || task.assigneeId !== currentActor.sub) {
+          throw new ForbiddenException('Завершить напрямую может только постановщик, который сам выполняет задачу');
+        }
+        if (from !== 'IN_PROGRESS') throw new ConflictException('Задача должна быть в работе');
+        next = 'DONE';
       } else if (action === 'accept' || action === 'rework') {
         assertCanWithContext(currentActor, 'task.review', ctx);
         if (from !== 'ON_REVIEW') throw new ConflictException('Задача должна быть на проверке');
@@ -83,6 +97,9 @@ export class TasksService {
       } else {
         throw new BadRequestException('Выберите допустимую команду перехода');
       }
+      if (next === 'DONE' && await tx.clientApproval.findFirst({
+        where: { taskId: id, companyId: currentActor.companyId, ...unfinishedClientApproval }, select: { id: true },
+      })) throw new ConflictException('Сначала получите согласование клиента');
       this.requireAssignee(next, task.assigneeId);
       const updated = await tx.task.update({
         where: { id },
@@ -160,10 +177,11 @@ export class TasksService {
   }
 
   async list(actor: AuthPayload, filter?: { projectId?: string; planMonth?: string }) {
+    const period = filter?.planMonth ? taskPeriod(filter.planMonth, actor) : null;
     const where: Prisma.TaskWhereInput = {
       ...taskViewWhere(actor),
       ...(filter?.projectId ? { projectId: resolveProjectId(filter.projectId) } : {}),
-      ...(filter?.planMonth ? { planMonth: filter.planMonth } : {}),
+      ...(period ? { AND: [period.visible] } : {}),
     };
 
     const [rows, members] = await Promise.all([
@@ -172,7 +190,10 @@ export class TasksService {
         orderBy: { createdAt: 'desc' },
         take: 500,
         include: {
-          project: { select: { id: true, name: true, domain: true } },
+          project: { select: { id: true, name: true, domain: true, companyId: true, archivedAt: true, status: true,
+            members: { where: { userId: actor.sub }, select: { userId: true, projectRole: true } } } },
+          approvals: { where: unfinishedClientApproval, take: 1, select: { id: true } },
+          timeLogs: { where: { loggedAt: period?.dates }, take: period ? undefined : 0, select: { hours: true } },
           assignee: { select: { id: true, firstName: true, lastName: true, email: true } },
           creator: { select: { id: true, firstName: true, lastName: true } },
           assignees: { where: { role: { in: ['COLLABORATOR', 'WATCHER'] } }, select: { userId: true, role: true } },
@@ -270,6 +291,13 @@ export class TasksService {
         })),
         deadline: row.deadline,
         planMonth: row.planMonth,
+        monthlyPlanId: row.monthlyPlanId,
+        originMonth: taskMonthOrigin(row),
+        ...(period && {
+          isCarryover: taskMonthOrigin(row) < period.month,
+          periodActualHours: Number(row.timeLogs.reduce((sum, { hours }) => sum.add(hours), new Prisma.Decimal(0))),
+        }),
+        canComplete: this.canComplete(actor, row, row.approvals.length > 0),
         roadmapStageId: row.roadmapStageId,
         roadmapItemId: row.roadmapItemId,
         isInReport: row.isInReport,
@@ -292,6 +320,8 @@ export class TasksService {
             name: true,
             domain: true,
             companyId: true,
+            archivedAt: true,
+            status: true,
             members: { select: { userId: true, projectRole: true } },
             roadmapStages: { orderBy: [{ monthIndex: 'asc' }, { sortOrder: 'asc' }], select: { id: true, title: true } },
           },
@@ -306,6 +336,12 @@ export class TasksService {
         },
         primaryMembership: {
           select: { isActive: true, blockedAt: true, user: { select: { blockedAt: true } } },
+        },
+        approvals: { where: unfinishedClientApproval, take: 1, select: { id: true } },
+        reportLinks: {
+          where: scopeFor(actor, 'report.view') === 'deny' ? { id: { in: [] } } : { report: reportWhere(actor, 'report.view') },
+          select: { report: { select: { id: true, month: true } } },
+          orderBy: { report: { month: 'desc' } },
         },
         participantHistory: { orderBy: [{ recordedAt: 'desc' }, { id: 'desc' }], take: 100 },
         parentTask: {
@@ -358,12 +394,15 @@ export class TasksService {
       workflowStatusName: task.workflowStatus?.name ?? null,
       isInReport: task.isInReport,
       reportNote: task.reportNote,
+      reports: task.reportLinks.map(({ report }) => report),
       plannedHours: Number(task.plannedHours),
       actualHours: Number(task.actualHours),
       deadline: task.deadline,
       reviewComment: task.reviewComment,
       assigneeId: task.assigneeId,
       planMonth: task.planMonth,
+      monthlyPlanId: task.monthlyPlanId,
+      originMonth: taskMonthOrigin(task),
       roadmapStageId: task.roadmapStageId,
       roadmapItemId: task.roadmapItemId,
       roadmapStages: task.project.roadmapStages,
@@ -387,6 +426,8 @@ export class TasksService {
         changeDeadline: mayWork && ctx.isSetter === true,
         workStep: mayWork && ctx.isAssignee === true && can(actor.role, 'task.update', ctx),
         review: mayWork && can(actor.role, 'task.review', ctx),
+        accept: mayWork && can(actor.role, 'task.review', ctx) && task.approvals.length === 0,
+        complete: task.lifecycleStatus === 'IN_PROGRESS' && this.canComplete(actor, task, task.approvals.length > 0),
         submit: mayWork && task.assigneeId === actor.sub && can(actor.role, 'task.update', ctx),
         logTime: mayWork && can(actor.role, 'time.log', ctx) &&
           Boolean(ctx.isAssignee || ctx.isSetter || task.assignees.some(({ userId }) => userId === actor.sub)),
@@ -466,7 +507,7 @@ export class TasksService {
       const parentTaskId = await this.resolveParentTask(actor.companyId, projectId, dto.parentTaskId ?? dto.parentId, undefined, tx);
       let monthlyPlanId: string | undefined;
       if (dto.planMonth) {
-        const periodMonth = new Date(dto.planMonth + '-01T00:00:00Z');
+        const periodMonth = new Date(metricMonth(dto.planMonth) + '-01T00:00:00Z');
         const existing = await tx.projectMonthlyPlan.findFirst({
           where: { projectId, periodMonth, archivedAt: null, trashedAt: null }, select: { id: true },
         });
@@ -486,7 +527,7 @@ export class TasksService {
           monthlyPlanId,
           ...links,
           ...workflow,
-          planMonth: dto.planMonth || (dto.deadline ? dto.deadline.slice(0, 7) : null),
+          planMonth: dto.planMonth ?? null,
           title: dto.title.trim(),
           description: dto.description?.trim() || null,
           deadline: dto.deadline ? new Date(dto.deadline) : null,
@@ -500,6 +541,7 @@ export class TasksService {
       await this.replaceParticipants(tx, created.id, actor.companyId, created.assigneeId, 'COLLABORATOR', dto.collaboratorIds);
       await this.replaceParticipants(tx, created.id, actor.companyId, created.assigneeId, 'WATCHER', dto.watcherIds);
       await this.recordStatusHistory(tx, created.id, actor.sub, null, 'PLANNED');
+      if (created.isInReport && created.reportNote) await this.addReportNote(tx, created.id, actor.sub, created.reportNote);
       return { task: created, created: true };
     });
     const { task } = result;
@@ -530,6 +572,9 @@ export class TasksService {
       }
       if (dto.spentHours !== undefined && dto.spentHours !== Number(current.actualHours)) {
         throw new BadRequestException('Фактические часы меняются через журнал времени');
+      }
+      if (dto.planMonth !== undefined && dto.planMonth !== current.planMonth) {
+        throw new ConflictException('Первоначальный месяц задаёт рабочий план. Свободную задачу можно прикрепить к плану отдельно');
       }
       const deadline = dto.deadline === undefined ? undefined : dto.deadline ? new Date(dto.deadline) : null;
       if (deadline !== undefined && deadline?.getTime() !== current.deadline?.getTime() && !ctx.isSetter) {
@@ -579,7 +624,6 @@ export class TasksService {
           assigneeId: assigned,
           parentTaskId,
           ...links,
-          planMonth: dto.planMonth === undefined ? undefined : dto.planMonth || null,
           ...workflow,
           deadline,
           plannedHours: dto.estimatedHours,
@@ -587,6 +631,14 @@ export class TasksService {
           reportNote: dto.reportNote === undefined ? undefined : dto.reportNote?.trim() || null,
         },
       });
+      if (task.isInReport && task.reportNote && (
+        task.reportNote !== current.reportNote ||
+        (!current.isInReport && !await tx.taskComment.findFirst({
+          where: { taskId: id, isReportNote: true, text: task.reportNote }, select: { id: true },
+        }))
+      )) {
+        await this.addReportNote(tx, id, liveActor.sub, task.reportNote);
+      }
       const notices = [];
       if (assigned !== undefined) {
         for (const userId of new Set([assigned, current.assigneeId].filter((userId): userId is string => Boolean(userId)))) {
@@ -730,6 +782,7 @@ export class TasksService {
       if (external && (dto.isInReport || dto.audience === 'internal')) {
         throw new ForbiddenException('Подрядчик пишет в обсуждение участников задачи');
       }
+      if (dto.isInReport) assertCanWithContext(liveActor, 'report.draft', ctx);
       const isInternal = !external && dto.audience !== 'participants';
       if (dto.requestId) {
         const existing = await tx.taskComment.findUnique({
@@ -756,9 +809,6 @@ export class TasksService {
             hours: dto.hours, comment: text, loggedAt: new Date(),
           },
         });
-      }
-      if (dto.isInReport) {
-        await tx.task.update({ where: { id }, data: { isInReport: true, reportNote: text } });
       }
       const participants = [...new Set([task.reporterId, task.assigneeId, ...task.assignees.map((item) => item.userId)])]
         .filter((id): id is string => id !== null && id !== actor.sub);
@@ -796,6 +846,15 @@ export class TasksService {
       author: saved.author ? [saved.author.firstName, saved.author.lastName].join(' ').trim() : 'Сотрудник',
       createdAt: saved.createdAt,
     };
+  }
+
+  async setCommentReport(actor: AuthPayload, id: string, commentId: string, isInReport: boolean) {
+    return this.mutate(actor, id, async (tx, liveActor, task) => {
+      assertCanWithContext(liveActor, 'report.draft', this.contextFor(liveActor, task));
+      const result = await tx.taskComment.updateMany({ where: { id: commentId, taskId: id }, data: { isReportNote: isInReport } });
+      if (!result.count) throw new NotFoundException('Комментарий не найден');
+      return { id: commentId, isInReport };
+    });
   }
 
   async listTime(actor: AuthPayload, id: string) {
@@ -884,6 +943,15 @@ export class TasksService {
     if (status !== TaskLifecycleStatus.PLANNED && !assigneeId) {
       throw new BadRequestException('Назначьте основного исполнителя перед началом работы');
     }
+  }
+
+  private canComplete(actor: AuthPayload, task: Pick<TaskRow, 'creatorId' | 'reporterId' | 'assigneeId' | 'project' | 'archivedAt'>,
+    blockedByApproval: boolean) {
+    if (blockedByApproval || task.archivedAt || task.project.archivedAt || task.project.status === 'ARCHIVED' ||
+      task.reporterId !== actor.sub || task.assigneeId !== actor.sub ||
+      !this.mayWork(actor, task.project.members)) return false;
+    const ctx = this.contextFor(actor, task);
+    return can(actor.role, 'task.update', ctx) && can(actor.role, 'task.review', ctx);
   }
 
   private mayWork(actor: AuthPayload, members: { userId: string; projectRole: string }[]) {
@@ -1007,6 +1075,10 @@ export class TasksService {
       },
     });
   }
+
+  private async addReportNote(tx: Prisma.TransactionClient, taskId: string, authorId: string, text: string) {
+    await tx.taskComment.create({ data: { taskId, authorId, text, isInternal: true, isReportNote: true } });
+  }
 }
 
 type TaskRow = {
@@ -1017,6 +1089,9 @@ type TaskRow = {
   lifecycleStatus: TaskLifecycleStatus;
   reviewComment: string | null;
   deadline: Date | null;
+  planMonth: string | null;
+  isInReport: boolean;
+  reportNote: string | null;
   archivedAt: Date | null;
   actualHours: Prisma.Decimal;
   workflowStatusId: string | null;

@@ -4,7 +4,7 @@ import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsISO8601, IsNumber, IsOptional
 import { AttachmentDto } from '../files/attachments';
 
 const LIFECYCLE_STATUSES = Object.values(TaskLifecycleStatus);
-const TASK_COMMANDS = ['start', 'resume', 'submit', 'accept', 'rework'] as const;
+const TASK_COMMANDS = ['start', 'resume', 'submit', 'complete', 'accept', 'rework'] as const;
 export type TaskCommand = (typeof TASK_COMMANDS)[number];
 
 export class TransitionTaskDto {
@@ -133,7 +133,7 @@ export class UpdateTaskDto {
 
   @IsOptional()
   @Matches(/^\d{4}-(0[1-9]|1[0-2])$/, { message: 'Укажите месяц плана в формате ГГГГ-ММ' })
-  planMonth?: string;
+  planMonth?: string | null;
 
   @IsOptional()
   @IsString()
@@ -266,6 +266,11 @@ export class CreateCommentDto {
   @ValidateNested({ each: true })
   @Type(() => AttachmentDto)
   attachments?: AttachmentDto[];
+}
+
+export class TaskCommentReportDto {
+  @IsBoolean()
+  isInReport!: boolean;
 }
 
 export class TaskTimeDto {

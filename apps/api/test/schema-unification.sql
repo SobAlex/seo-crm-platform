@@ -116,6 +116,15 @@ SELECT pg_temp.expect_failure($q$ INSERT INTO "ClientApproval" (id,"companyId","
 SELECT pg_temp.expect_failure($q$ UPDATE "Task" SET "roadmapStageId" = 'stage5-test-s2' WHERE id = 'stage5-test-task1' $q$, '23503', 'task stage from another project rejected');
 SELECT pg_temp.expect_failure($q$ UPDATE "ProjectRoadmapItem" SET "stageId" = 'stage5-test-s2' WHERE id = 'stage5-test-item' $q$, '23503', 'roadmap item stage must share project');
 SELECT pg_temp.expect_failure($q$ UPDATE "Task" SET "monthlyPlanId" = 'stage5-test-plan-b' WHERE id = 'stage5-test-task1' $q$, '23503', 'task plan from another project rejected');
+SELECT pg_temp.expect_failure($q$ UPDATE "Task" SET "monthlyPlanId" = 'stage5-test-plan', "planMonth" = '2027-01' WHERE id = 'stage5-test-task1' $q$, '23514', 'task month must match the linked plan');
+UPDATE "Task" SET "monthlyPlanId" = 'stage5-test-plan', "planMonth" = '2026-12' WHERE id = 'stage5-test-task1';
+UPDATE "Task" SET "deadline" = TIMESTAMP '2027-01-20' WHERE id = 'stage5-test-task1';
+SELECT pg_temp.assert_ok((SELECT "monthlyPlanId" = 'stage5-test-plan' AND "planMonth" = '2026-12'
+  AND "deadline" = TIMESTAMP '2027-01-20' FROM "Task" WHERE id = 'stage5-test-task1'), 'deadline change preserves plan membership');
+SELECT pg_temp.expect_failure($q$ UPDATE "Task" SET "planMonth" = '2027-01' WHERE id = 'stage5-test-task1' $q$, '23514', 'linked task month is immutable');
+SELECT pg_temp.expect_failure($q$ UPDATE "Task" SET "monthlyPlanId" = NULL WHERE id = 'stage5-test-task1' $q$, '23514', 'linked task cannot be detached');
+SELECT pg_temp.expect_failure($q$ UPDATE "Task" SET "createdAt" = TIMESTAMP '2027-01-01' WHERE id = 'stage5-test-task1' $q$, '23514', 'original task creation date is immutable');
+SELECT pg_temp.expect_failure($q$ UPDATE "ProjectMonthlyPlan" SET "periodMonth" = DATE '2027-01-01' WHERE id = 'stage5-test-plan' $q$, '23514', 'plan with tasks cannot move to another month');
 SELECT pg_temp.expect_failure($q$ UPDATE "Task" SET "categoryId" = 'stage5-test-workflow', "workflowStatusId" = 'stage5-test-status2' WHERE id = 'stage5-test-task1' $q$, '23503', 'workflow status must belong to category');
 SELECT pg_temp.expect_failure($q$ UPDATE "Task" SET "parentTaskId" = 'stage5-test-task2' WHERE id = 'stage5-test-task1' $q$, '23503', 'parent from another project rejected');
 UPDATE "Task" SET "parentTaskId" = 'stage5-test-task4' WHERE id = 'stage5-test-task1';

@@ -39,7 +39,7 @@ interface ApiReportDetail {
     tasks: { id: string; title: string; reportNote: string | null; spentHours: number; completedAt: string | null }[]
   }
   includedTaskIds: string[]
-  availableTasks: { id: string; title: string; reportNote: string; spentHours: number; status: string; isInReport: boolean; included: boolean }[]
+  availableTasks: { id: string; title: string; reportNote: string | null; spentHours: number; completedAt: string | null; isInReport: boolean; included: boolean }[]
 }
 
 const report = ref<ApiReportDetail | null>(null)
@@ -304,17 +304,17 @@ const TIP_COMPOSE = 'Составлять отчёты может сотрудн
       <section class="bg-white rounded-2xl shadow-card overflow-hidden print:shadow-none print:border print:border-zinc-200">
         <div class="px-4 lg:px-6 py-4">
           <h3 class="text-sm font-semibold tracking-tight">Задачи, включаемые в отчёт</h3>
-          <p class="text-xs text-zinc-500 mt-0.5">Отметьте выполненные задачи проекта для показа клиенту · без внутренних часов и себестоимости</p>
+          <p class="text-xs text-zinc-500 mt-0.5">Выберите работы этого месяца для клиентского отчёта.</p>
         </div>
-        <p v-if="!report.availableTasks.length" class="px-4 lg:px-6 py-6 border-t border-zinc-100 text-sm text-zinc-500">В проекте пока нет задач.</p>
+        <p v-if="!report.availableTasks.length" class="px-4 lg:px-6 py-6 border-t border-zinc-100 text-sm text-zinc-500">В этом месяце нет выполненных работ.</p>
         <ul v-else class="divide-y divide-zinc-100 border-t border-zinc-100">
           <li v-for="t in report.availableTasks" :key="t.id" class="px-4 lg:px-6 py-3 flex items-start gap-3">
             <input v-model="selectedTaskIds" :disabled="!editing" type="checkbox" :value="t.id" class="mt-1 w-4 h-4 rounded accent-accent shrink-0">
             <div class="min-w-0 flex-1">
               <div class="text-sm font-medium text-zinc-900">{{ t.title }}</div>
-              <div v-if="t.reportNote" class="text-xs text-zinc-500 mt-0.5">{{ t.reportNote }}</div>
+              <div v-if="t.reportNote" class="text-xs text-zinc-500 mt-0.5"><span :class="RICH" v-html="renderSafeMessageHtml(t.reportNote)" /></div>
             </div>
-            <span class="text-xs text-zinc-400 shrink-0">{{ t.status }}</span>
+            <span v-if="t.completedAt" class="text-xs text-zinc-500 shrink-0">Завершена в этом месяце</span>
           </li>
         </ul>
       </section>

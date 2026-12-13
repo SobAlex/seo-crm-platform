@@ -167,6 +167,7 @@ async function loadTasks() {
         reportCommentsCount?: number
         actualHours?: number
         reviewComment?: string | null
+        canComplete: boolean
       }>>('/api/tasks', { credentials: 'include' }),
       crmFetch<WorkflowCategoryItem[]>('/api/templates/workflows', { credentials: 'include' }),
       crmFetch<Array<{ id: string; name: string }>>('/api/projects', { credentials: 'include' }),
@@ -193,6 +194,7 @@ async function loadTasks() {
         co: row.collaboratorIds,
         watchers: row.watcherIds,
         reporter: row.reporterId,
+        canComplete: row.canComplete,
         work: row.roadmapItemId ?? undefined,
         creator: row.creatorId || '',
         creatorName: row.creatorName || '',
@@ -473,7 +475,7 @@ function toggleRow(id: number | string, on: boolean) {
   selected.value = on ? [...selected.value, id] : selected.value.filter(x => x !== id)
 }
 
-// Перемещение задач. Порученную задачу принимает постановщик (или руководитель/менеджер), принять можно только с проверки.
+// Порученные задачи принимаются с проверки. Для собственной задачи сервер выдаёт разрешение на прямое завершение.
 // Перенос в «В работе» ставит первый этап направления, в «Принята» — финальный; промежуточные этапы сохраняются.
 const canAccept = (t: BoardTask) => can('task.review', { isSetter: t.reporter === me.value })
 const acceptorName = (t: BoardTask) => (t.acceptor ? personName(t.acceptor) : 'постановщик')
@@ -484,7 +486,7 @@ async function moveGlobal(t: BoardTask, to: TaskStatus, quiet = false): Promise<
   if (from === to) return false
   if (from === 'done') return fail('Принятые задачи не перемещаются')
   const acceptable = canAccept(t)
-  if (to === 'done') {
+  if (to === 'done' && !(from === 'progress' && t.canComplete)) {
     if (!acceptable) return fail('Порученную задачу принимает постановщик' + (t.acceptor ? ' — ' + personName(t.acceptor) : ''))
     if (from !== 'review') return fail('Сначала задачу нужно передать на проверку')
   }

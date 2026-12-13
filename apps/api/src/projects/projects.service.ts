@@ -31,6 +31,7 @@ import {
 import { projectSlug, resolveProjectId } from './slugs';
 import { responsibleMember } from './team';
 import { BudgetService } from './budget/budget.service';
+import { firstTaskCompletion, taskMonthOrigin, taskMonthlyCounts, taskPeriod } from '../tasks/task-period';
 
 function monthDate(value?: string): Date {
   return new Date(metricMonth(value) + '-01T00:00:00.000Z');
@@ -80,6 +81,7 @@ export class ProjectsService {
     const accessScope = scopeFor(actor, 'project.view');
     const onlyMine = accessScope === 'member' || scopeParam === 'my' || scopeParam === 'mine';
     const kpiMonth = metricMonth(rawKpiMonth);
+    const period = taskPeriod(kpiMonth, actor);
 
     const rows = await this.prisma.project.findMany({
       where: {
@@ -94,8 +96,8 @@ export class ProjectsService {
         _count: { select: { tasks: { where: taskViewWhere(actor) } } },
         monthlyMetrics: { where: { month: kpiMonth }, take: 1 },
         tasks: {
-          where: taskViewWhere(actor),
-          select: { lifecycleStatus: true, planMonth: true, deadline: true },
+          where: { ...taskViewWhere(actor), AND: [period.visible] },
+          select: { monthlyPlanId: true, planMonth: true, statusHistory: firstTaskCompletion },
         },
       },
     });
@@ -104,9 +106,7 @@ export class ProjectsService {
       const isMember = row.members.some((m) => m.userId === actor.sub);
       const showFee = can(role, 'finance.fee.view', { isMember });
       const mm = row.monthlyMetrics[0] ?? null;
-      const monthTasks = row.tasks.filter((t) => (t.planMonth ?? toPlanMonth(t.deadline)) === kpiMonth);
-      const worksDone = monthTasks.filter((t) => t.lifecycleStatus === TaskLifecycleStatus.DONE).length;
-      const worksTotal = monthTasks.length;
+      const { done: worksDone, total: worksTotal, planned: worksPlanned } = taskMonthlyCounts(row.tasks, kpiMonth);
       const summary = summaries.get(row.id)!;
       const spentHours = Number(summary.spentHours);
       const limit = summary.availableHours ?? summary.projectManualHoursLimit;
@@ -129,7 +129,7 @@ export class ProjectsService {
           traffic: { actual: mm?.actualTraffic ?? null, plan: mm?.plannedTraffic ?? null },
           leads: { actual: mm?.actualLeads ?? null, plan: mm?.plannedLeads ?? null },
           top10: { actual: mm?.actualTop10 ?? null, plan: mm?.plannedTop10 ?? null },
-          works: { done: worksDone, total: worksTotal },
+          works: { done: worksDone, total: worksTotal, planned: worksPlanned },
           hours: { spent: spentHours, limit: hoursLimit },
         },
       };
@@ -143,6 +143,7 @@ export class ProjectsService {
     const accessScope = scopeFor(actor, 'metrics.view');
     const onlyMine = accessScope === 'member' || params.scope === 'my' || params.scope === 'mine';
     const kpiMonth = metricMonth(params.kpiMonth);
+    const period = taskPeriod(kpiMonth, actor);
     const fromMonth = params.fromMonth && metricMonth(params.fromMonth);
     const toMonth = params.toMonth && metricMonth(params.toMonth);
     const [rangeFrom, rangeTo] =
@@ -169,7 +170,7 @@ export class ProjectsService {
           traffic: { actual: null, plan: null },
           leads: { actual: null, plan: null },
           top10: { actual: null, plan: null },
-          works: { done: 0, total: 0 },
+          works: { done: 0, total: 0, planned: 0 },
           hours: { spent: 0, limit: 0 },
         },
         availableMonths: [],
@@ -186,8 +187,8 @@ export class ProjectsService {
         orderBy: { month: 'asc' },
       }),
       this.prisma.task.findMany({
-        where: { ...taskViewWhere(actor), projectId: { in: projectIds } },
-        select: { lifecycleStatus: true, planMonth: true, deadline: true },
+        where: { ...taskViewWhere(actor), projectId: { in: projectIds }, AND: [period.visible] },
+        select: { monthlyPlanId: true, planMonth: true, statusHistory: firstTaskCompletion },
       }),
       this.budget.readSummaries(actor, projectIds, kpiMonth),
     ]);
@@ -209,9 +210,7 @@ export class ProjectsService {
     const top10Actual = avgNullable(kpiMetricRows.map((r) => r.actualTop10));
     const top10Plan = avgNullable(kpiMetricRows.map((r) => r.plannedTop10));
 
-    const monthTasks = tasks.filter((t) => (t.planMonth ?? toPlanMonth(t.deadline)) === kpiMonth);
-    const worksDone = monthTasks.filter((t) => t.lifecycleStatus === TaskLifecycleStatus.DONE).length;
-    const worksTotal = monthTasks.length;
+    const { done: worksDone, total: worksTotal, planned: worksPlanned } = taskMonthlyCounts(tasks, kpiMonth);
     const spentHours = Math.round([...summaries.values()].reduce((sum, row) => sum + Number(row.spentHours), 0) * 100) / 100;
     const availableHours = [...summaries.values()].map(row => row.availableHours ?? row.projectManualHoursLimit);
     const limit = sumNullable(availableHours.map(value => value === null ? null : Number(value)));
@@ -248,7 +247,7 @@ export class ProjectsService {
         traffic: { actual: trafficActual, plan: trafficPlan },
         leads: { actual: leadsActual, plan: leadsPlan },
         top10: { actual: top10Actual, plan: top10Plan },
-        works: { done: worksDone, total: worksTotal },
+        works: { done: worksDone, total: worksTotal, planned: worksPlanned },
         hours: { spent: spentHours, limit: limit === null ? null : Math.round(limit * 100) / 100 },
       },
       availableMonths,
@@ -420,7 +419,7 @@ export class ProjectsService {
             id: t.id,
             title: t.title,
             status: t.lifecycleStatus,
-            planMonth: t.planMonth ?? toPlanMonth(t.deadline),
+            planMonth: t.planMonth,
             deadline: t.deadline,
             plannedHours: Number(t.plannedHours),
           })),
@@ -454,7 +453,8 @@ export class ProjectsService {
         plannedHours: Number(task.plannedHours),
         actualHours: Number(task.actualHours),
         deadline: task.deadline,
-        planMonth: task.planMonth ?? toPlanMonth(task.deadline),
+        planMonth: task.planMonth,
+        originMonth: taskMonthOrigin(task),
         roadmapStageId: task.roadmapStageId,
         roadmapStageTitle: task.roadmapStage?.title ?? null,
         roadmapItemId: task.roadmapItemId,
@@ -922,6 +922,7 @@ export class ProjectsService {
   async getKpiForMonth(actor: AuthPayload, id: string, rawMonth?: string) {
     const projectRow = await this.ownedProject(actor, id, 'metrics.view');
     const month = metricMonth(rawMonth);
+    const period = taskPeriod(month, actor);
 
     const [budget, monthlyMetric, tasks] = await Promise.all([
       this.budget.read(actor, projectRow.id, month, undefined, true),
@@ -929,14 +930,12 @@ export class ProjectsService {
         where: { projectId_month: { projectId: projectRow.id, month } },
       }),
       this.prisma.task.findMany({
-        where: { ...taskViewWhere(actor), projectId: projectRow.id },
-        select: { lifecycleStatus: true, planMonth: true, deadline: true, actualHours: true },
+        where: { ...taskViewWhere(actor), projectId: projectRow.id, AND: [period.visible] },
+        select: { monthlyPlanId: true, planMonth: true, statusHistory: firstTaskCompletion },
       }),
     ]);
 
-    const monthTasks = tasks.filter((t) => (t.planMonth ?? toPlanMonth(t.deadline)) === month);
-    const tasksTotal = monthTasks.length;
-    const tasksDone = monthTasks.filter((t) => t.lifecycleStatus === TaskLifecycleStatus.DONE).length;
+    const { done: tasksDone, total: tasksTotal, planned } = taskMonthlyCounts(tasks, month);
     const spentHours = Number(budget.spentHours);
     const displayedLimit = budget.availableHours ?? budget.projectManualHoursLimit;
     const hoursLimit = displayedLimit === null ? null : Number(displayedLimit);
@@ -961,6 +960,7 @@ export class ProjectsService {
       tasks: {
         done: tasksDone,
         total: tasksTotal,
+        planned,
         pct: tasksTotal > 0 ? Math.round((tasksDone / tasksTotal) * 100) : null,
       },
       hours: {
@@ -972,15 +972,18 @@ export class ProjectsService {
   }
 
   async listTasks(actor: AuthPayload, id: string, planMonth?: string) {
+    const period = planMonth ? taskPeriod(planMonth, actor) : null;
     const project = await this.ownedProject(actor, id, 'project.view');
     const rows = await this.prisma.task.findMany({
       where: {
         ...taskViewWhere(actor),
         projectId: project.id,
-        ...(planMonth ? { planMonth } : {}),
+        ...(period ? { AND: [period.visible] } : {}),
       },
       orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
       include: {
+        timeLogs: { where: { loggedAt: period?.dates }, take: period ? undefined : 0, select: { hours: true } },
+        statusHistory: firstTaskCompletion,
         assignee: { select: { id: true, firstName: true, lastName: true } },
         roadmapStage: { select: { id: true, title: true } },
       },
@@ -992,7 +995,14 @@ export class ProjectsService {
       plannedHours: Number(task.plannedHours),
       actualHours: Number(task.actualHours),
       deadline: task.deadline,
-      planMonth: task.planMonth ?? toPlanMonth(task.deadline),
+      planMonth: task.planMonth,
+      originMonth: taskMonthOrigin(task),
+      ...(period && {
+        isCarryover: taskMonthOrigin(task) < period.month,
+        plannedInPeriod: task.monthlyPlanId !== null && task.planMonth === period.month,
+        completedInPeriod: Boolean(task.statusHistory[0] && calendarMonth(task.statusHistory[0].createdAt) === period.month),
+        periodActualHours: Number(task.timeLogs.reduce((sum, { hours }) => sum.add(hours), new Prisma.Decimal(0))),
+      }),
       roadmapStageId: task.roadmapStageId,
       roadmapStageTitle: task.roadmapStage?.title ?? null,
       roadmapItemId: task.roadmapItemId,
@@ -1012,7 +1022,7 @@ export class ProjectsService {
     const [budget, estimate] = await Promise.all([
       this.budget.read(actor, project.id, month, undefined, true),
       this.prisma.task.aggregate({
-        where: { ...taskViewWhere(actor), projectId: project.id, planMonth: month, archivedAt: null },
+        where: { ...taskViewWhere(actor), projectId: project.id, ...taskPeriod(month).planned, archivedAt: null },
         _sum: { plannedHours: true },
       }),
     ]);

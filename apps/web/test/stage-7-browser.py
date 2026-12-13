@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify stage 7 working flows and responsive routes through the local HTTPS stack."""
 import argparse
+from datetime import datetime, timedelta, timezone
 import email
 from email import policy
 import importlib.util
@@ -65,6 +66,82 @@ def invited_page(browser, owner, args, workspace, role, client_id=None):
     user = checked(page, "/api/auth/me")
     assert user["role"] == role, user["role"]
     return page, user
+
+
+def verify_carryover(owner, colleague, workspace, actor_id, colleague_id):
+    today = datetime.now(timezone.utc).date()
+    previous_day = today.replace(day=1) - timedelta(days=1)
+    initial = previous_day.strftime("%Y-%m")
+    current = today.strftime("%Y-%m")
+    project = checked(owner, "/api/projects", "POST", {"name": "Проверка переходящих задач"})
+    base = f"/api/projects/{project['id']}"
+    checked(owner, base + "/members", "POST", {"userId": colleague_id, "projectRole": "EXECUTOR"})
+    task = checked(owner, "/api/tasks", "POST", {
+        "title": "Переходящая рабочая задача", "projectId": project["id"],
+        "assigneeId": actor_id, "planMonth": initial, "deadline": str(previous_day), "isInReport": True,
+    })
+    path = f"/api/tasks/{task['id']}"
+    checked(owner, path, "PATCH", {"deadline": str(today)})
+    checked(owner, path + "/time", "POST", {"hours": 1.25, "loggedAt": str(previous_day)})
+    checked(owner, path + "/time", "POST", {"hours": 2.5, "loggedAt": str(today)})
+    for date, amount in [(previous_day, "1200"), (today, "400")]:
+        checked(owner, base + "/budget/expenses", "POST", {
+            "taskId": task["id"], "amount": amount, "description": "Расход переходящей задачи",
+            "category": "DEVELOPMENT", "source": "PROJECT_BUDGET", "incurredOn": str(date),
+        })
+    comment = checked(owner, path + "/comments", "POST", {"text": "Результат текущего месяца"})
+    owner.goto(workspace + f"/tasks/{task['id']}")
+    owner.get_by_role("button", name="Взять в работу", exact=True).click()
+    expect(owner.get_by_role("button", name="Завершить задачу", exact=True)).to_be_enabled()
+    note = owner.locator(f"#comment-{comment['id']}")
+    note.get_by_role("button", name="В отчёт", exact=True).click()
+    expect(note.get_by_text("В отчёте клиенту", exact=True)).to_be_visible()
+    owner.reload()
+    expect(note.get_by_text("В отчёте клиенту", exact=True)).to_be_visible()
+    owner.get_by_role("button", name="Завершить задачу", exact=True).click()
+    expect(owner.get_by_text("Работа принята", exact=True)).to_be_visible()
+    assert checked(owner, path)["actualHours"] == 3.75
+    task_budget = owner.locator("section").filter(has=owner.get_by_role("heading", name="Расходы задачи", exact=True)).last
+    expect(task_budget.get_by_text("Из чека проекта", exact=True).first).to_be_visible()
+    assert checked(owner, base + f"/budget?month={current}&taskId={task['id']}")["taskExpenses"]["total"]["PROJECT_BUDGET"] == "1600.00"
+
+    owner.goto(workspace + f"/projects/{project['id']}#month")
+    period = owner.locator("section").filter(has=owner.get_by_role("heading", name="Задачи на", exact=False)).last
+    row = period.locator("tr").filter(has=owner.get_by_role("link", name="Переходящая рабочая задача", exact=True))
+    expect(row.get_by_text("Переходящая · с", exact=False)).to_be_visible()
+    expect(row.get_by_text("2.5 ч за месяц", exact=True)).to_be_visible()
+    expect(period.get_by_text("В плане 0 · переходящих 1 · всего в месяце 1 · завершено в месяце 1", exact=True)).to_be_visible()
+    period.get_by_role("button", name="Предыдущий месяц", exact=True).click()
+    expect(row.get_by_text("1.25 ч за месяц", exact=True)).to_be_visible()
+    expect(row.get_by_text("Переходящая · с", exact=False)).to_have_count(0)
+    expect(period.get_by_text("В плане 1 · переходящих 0 · всего в месяце 1 · завершено в месяце 0", exact=True)).to_be_visible()
+    assert row.get_by_role("link").get_attribute("href") == f"/tasks/{task['id']}"
+
+    reports = [checked(owner, "/api/reports/generate", "POST", {"projectId": project["id"], "month": month})
+        for month in (initial, current)]
+    assert [report["snapshot"]["tasks"][0]["spentHours"] for report in reports] == [1.25, 2.5]
+    assert reports[0]["snapshot"]["tasks"][0]["completedAt"] is None
+    assert reports[1]["snapshot"]["tasks"][0]["completedAt"] is not None
+    owner.goto(workspace + f"/reports/{reports[0]['id']}?view=client")
+    expect(owner.get_by_role("heading", name="Переходящая рабочая задача", exact=True)).to_be_visible()
+    expect(owner.get_by_text("Результат текущего месяца", exact=True)).to_have_count(0)
+    owner.goto(workspace + f"/reports/{reports[1]['id']}?view=client")
+    expect(owner.get_by_text("Результат текущего месяца", exact=True).first).to_be_visible()
+
+    delegated = checked(owner, "/api/tasks", "POST", {"title": "Задача с другим исполнителем",
+        "projectId": project["id"], "assigneeId": actor_id})
+    delegated_path = f"/api/tasks/{delegated['id']}"
+    checked(owner, delegated_path + "/transition", "POST", {"action": "start"})
+    checked(owner, delegated_path + "/participants", "PATCH", {"reporterId": colleague_id})
+    owner.goto(workspace + f"/tasks/{delegated['id']}")
+    expect(owner.get_by_role("button", name="Сдать на проверку", exact=True)).to_be_enabled()
+    expect(owner.get_by_role("button", name="Завершить задачу", exact=True)).to_have_count(0)
+    owner.get_by_role("button", name="Сдать на проверку", exact=True).click()
+    expect(owner.get_by_role("button", name="Принять", exact=True)).to_be_visible()
+    colleague.goto(workspace + f"/tasks/{delegated['id']}")
+    colleague.get_by_role("button", name="Принять", exact=True).click()
+    expect(colleague.get_by_text("Работа принята", exact=True)).to_be_visible()
+    print("PASS carryover months, dated report notes, task expenses and direct/delegated completion at 390 px", flush=True)
 
 
 def main():
@@ -221,6 +298,8 @@ def main():
         expect(contractor.get_by_role("heading", name="Изменена на мобильной ширине")).to_be_visible()
         assert auth.api(contractor, f"/api/tasks/{created_id}")["status"] == 403
         print("PASS mobile menu, notification center, task create/edit, time, expense and contractor", flush=True)
+
+        verify_carryover(owner, colleague, workspace, actor["id"], colleague_user["id"])
 
         room = checked(owner, "/api/chat/rooms/direct", "POST", {"targetUserId": colleague_user["id"]})
         owner.goto(workspace + f"/chat?room={room['id']}")

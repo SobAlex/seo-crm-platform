@@ -117,7 +117,7 @@ export class DashboardService {
         { assignees: { some: { userId: selected.userId } } }] }] }),
     };
     const taskFields = { id: true, title: true, projectId: true, reporterId: true, assigneeId: true, deadline: true,
-      lifecycleStatus: true, reviewComment: true, planMonth: true, plannedHours: true,
+      lifecycleStatus: true, reviewComment: true, planMonth: true, monthlyPlanId: true, plannedHours: true,
       primaryMembership: { select: { isActive: true, blockedAt: true, user: { select: { blockedAt: true } } } },
       assignees: { select: { userId: true, role: true } },
       project: { select: { members: { where: { userId: actor.sub, projectRole: { not: 'GUEST' } }, select: { id: true } } } },
@@ -181,12 +181,12 @@ export class DashboardService {
       }));
     };
     const plans = categories.has('projects') ? this.prisma.projectMonthlyPlan.findMany({ where: { projectId: { in: projectIds },
-      periodMonth: since, archivedAt: null, trashedAt: null }, select: { projectId: true, name: true },
+      periodMonth: since, archivedAt: null, trashedAt: null }, select: { id: true, projectId: true, name: true },
     }) : Promise.resolve([]);
     compute.plans = async () => {
       const [working, activeTasks] = await Promise.all([plans, tasks]);
       return choices(working.map(plan => {
-        const planned = activeTasks.filter(task => task.projectId === plan.projectId && task.planMonth === month);
+        const planned = activeTasks.filter(task => task.monthlyPlanId === plan.id);
         return { id: plan.projectId, title: names.get(plan.projectId) ?? plan.name,
           detail: `${planned.filter(task => task.lifecycleStatus === 'DONE').length} / ${planned.length} принято`,
           href: '/projects/' + plan.projectId + '#month' };
@@ -202,7 +202,7 @@ export class DashboardService {
       }, _sum: { hours: true } });
       const work = await tasks;
       return choices(members.filter(row => (!selected.userId || row.userId === selected.userId) && (!team || TEAMS[team].includes(row.role))).map(row => {
-        const planned = work.filter(task => task.assigneeId === row.userId && task.planMonth === month).reduce((sum, task) => sum + Number(task.plannedHours), 0);
+        const planned = work.filter(task => task.assigneeId === row.userId && task.monthlyPlanId && task.planMonth === month).reduce((sum, task) => sum + Number(task.plannedHours), 0);
         const spent = Number(logs.find(log => log.userId === row.userId)?._sum.hours ?? 0);
         const norm = row.monthlyHoursQuota;
         return { id: row.userId, title: personFullName(row.user), href: '/executors',

@@ -209,8 +209,12 @@ def main():
         profile = device.new_page()
         profile.goto(args.origin + "/profile")
         expect(profile.get_by_role("heading", name="Активные сеансы")).to_be_visible()
+        expect(profile.get_by_text("Текущий сеанс", exact=False)).to_be_visible()
         profile.locator("#profile-first").fill("Проверка профиля")
-        profile.get_by_role("button", name="Сохранить", exact=True).click()
+        with profile.expect_response(lambda response: response.url == args.origin + "/api/auth/profile"
+                                     and response.request.method == "PUT") as saved:
+            profile.get_by_role("button", name="Сохранить", exact=True).click()
+        assert saved.value.ok and saved.value.json()["firstName"] == "Проверка профиля", saved.value.text()
         expect(profile.get_by_text("Профиль сохранён", exact=True)).to_be_visible()
         assert api(single, "/api/auth/me")["data"]["firstName"] == "Проверка профиля"
         recovery = browser.new_context(ignore_https_errors=True)

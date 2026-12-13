@@ -2,7 +2,7 @@ import { LifecycleService } from '../lifecycle/lifecycle.service';
 import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { AuthPayload } from '../auth/auth.types';
 import { AllowExternalRoles, WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
-import { ChangeStatusDto, CorrectTaskTimeDto, CreateCommentDto, CreateTaskDto, DuplicateTaskDto, TaskTimeDto, TransitionTaskDto, UpdateTaskDto, UpdateTaskParticipantsDto } from './dto';
+import { ChangeStatusDto, CorrectTaskTimeDto, CreateCommentDto, CreateTaskDto, DuplicateTaskDto, TaskCommentReportDto, TaskTimeDto, TransitionTaskDto, UpdateTaskDto, UpdateTaskParticipantsDto } from './dto';
 import { TasksService } from './tasks.service';
 
 @Controller('api/tasks')
@@ -95,6 +95,14 @@ export class TasksController {
   @AllowExternalRoles('contractor')
   comment(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Body() dto: CreateCommentDto) {
     return this.tasks.comment(req.user, id, dto);
+  }
+
+  @Patch(':id/comments/:commentId/report')
+  commentReport(
+    @Req() req: { user: AuthPayload }, @Param('id') id: string, @Param('commentId') commentId: string,
+    @Body() dto: TaskCommentReportDto,
+  ) {
+    return this.tasks.setCommentReport(req.user, id, commentId, dto.isInReport);
   }
 
   @Post(':id/transition')

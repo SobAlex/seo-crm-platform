@@ -33,7 +33,7 @@ export interface ProjectMonthlyKpiResponse {
   traffic: ProjectMonthlyKpiMetric
   leads: ProjectMonthlyKpiMetric
   top10: ProjectMonthlyKpiMetric
-  tasks: { done: number; total: number; pct: number | null }
+  tasks: { done: number; total: number; planned: number; pct: number | null }
   hours: { spent: number; limit: number | null; pct: number | null }
 }
 

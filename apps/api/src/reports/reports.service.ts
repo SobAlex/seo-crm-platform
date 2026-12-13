@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import type { Action } from '@crm/access';
 import { metricMonth, nextMonth, percentage, visibility } from '../analytics/metrics';
-import { NotificationType, Prisma, ReportStatus, TaskLifecycleStatus } from '@prisma/client';
+import { NotificationType, Prisma, ReportStatus } from '@prisma/client';
 import { AuthPayload } from '../auth/auth.types';
 import { scopeFor } from '../access';
 import { currentActor, lockCompany } from '../auth/membership-policy';
@@ -17,6 +17,7 @@ import { projectWhere, reportWhere, taskViewWhere } from '../object-access';
 import { PrismaService } from '../prisma/prisma.service';
 import { projectSlug, resolveProjectId } from '../projects/slugs';
 import { responsibleMember } from '../projects/team';
+import { firstTaskCompletion, taskPeriod } from '../tasks/task-period';
 
 const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
 
@@ -51,10 +52,6 @@ function asNumber(value: { toString(): string } | number | null | undefined): nu
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-function round1(value: number): number {
-  return Math.round(value * 10) / 10;
-}
-
 export function monthLabel(month: string): string {
   const [year, raw] = month.split('-');
   const name = MONTHS[Number(raw) - 1] ?? month;
@@ -69,10 +66,6 @@ function monthRange(month: string): { start: Date; end: Date; periodMonth: Date 
   const start = new Date(metricMonth(month) + '-01T00:00:00.000Z');
   const end = nextMonth(month);
   return { start, end, periodMonth: start };
-}
-
-function inRange(date: Date | null | undefined, start: Date, end: Date): boolean {
-  return !!date && date >= start && date < end;
 }
 
 function emptySnapshot(month: string): ReportSnapshot {
@@ -247,11 +240,6 @@ export class ReportsService {
                 contacts: primaryContactEmailSelection,
               },
             },
-            tasks: {
-              where: taskViewWhere(actor),
-              orderBy: { createdAt: 'asc' },
-              select: { id: true, title: true, reportNote: true, actualHours: true, plannedHours: true, isInReport: true, lifecycleStatus: true },
-            },
           },
         },
         includedTasks: { select: { taskId: true } },
@@ -259,6 +247,7 @@ export class ReportsService {
     });
     if (!report) throw new NotFoundException('Отчёт не найден');
     const includedIds = new Set(report.includedTasks.map((it) => it.taskId));
+    const work = await this.monthlyWork(this.prisma, actor, report.projectId, report.month);
     return {
       id: report.id,
       projectId: report.projectId,
@@ -280,14 +269,11 @@ export class ReportsService {
       sentToEmail: report.sentToEmail,
       snapshot: readSnapshot(report.snapshot, report.month),
       includedTaskIds: [...includedIds],
-      availableTasks: report.project.tasks.map((t) => ({
-        id: t.id,
-        title: t.title,
-        reportNote: t.reportNote ?? '',
-        spentHours: asNumber(t.actualHours),
-        status: t.lifecycleStatus,
-        isInReport: t.isInReport,
-        included: includedIds.has(t.id),
+      availableTasks: work.map(({ item, status, isInReport }) => ({
+        ...item,
+        status,
+        isInReport,
+        included: includedIds.has(item.id),
       })),
     };
   }
@@ -304,28 +290,13 @@ export class ReportsService {
       await this.assertDraftAuthority(tx, live, report);
       const snapshot = readSnapshot(report.snapshot, report.month);
 
-    if (dto.taskIds) {
-      const { start, end } = monthRange(report.month);
-      const selected = await tx.task.findMany({
-        where: { ...taskViewWhere(live), id: { in: dto.taskIds }, projectId: report.projectId },
-        include: { timeLogs: { where: { loggedAt: { gte: start, lt: end } } }, statusHistory: { where: { newStatus: TaskLifecycleStatus.DONE }, orderBy: { createdAt: 'desc' }, take: 1 } },
-        orderBy: { createdAt: 'asc' },
-      });
-      if (selected.length !== new Set(dto.taskIds).size) {
-        throw new BadRequestException('Выбранные задачи должны принадлежать отчётному проекту');
+      if (dto.taskIds) {
+        const selected = await this.monthlyWork(tx, live, report.projectId, report.month, { id: { in: dto.taskIds } });
+        if (selected.length !== new Set(dto.taskIds).size) {
+          throw new BadRequestException('У выбранных задач должны быть работы в отчётном месяце и в этом проекте');
+        }
+        snapshot.tasks = selected.map(({ item }) => item);
       }
-      snapshot.tasks = selected.map((task) => {
-        const spent = task.timeLogs.reduce((sum, row) => sum + asNumber(row.hours), 0);
-        const doneAt = task.statusHistory[0]?.createdAt ?? null;
-        return {
-          id: task.id,
-          title: task.title,
-          reportNote: task.reportNote,
-          spentHours: round1(spent),
-          completedAt: task.lifecycleStatus === TaskLifecycleStatus.DONE && doneAt ? doneAt.toISOString() : null,
-        };
-      });
-    }
 
       const result = await tx.report.updateMany({
         where: { id: report.id, status: { in: EDITABLE_STATUSES }, archivedAt: null, trashedAt: null },
@@ -518,14 +489,7 @@ export class ReportsService {
           orderBy: [{ checkedAt: 'desc' }, { id: 'desc' }], take: 1,
         } },
       }),
-      db.task.findMany({
-        where: { ...taskViewWhere(actor), projectId, isInReport: true },
-        include: {
-          timeLogs: { where: { loggedAt: { gte: start, lt: end } } },
-          statusHistory: { where: { newStatus: TaskLifecycleStatus.DONE }, orderBy: { createdAt: 'desc' }, take: 1 },
-        },
-        orderBy: { createdAt: 'asc' },
-      }),
+      this.monthlyWork(db, actor, projectId, month, 'flagged'),
     ]);
 
     const visibilityTop10 = visibility(queries);
@@ -536,39 +500,48 @@ export class ReportsService {
     const leads = metricPair(metric?.plannedLeads, metric?.actualLeads);
     const top10 = metricPair(metric?.plannedTop10, metric?.actualTop10);
 
-    const included = tasks.filter((task) => this.taskInMonth(task, start, end));
-
     return {
       month,
       metrics: { traffic, leads, top10, visibilityTop10 },
-      tasks: included.map((task) => {
-        const spent = task.timeLogs.reduce((sum, row) => sum + asNumber(row.hours), 0);
-        const doneAt = task.statusHistory[0]?.createdAt ?? null;
-        return {
-          id: task.id,
-          title: task.title,
-          reportNote: task.reportNote,
-          spentHours: round1(spent),
-          completedAt: task.lifecycleStatus === TaskLifecycleStatus.DONE && doneAt ? doneAt.toISOString() : null,
-        };
-      }),
+      tasks: tasks.map(({ item }) => item),
     };
   }
 
-  private taskInMonth(
-    task: {
-      lifecycleStatus: TaskLifecycleStatus;
-      createdAt: Date;
-      deadline: Date | null;
-      timeLogs: { loggedAt: Date }[];
-      statusHistory: { createdAt: Date }[];
-    },
-    start: Date,
-    end: Date,
-  ): boolean {
-    const touched = [task.createdAt, task.deadline, ...task.timeLogs.map((row) => row.loggedAt), ...task.statusHistory.map((row) => row.createdAt)]
-      .some((date) => inRange(date, start, end));
-    const doneThisMonth = task.lifecycleStatus === TaskLifecycleStatus.DONE && inRange(task.deadline, start, end);
-    return touched || doneThisMonth;
+  private async monthlyWork(
+    db: Prisma.TransactionClient, actor: AuthPayload, projectId: string, month: string,
+    filter?: Prisma.TaskWhereInput | 'flagged',
+  ) {
+    const period = taskPeriod(month);
+    const selection = filter === 'flagged'
+      ? { OR: [{ isInReport: true }, { comments: { some: period.notes } }] }
+      : filter;
+    const rows = await db.task.findMany({
+      where: { ...taskViewWhere(actor), projectId, AND: selection ? [period.reportedWork, selection] : [period.reportedWork] },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: {
+        id: true, title: true, reportNote: true, isInReport: true, lifecycleStatus: true,
+        timeLogs: { where: { loggedAt: period.dates }, select: { hours: true } },
+        comments: { where: period.notes, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { text: true } },
+        _count: { select: { comments: { where: { isReportNote: true } } } },
+        statusHistory: firstTaskCompletion,
+      },
+    });
+    return rows.map(task => {
+      const firstDone = task.statusHistory[0]?.createdAt;
+      const completedAt = firstDone && firstDone >= period.dates.gte && firstDone < period.dates.lt
+        ? firstDone.toISOString() : null;
+      const note = task.comments.map(({ text }) => text).join('<br>');
+      return {
+        item: {
+          id: task.id,
+          title: task.title,
+          reportNote: note || (completedAt && task._count.comments === 0 ? task.reportNote : null),
+          spentHours: Number(task.timeLogs.reduce((sum, row) => sum.add(row.hours), new Prisma.Decimal(0))),
+          completedAt,
+        },
+        status: task.lifecycleStatus,
+        isInReport: task.isInReport,
+      };
+    });
   }
 }

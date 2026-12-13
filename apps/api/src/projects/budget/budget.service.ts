@@ -86,6 +86,14 @@ export class BudgetService {
         where: { ...scope, ...(taskId && { taskId }), ...(!showExpenses && { authorId: actor.sub }) },
         orderBy: [{ incurredOn: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
       }) : [];
+      const taskExpenseTotals = !summaryOnly && taskId && (showExpenses || canWrite)
+        ? await tx.projectExpense.groupBy({
+          by: ['source'],
+          where: { companyId: actor.companyId, projectId: project.id, taskId, voidedAt: null,
+            ...(!showExpenses && { authorId: actor.sub }) },
+          _sum: { amount: true },
+        })
+        : null;
       const history = expenses.length ? await tx.activityLog.findMany({
         where: { companyId: actor.companyId, projectId: project.id, entity: 'ProjectExpense',
           entityId: { in: expenses.map(({ id }) => id) } },
@@ -113,6 +121,16 @@ export class BudgetService {
           category: group.category, source: group.source, amount: money(group._sum.amount),
         })) : [],
         expenses: expenses.map(expenseDto),
+        taskExpenses: taskExpenseTotals && {
+          ownOnly: !showExpenses,
+          month: Object.fromEntries((['PROJECT_BUDGET', 'CLIENT_SEPARATE'] as const).map(source => [
+            source, money(expenses.filter(expense => !expense.voidedAt && expense.source === source)
+              .reduce((sum, expense) => sum.add(expense.amount), zero)),
+          ])),
+          total: Object.fromEntries((['PROJECT_BUDGET', 'CLIENT_SEPARATE'] as const).map(source => [
+            source, money(taskExpenseTotals.find(group => group.source === source)?._sum.amount ?? zero),
+          ])),
+        },
         history,
         canWrite: canWrite && !project.archivedAt && project.status !== 'ARCHIVED',
         canCorrect: can(actor.role, 'finance.expense.correct', { isMember }) && !project.archivedAt && project.status !== 'ARCHIVED',

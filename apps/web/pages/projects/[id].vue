@@ -27,6 +27,11 @@ interface ApiTask {
   roadmapStageTitle: string | null
   roadmapItemId: string | null
   monthlyPlanId: string | null
+  originMonth: string
+  isCarryover?: boolean
+  plannedInPeriod?: boolean
+  completedInPeriod?: boolean
+  periodActualHours?: number
   assigneeId: string | null
   assigneeName: string | null
   assigneeInitials: string | null
@@ -129,7 +134,6 @@ const roadmapStages = ref<ApiStage[]>([])
 const planTemplates = ref<PlanTemplateOption[]>([])
 const activePlans = ref<ApiMonthlyPlan[]>([])
 const projectReports = ref<ApiReport[]>([])
-const hoursLimit = ref<number | null>(null)
 const spentHoursTotal = ref(0)
 const finances = ref<ApiProjectResponse['finances']>(null)
 
@@ -338,7 +342,7 @@ async function loadKpi(targetMonth = kpiMonth.value) {
         } else {
           const pct = data.tasks.pct ?? 0
           const theme = getKpiPlanColor(pct, data.tasks.total)
-          card.note = `${pct}% плана`
+          card.note = `В исходном плане: ${data.tasks.planned}`
           card.tone = theme.text
           card.bar = theme.bar
           card.style = `width: ${Math.min(pct, 100)}%`
@@ -493,7 +497,7 @@ async function loadProject() {
     clientId.value = row.client?.id ?? null
     projectStart.value = row.startDate ? new Date(row.startDate).toLocaleDateString('ru-RU') : '—'
     liveTasks.value = row.tasks ?? []
-    monthScopedTasks.value = null
+    projectRevision.value++
     roadmapStages.value = row.roadmapStages ?? []
     activePlans.value = row.monthlyPlans ?? []
     planTemplates.value = row.planTemplates?.length
@@ -512,7 +516,6 @@ async function loadProject() {
         }))
     projectReports.value = row.reports ?? []
     responsibleUsers.value = { pm: row.pmId ?? '', seo: row.seoId ?? '' }
-    hoursLimit.value = row.hoursLimit ?? null
     spentHoursTotal.value = row.spentHoursTotal ?? 0
     finances.value = row.finances ?? null
 
@@ -604,42 +607,36 @@ const TASK_STATUS_STYLE: Record<string, Status> = {
 }
 
 const selectedPlanMonth = ref(currentYearMonth)
-const monthScopedTasks = ref<ApiTask[] | null>(null)
+const projectRevision = ref(0)
+const monthScopedTasks = ref<ApiTask[]>([])
+const monthLoading = ref(false)
+const monthError = ref('')
 
-watch(selectedPlanMonth, async (targetMonth) => {
-  monthScopedTasks.value = null
-  if (!projectKey.value || !loaded.value) return
+watch([selectedPlanMonth, projectKey, projectRevision, tab], async ([targetMonth, key, revision, activeTab], _, onCleanup) => {
+  if (!key || !revision || activeTab !== 'month') return
+  let current = true
+  onCleanup(() => { current = false })
+  monthScopedTasks.value = []
+  monthLoading.value = true
+  monthError.value = ''
   try {
-    const rows = await crmFetch<ApiTask[]>(`/api/projects/${projectKey.value}/tasks`, {
+    const rows = await crmFetch<ApiTask[]>(`/api/projects/${key}/tasks`, {
       query: { planMonth: targetMonth },
       credentials: 'include'
     })
-    if (selectedPlanMonth.value === targetMonth) {
-      monthScopedTasks.value = rows
-    }
-  } catch { /* фолбэк на liveTasks */ }
-})
+    if (current) monthScopedTasks.value = rows
+  } catch (error) {
+    if (current) monthError.value = apiErrorMessage(error)
+  } finally {
+    if (current) monthLoading.value = false
+  }
+}, { immediate: true })
 
-const monthRawTasks = computed(() =>
-  monthScopedTasks.value ?? liveTasks.value.filter(t => t.planMonth === selectedPlanMonth.value)
-)
-
-const monthSpentHours = computed(() => {
-  const raw = monthRawTasks.value.reduce((sum, t) => sum + (Number(t.actualHours) || 0), 0)
-  return Math.round(raw * 100) / 100
-})
-
-const projectHoursLimit = computed(() => {
-  if (hoursLimit.value != null && hoursLimit.value > 0) return hoursLimit.value
-  const budget = finances.value?.budgetMonthly
-  const rate = finances.value?.ratePerHour
-  return budget && rate && rate > 0 ? Math.round(budget / rate) : null
-})
-
+const projectTime = computed(() => kpis.value.find(card => card.label === 'Часы'))
 const monthTaskCounts = computed<Record<string, number>>(() => {
   const counts: Record<string, number> = {}
   for (const t of liveTasks.value) {
-    if (t.planMonth) counts[t.planMonth] = (counts[t.planMonth] ?? 0) + 1
+    if (t.monthlyPlanId && t.planMonth) counts[t.planMonth] = (counts[t.planMonth] ?? 0) + 1
   }
   return counts
 })
@@ -651,7 +648,7 @@ const selectedMonthLabel = computed(() => {
 
 const monthTitle = computed(() => 'Задачи на ' + (MONTH_NAMES_GEN[Number(selectedPlanMonth.value.split('-')[1]) - 1] ?? selectedPlanMonth.value))
 const monthTasks = computed(() => {
-  return monthRawTasks.value.map(t => ({
+  return monthScopedTasks.value.map(t => ({
     id: t.id,
     title: t.title,
     direction: t.roadmapStageTitle ?? undefined,
@@ -660,17 +657,18 @@ const monthTasks = computed(() => {
       : { id: '', name: 'Не назначен', initials: '—' },
     status: TASK_STATUS_STYLE[t.status] ?? TASK_STATUS_STYLE.PLANNED!,
     due: shortDate(t.deadline),
-    plannedHours: t.plannedHours
+    periodActualHours: t.periodActualHours ?? 0,
+    periodLabel: t.isCarryover ? `Переходящая · с ${formatMetricMonthLabel(t.originMonth, false)}`
+      : !t.monthlyPlanId ? 'Вне плана' : !t.plannedInPeriod ? `План · ${formatMetricMonthLabel(t.originMonth, false)}` : '',
   }))
 })
 const monthSub = computed(() => {
-  const rows = monthRawTasks.value
-  const n = rows.length
-  if (!n) return 'На этот месяц задачи ещё не запланированы'
-  const review = rows.filter(t => t.status === 'ON_REVIEW').length
-  const wait = rows.filter(t => t.status === 'WAITING_CLIENT').length
-  const done = rows.filter(t => t.status === 'DONE').length
-  return `${n} ${plural(n, ['задача', 'задачи', 'задач'])} · ${done} принято${review ? ` · ${review} на проверке` : ''}${wait ? ` · ${wait} ждут клиента` : ''}`
+  const rows = monthScopedTasks.value
+  if (!rows.length) return ''
+  const planned = rows.filter(task => task.plannedInPeriod).length
+  const carried = rows.filter(task => task.isCarryover).length
+  const completed = rows.filter(task => task.completedInPeriod).length
+  return `В плане ${planned} · переходящих ${carried} · всего в месяце ${rows.length} · завершено в месяце ${completed}`
 })
 
 /* ---------- Команда ---------- */
@@ -977,8 +975,13 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
           <UiMonthNav v-model="selectedPlanMonth" />
         </div>
 
-        <div v-if="loaded && !monthTasks.length" class="border-t border-zinc-100 px-4 lg:px-6 py-10 text-center">
-          <div class="text-sm font-medium text-zinc-900">На {{ selectedMonthLabel }} задачи ещё не запланированы</div>
+        <p v-if="monthLoading" role="status" class="border-t border-zinc-100 p-4 text-sm text-zinc-500">Загружаем задачи месяца…</p>
+        <div v-else-if="monthError" class="border-t border-zinc-100 p-4 space-y-2">
+          <p role="alert" class="text-sm text-red-700">{{ monthError }}</p>
+          <UButton size="xs" color="white" @click="projectRevision++">Повторить</UButton>
+        </div>
+        <div v-else-if="loaded && !monthTasks.length" class="border-t border-zinc-100 px-4 lg:px-6 py-10 text-center">
+          <div class="text-sm font-medium text-zinc-900">На {{ selectedMonthLabel }} задач нет</div>
           <div class="text-xs text-zinc-500 mt-1">Загрузите готовый план из шаблона в правом верхнем углу или запланируйте отдельные работы из дорожной карты</div>
         </div>
         <div v-else class="overflow-x-auto border-t border-zinc-100">
@@ -996,8 +999,9 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
                 <td class="md:px-4 lg:px-6 md:py-3 lg:py-4 col-span-2 md:col-span-1">
                   <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <NuxtLink :to="`/tasks/${t.id}`" class="text-base font-medium hover:underline">{{ t.title }}</NuxtLink>
+                    <SharedStatusBadge v-if="t.periodLabel" :label="t.periodLabel" tone="zinc" />
                   </div>
-                  <div v-if="t.direction" class="text-xs text-zinc-500 mt-0.5">{{ t.direction }}</div>
+                  <div class="text-xs text-zinc-500 mt-0.5">{{ [t.direction, `${t.periodActualHours} ч за месяц`].filter(Boolean).join(' · ') }}</div>
                 </td>
                 <td data-label="Исполнитель" :class="TD">
                   <div class="flex items-center gap-2">
@@ -1125,8 +1129,7 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
             <dt class="text-xs text-zinc-500 whitespace-nowrap mb-0.5">Время</dt>
             <dd
               class="text-sm sm:text-base font-semibold tabular-nums whitespace-nowrap"
-              :class="projectHoursLimit != null && monthSpentHours > projectHoursLimit && 'text-red-600'"
-            >{{ projectHoursLimit != null ? `${monthSpentHours} / ${projectHoursLimit} ч` : `${monthSpentHours} ч` }}</dd>
+            >{{ projectTime?.value ?? '—' }} ч</dd>
           </div>
         </dl>
       </section>

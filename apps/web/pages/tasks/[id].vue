@@ -33,7 +33,7 @@ interface ApiTaskDetail {
   watcherIds: string[]
   reporterNeedsReplacement: boolean
   assigneeNeedsReplacement: boolean
-  capabilities: { manageParticipants: boolean; changeDeadline: boolean; workStep: boolean; review: boolean; submit: boolean; logTime: boolean }
+  capabilities: { manageParticipants: boolean; changeDeadline: boolean; workStep: boolean; review: boolean; accept: boolean; complete: boolean; submit: boolean; logTime: boolean }
   id: string
   title: string
   description: string | null
@@ -56,6 +56,7 @@ interface ApiTaskDetail {
   actualHours: number
   isInReport: boolean
   reportNote: string | null
+  reports: { id: string; month: string }[]
   reviewComment: string | null
   lifecycleStatus: string
   parentId?: string | null
@@ -392,8 +393,22 @@ async function onSend(d: CommentDraft) {
   notify((d.report ? 'Комментарий добавлен и включён в отчёт клиенту' : 'Комментарий отправлен команде') + extra, 'success')
 }
 
-function flip(id: string) {
-  const own = remoteComments.value.find(c => c.id === id) ?? store.value.items.find(c => c.id === id) ?? events.value.find(c => c.id === id)
+async function flip(id: string) {
+  if (remoteLoaded.value) {
+    const comment = remoteComments.value.find(row => row.id === id)
+    if (!comment || !canReport.value) return
+    try {
+      const saved = await crmFetch<{ isInReport: boolean }>(`/api/tasks/${taskApiId()}/comments/${id}/report`, {
+        method: 'PATCH', body: { isInReport: !comment.report }
+      })
+      comment.report = saved.isInReport
+      notify(saved.isInReport ? 'Комментарий помечен для отчёта' : 'Отметка для отчёта снята', 'success')
+    } catch (error) {
+      notify(apiErrorMessage(error), 'error')
+    }
+    return
+  }
+  const own = store.value.items.find(c => c.id === id) ?? events.value.find(c => c.id === id)
   let now: boolean
   if (own) {
     own.report = !own.report
@@ -470,10 +485,13 @@ const deadlineDisplay = computed(() => {
 })
 
 const canSubmitTask = computed(() => details.value?.capabilities.submit ?? false)
+const canCompleteTask = computed(() => details.value?.capabilities.complete ?? false)
+const canAcceptTask = computed(() => details.value?.capabilities.accept ?? false)
 const reviewerName = computed(() => details.value?.reporterName || 'постановщик')
 const workflowHint = computed(() => {
   if (currentTaskStatus.value === 'planned') return 'Задача запланирована — возьмите её в работу, чтобы начать выполнение.'
   if (currentTaskStatus.value === 'progress') {
+    if (canCompleteTask.value) return 'Завершите задачу, когда работа выполнена.'
     return isReturned.value
       ? 'Задача на доработке — после исправлений отправьте её на проверку постановщику.'
       : 'Задача в работе — после выполнения отправьте её постановщику на проверку.'
@@ -493,7 +511,8 @@ const doneSubtasksCount = computed(() => taskMeta.subtasks.filter(s => s.status 
 const actionOk = computed(() => ({
   progress: currentTaskStatus.value === 'planned' && canSubmitTask.value,
   submit: currentTaskStatus.value === 'progress' && canSubmitTask.value,
-  accept: currentTaskStatus.value === 'review' && setter.value,
+  complete: currentTaskStatus.value === 'progress' && canCompleteTask.value,
+  accept: currentTaskStatus.value === 'review' && canAcceptTask.value,
   rework: currentTaskStatus.value === 'review' && setter.value
 }))
 
@@ -513,7 +532,7 @@ const projectAssigneeOptions = computed(() => {
 
 const reasonPop = ref<{ ask: (anchor: HTMLElement, opts?: ReasonOptions) => Promise<string | null> } | null>(null)
 
-async function act(action: 'progress' | 'submit' | 'accept' | 'rework', e?: MouseEvent) {
+async function act(action: 'progress' | 'submit' | 'complete' | 'accept' | 'rework', e?: MouseEvent) {
   if (!actionOk.value[action]) return
   const who = shortName(auth.user.value ? `${auth.user.value.firstName} ${auth.user.value.lastName}`.trim() : user.value.name)
   const time = () => `<span class="tabular-nums">${stamp(new Date())}</span>`
@@ -527,7 +546,7 @@ async function act(action: 'progress' | 'submit' | 'accept' | 'rework', e?: Mous
       await changeTaskStatus('review')
       return
     }
-    if (action === 'accept') {
+    if (action === 'complete' || action === 'accept') {
       await changeTaskStatus('done')
       return
     }
@@ -841,6 +860,7 @@ async function changeTaskStatus(to: TaskStatus, rework = false, reason?: string)
     return
   }
   statusUpdating.value = true
+  const completing = to === 'done' && currentTaskStatus.value === 'progress'
   try {
     await crmFetch(`/api/tasks/${id}/status`, {
       method: 'PATCH',
@@ -854,7 +874,7 @@ async function changeTaskStatus(to: TaskStatus, rework = false, reason?: string)
     await reloadTask()
     window.dispatchEvent(new Event('notifications:refresh'))
     if (rework || reason) notify('Задача отправлена на доработку · исполнитель уведомлён', 'warning')
-    else notify(to === 'done' ? 'Задача принята · исполнитель уведомлён' : `Статус обновлён: ${STATUS_NAME[to]}`, to === 'done' ? 'success' : undefined)
+    else notify(to === 'done' ? (completing ? 'Задача завершена' : 'Задача принята') : `Статус обновлён: ${STATUS_NAME[to]}`, to === 'done' ? 'success' : undefined)
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
   } finally {
@@ -1172,12 +1192,13 @@ onMounted(async () => {
       <div class="px-4 lg:px-6 py-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <div>
           <h3 class="text-sm font-semibold tracking-tight">Комментарии <span class="ml-1 text-xs font-normal text-zinc-500 tabular-nums">{{ messages.length }}</span></h3>
-          <p class="text-xs text-zinc-500 mt-0.5">Обсуждение, ход работ и списание времени. Сообщения с отметкой «В отчёте» уходят клиенту.</p>
+          <p class="text-xs text-zinc-500 mt-0.5">Обсуждение, ход работ и списание времени. Сообщения с отметкой «В отчёте» попадают в отчёт месяца, в котором их добавили.</p>
         </div>
-        <NuxtLink v-if="inReport" to="/reports/2025-06" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 text-xs font-medium hover:bg-emerald-100 transition">
-          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 13h6M9 17h4M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8l-5-5z" /></svg>
-          В отчёте: <span class="tabular-nums">{{ inReport }}</span> · открыть
-        </NuxtLink>
+        <div v-if="inReport || details?.reports.length" class="flex flex-wrap gap-2 text-xs">
+          <span v-if="inReport" class="text-emerald-700">Помечено для отчёта: {{ inReport }}</span>
+          <NuxtLink v-for="report in details?.reports" :key="report.id" :to="`/reports/${report.id}`"
+            class="rounded-full bg-emerald-50 px-2.5 py-1 font-medium text-emerald-700 hover:underline">{{ formatPlanMonth(report.month) }}</NuxtLink>
+        </div>
       </div>
 
       <ul ref="feed" class="max-h-[380px] overflow-y-auto overscroll-contain pr-1 divide-y divide-zinc-100 border-t border-zinc-100 [scrollbar-width:thin]">
@@ -1241,8 +1262,8 @@ onMounted(async () => {
           :disabled="statusUpdating || !canSubmitTask"
           :title="!canSubmitTask ? 'Сдать работу может исполнитель' : undefined"
           class="w-full h-9 rounded-full text-xs font-medium bg-[#0071e3] text-white hover:bg-[#0062c3] flex items-center justify-center transition disabled:opacity-50 disabled:cursor-not-allowed"
-          @click="act('submit')"
-        >Сдать на проверку</button>
+          @click="act(canCompleteTask ? 'complete' : 'submit')"
+        >{{ canCompleteTask ? 'Завершить задачу' : 'Сдать на проверку' }}</button>
 
         <div v-else-if="currentTaskStatus === 'review'" class="grid grid-cols-2 gap-2">
           <button
@@ -1254,8 +1275,8 @@ onMounted(async () => {
           >На доработку</button>
           <button
             type="button"
-            :disabled="statusUpdating || !setter"
-            :title="!setter ? `Принимает: ${reviewerName}` : undefined"
+            :disabled="statusUpdating || !canAcceptTask"
+            :title="!setter ? `Принимает: ${reviewerName}` : !canAcceptTask ? 'Сначала получите согласование клиента' : undefined"
             class="w-full h-9 rounded-full text-xs font-medium bg-zinc-900 text-white hover:bg-zinc-800 flex items-center justify-center transition disabled:opacity-50 disabled:cursor-not-allowed"
             @click="act('accept')"
           >Принять</button>
