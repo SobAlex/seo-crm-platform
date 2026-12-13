@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { registryBinding, useRegistryPreferences, useRegistryRows } from '~/composables/useRegistryPreferences'
 // templates.html → Сетка 1 (Registry): библиотека шаблонов — типы проектов, дорожные карты, месячные планы, бизнес-процессы, бриф.
 import {
   TIP_MANAGE,
@@ -31,6 +32,14 @@ const TABS = [
   { value: 'brief', label: 'Бриф' }
 ]
 
+const columns = [{ key: 'name', label: 'Название', required: true }, { key: 'description', label: 'Сведения' },
+  ...(can('templates.manage') || can('workflows.manage') ? [{ key: 'actions', label: 'Действия' }] : [])]
+const preferences = useRegistryPreferences('templates', { columns,
+  mode: registryBinding(tab, '#', value => TABS.some(option => option.value === value)) })
+const { pageSize, sort, visibleColumns } = preferences
+const libraryError = ref('')
+const librarySearch = ref('')
+const show = (name: string) => name.toLowerCase().includes(librarySearch.value.trim().toLowerCase())
 const types = ref<ProjectType[]>([])
 const roadmaps = ref<Roadmap[]>([])
 const plans = ref<MonthPlan[]>([])
@@ -103,6 +112,7 @@ function mapPlan(row: ApiPlan, index: number): MonthPlan {
 }
 
 async function refreshLibrary() {
+  libraryError.value = ''
   const openMapIds = new Set(roadmaps.value.filter(r => r.open).map(r => r.id))
   const openPlanIds = new Set(plans.value.filter(p => p.open).map(p => p.id))
   try {
@@ -130,7 +140,7 @@ async function refreshLibrary() {
       plans.value = []
       workflowRows.value = []
     }
-    notify(apiErrorMessage(error), 'error')
+    libraryError.value = apiErrorMessage(error)
   } finally {
     libraryLoaded.value = true
   }
@@ -196,6 +206,16 @@ async function duplicateRoadmap(rm: Roadmap) {
     const mapped = { ...mapRoadmap(copy, 0), open: true, ring: true }
     roadmaps.value.splice(roadmaps.value.indexOf(rm) + 1, 0, mapped)
     notify(`Создана копия: ${mapped.name}`, 'success')
+  } catch (error) {
+    notify(apiErrorMessage(error), 'error')
+  }
+}
+
+async function duplicateTemplate(kind: 'types' | 'stages' | 'works' | 'workflows', id: string) {
+  try {
+    await crmFetch(`/api/templates/${kind}/${id}/duplicate`, { method: 'POST', credentials: 'include' })
+    await refreshLibrary()
+    notify('Создана копия', 'success')
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
   }
@@ -529,6 +549,14 @@ async function removeRow(p: MonthPlan, rowId: string) {
     notify(apiErrorMessage(error), 'error')
   }
 }
+const typeRows = computed(() => types.value.filter(row => show(row.name)))
+const mapRows = computed(() => roadmaps.value.filter(row => show(row.name)))
+const planRows = computed(() => monthPlans.value.filter(row => show(row.name)))
+const processRows = computed(() => workflowRows.value.filter(row => show(row.name)))
+const typesView = useRegistryRows(typeRows, pageSize, sort, row => row.name)
+const mapsView = useRegistryRows(mapRows, pageSize, sort, row => row.name)
+const plansView = useRegistryRows(planRows, pageSize, sort, row => row.name)
+const workflowsView = useRegistryRows(processRows, pageSize, sort, row => row.name)
 </script>
 
 <template>
@@ -537,17 +565,29 @@ async function removeRow(p: MonthPlan, rowId: string) {
       <UiSegmented v-model="tab" :options="TABS" :hash="true" aria-label="Библиотека шаблонов" />
     </template>
 
+    <template #filters>
+      <UInput v-if="tab !== 'brief'" v-model="librarySearch" type="search" aria-label="Поиск шаблонов" placeholder="Поиск по названию" />
+      <UButton v-if="tab !== 'brief'" color="white" size="xs" @click="preferences.changeSort('name')">По названию {{ sort?.direction === 'asc' ? '↑' : '↓' }}</UButton>
+      <UButton v-if="librarySearch && tab !== 'brief'" color="white" size="xs" @click="librarySearch = ''">Сбросить поиск</UButton>
+      <UiRegistryOptions :preferences="preferences" />
+    </template>
+    <p v-if="libraryError" role="alert" class="text-sm text-red-700">{{ libraryError }} <UButton variant="link" @click="refreshLibrary">Повторить</UButton></p>
+    <p v-else-if="!libraryLoaded && tab !== 'brief'" role="status" class="text-sm text-zinc-500">Загружаем шаблоны…</p>
+
     <!-- ============ ТИПЫ ПРОЕКТОВ ============ -->
     <div v-show="tab === 'types'">
-      <TemplatesTypesPanel :types="types" :counts="counts" @create="typeOpen = true" @edit="openTypeEdit" @remove="removeType" />
+      <TemplatesTypesPanel :types="typesView.paged.value" :counts="counts" :show-description="visibleColumns.includes('description')" :show-actions="visibleColumns.includes('actions')" @create="typeOpen = true" @edit="openTypeEdit" @remove="removeType"
+        @duplicate="duplicateTemplate('types', $event)" />
+      <UiRegistryPager v-if="typeRows.length" v-model:page="typesView.page.value" v-model:size="pageSize"
+        :count="typesView.paged.value.length" :total="typeRows.length" :start="typesView.start.value" :pages="typesView.pages.value" />
     </div>
 
     <!-- ============ ДОРОЖНЫЕ КАРТЫ ============ -->
     <div v-show="tab === 'roadmap'">
       <div class="flex flex-col gap-4">
-        <p v-if="libraryLoaded && !roadmaps.length" class="px-4 py-8 rounded-2xl bg-white shadow-card text-sm text-zinc-500">Нет дорожных карт</p>
+        <p v-if="libraryLoaded && !mapRows.length" class="px-4 py-8 rounded-2xl bg-white shadow-card text-sm text-zinc-500">Нет дорожных карт</p>
         <TemplatesRoadmapCard
-          v-for="rm in roadmaps"
+          v-for="rm in mapsView.paged.value"
           :key="rm.id"
           :roadmap="rm"
           :color="typeOf(rm.type)?.color ?? 'violet'"
@@ -557,14 +597,18 @@ async function removeRow(p: MonthPlan, rowId: string) {
           @remove="removeRoadmap(rm)"
           @edit-direction="openDirectionEdit(rm, $event)"
           @remove-direction="removeDirection(rm, $event)"
+          @duplicate-direction="duplicateTemplate('stages', $event)"
           @edit-work="(dirId, w) => openWorkEdit(rm, dirId, w)"
           @remove-work="(dirId, workId) => removeWork(rm, dirId, workId)"
+          @duplicate-work="duplicateTemplate('works', $event)"
           @add-work="openWork(rm, $event)"
           @add-direction="openDirection(rm)"
           @workflow="openWorkflow"
         />
         <TemplatesAct :allowed="can('templates.manage')" :tip="TIP_MANAGE" block class="w-full px-4 py-3 rounded-2xl border border-dashed border-zinc-300 text-sm text-zinc-500 hover:text-zinc-900 hover:border-zinc-400 transition" @click="roadmapOpen = true">+ Создать дорожную карту</TemplatesAct>
       </div>
+      <UiRegistryPager v-if="mapRows.length" v-model:page="mapsView.page.value" v-model:size="pageSize"
+        :count="mapsView.paged.value.length" :total="mapRows.length" :start="mapsView.start.value" :pages="mapsView.pages.value" />
     </div>
 
     <!-- ============ МЕСЯЧНЫЕ ПЛАНЫ ============ -->
@@ -581,9 +625,9 @@ async function removeRow(p: MonthPlan, rowId: string) {
       </div>
 
       <div class="flex flex-col gap-4">
-        <p v-if="libraryLoaded && !monthPlans.length" class="px-4 py-8 rounded-2xl bg-white shadow-card text-sm text-zinc-500">Нет месячных планов</p>
+        <p v-if="libraryLoaded && !planRows.length" class="px-4 py-8 rounded-2xl bg-white shadow-card text-sm text-zinc-500">Нет месячных планов</p>
         <TemplatesMonthPlanCard
-          v-for="p in monthPlans"
+          v-for="p in plansView.paged.value"
           :key="p.id"
           :plan="p"
           :type-name="typeName(p.type)"
@@ -596,18 +640,23 @@ async function removeRow(p: MonthPlan, rowId: string) {
         />
       </div>
       <TemplatesAct :allowed="can('templates.manage')" :tip="TIP_MANAGE" block class="w-full mt-4 px-4 py-3 rounded-2xl border border-dashed border-zinc-300 text-sm text-zinc-500 hover:text-zinc-900 hover:border-zinc-400 transition" @click="monthOpen = true">+ Создать месячный план</TemplatesAct>
+      <UiRegistryPager v-if="planRows.length" v-model:page="plansView.page.value" v-model:size="pageSize"
+        :count="plansView.paged.value.length" :total="planRows.length" :start="plansView.start.value" :pages="plansView.pages.value" />
     </div>
 
     <!-- ============ БИЗНЕС-ПРОЦЕССЫ ============ -->
     <div v-show="tab === 'workflows'">
       <TemplatesWorkflowsPanel
-        :workflows="workflowRows"
+        :workflows="workflowsView.paged.value"
         :flash="flash"
         @create="openWorkflowCreate"
         @edit="openWorkflowEdit"
         @configure="openWorkflow"
         @remove="removeWorkflow"
+        @duplicate="duplicateTemplate('workflows', $event)"
       />
+      <UiRegistryPager v-if="processRows.length" v-model:page="workflowsView.page.value" v-model:size="pageSize"
+        :count="workflowsView.paged.value.length" :total="processRows.length" :start="workflowsView.start.value" :pages="workflowsView.pages.value" />
     </div>
 
     <!-- ============ БРИФ ============ -->

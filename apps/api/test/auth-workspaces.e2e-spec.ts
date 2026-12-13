@@ -1,12 +1,14 @@
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import request from 'supertest';
 import type { App } from 'supertest/types';
+import { METRIC_PROVIDER, type AnalyticsProvider } from '../src/analytics/analytics.provider';
 import { AppModule } from '../src/app.module';
 import { challengeFor, digest, workspaceHost } from '../src/auth/auth-config';
 import { requestValidation } from '../src/auth/input-validation';
 import { MailService, type InviteMail } from '../src/mail/mail.service';
+import { WorkRemindersService } from '../src/notifications/work-reminders.service';
 import { PrismaService } from '../src/prisma/prisma.service';
 
 jest.setTimeout(30_000);
@@ -20,6 +22,8 @@ const slug = (name: string) => name + '-' + nonce;
 const email = (name: string) => slug(name) + '@example.test';
 const randomToken = () => randomBytes(32).toString('base64url');
 let smtpWorks = true;
+const deliverReport = jest.fn();
+const deliverBrief = jest.fn();
 
 type Tenant = { email: string; slug: string; id: string; userId: string; global: string; workspace: string; host: string };
 
@@ -29,6 +33,7 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
   let a: Tenant;
   let b: Tenant;
   let sharedInB: string;
+  const readProvider = jest.fn<ReturnType<AnalyticsProvider['read']>, Parameters<AnalyticsProvider['read']>>();
   const savedEnv = { ...process.env };
 
   beforeAll(async () => {
@@ -41,9 +46,12 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
       CRM_DEPLOYMENT: 'isolated-test', CRM_REGISTRATION_PLAN: 'trial', CRM_TRIAL_VERSION: '1',
     });
     const module = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(METRIC_PROVIDER).useValue({ read: readProvider })
       .overrideProvider(MailService).useValue({
         sendAccountLink: (to: string, url: string) => capture(to, url),
         sendInvite: (to: string, data: InviteMail) => capture(to, data.inviteUrl),
+        deliverReport,
+        deliverBrief,
       }).compile();
     app = module.createNestApplication({ logger: false });
     app.useGlobalPipes(requestValidation());
@@ -278,11 +286,28 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
     expect(links.map(({ id }) => id).sort()).toEqual(cards.map(({ id }) => id).sort());
     const aClient = await enter(userGlobal, a.host);
     const bClient = await enter(userGlobal, b.host);
-    for (const [tenant, client] of [[a, aClient], [b, bClient]] as const) {
+    const visibleProjects = await Promise.all([a, b].map((tenant, index) =>
+      prisma.project.create({
+        data: { companyId: tenant.id, clientId: cards[index].id, name: 'Проект ' + tenant.slug, monthlyBudget: 2000 },
+      })));
+    await prisma.project.create({ data: { companyId: a.id, name: 'Внутренний проект' } });
+    const { id: firstBriefId } = await prisma.clientBrief.create({
+      data: { clientId: cards[0].id, publicToken: randomToken(), status: 'SENT' },
+    });
+    await prisma.clientBrief.create({ data: { clientId: cards[0].id, publicToken: randomToken(), status: 'DRAFT' } });
+    for (const [tenant, client, index] of [[a, aClient, 0], [b, bClient, 1]] as const) {
       expect((await call('get', '/api/auth/me', client, tenant.host)).body.role).toBe('client');
       await call('get', '/api/clients', client, tenant.host).expect(403);
       await call('get', '/api/reports', client, tenant.host).expect(403);
       await call('get', '/api/billing/current', client, tenant.host).expect(403);
+      const { body: portal } = await call('get', '/api/portal', client, tenant.host).expect(200);
+      expect(portal.clientName).toBe(cards[index].name);
+      expect(portal.projects).toEqual([{
+        id: visibleProjects[index].id,
+        name: visibleProjects[index].name,
+        domain: null, status: 'ACTIVE', startDate: null, managerName: null,
+      }]);
+      expect(portal.briefs.map(({ id }: { id: string }) => id)).toEqual(index === 0 ? [firstBriefId] : []);
     }
     await call('patch', '/api/members/' + user.id, a.workspace, a.host)
       .send({ role: 'seo_specialist' }).expect(200);
@@ -291,6 +316,7 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
     await call('patch', '/api/members/' + user.id, a.workspace, a.host)
       .send({ role: 'client', clientId: cards[1].id }).expect(404);
     expect((await call('get', '/api/auth/me', aClient, a.host)).body.role).toBe('seo_specialist');
+    await call('get', '/api/portal', aClient, a.host).expect(403);
     await call('patch', '/api/members/' + user.id, a.workspace, a.host)
       .send({ role: 'client', clientId: cards[0].id }).expect(200);
     expect((await call('get', '/api/auth/me', aClient, a.host)).body.role).toBe('client');
@@ -325,6 +351,1049 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
     expect(transfers.map(row => row.status).sort()).toEqual([201, 403]);
     expect(await prisma.companyMember.count({ where: { companyId: b.id, role: 'owner', isActive: true } })).toBe(1);
     expect((await call('get', '/api/auth/me', sharedInB, b.host)).body.role).toBe('owner');
+  });
+
+  it('scopes projects, report lists, analytics and assigned work before returning data', async () => {
+    const address = email('object-scope');
+    await invite(a, address, 'seo_specialist').expect(201);
+    const { body: joined } = await accept(mailbox.get(address)!).expect(201);
+    const scoped = await enter(joined.sessionToken, a.host);
+    const { body: member } = await call('get', '/api/auth/me', scoped, a.host).expect(200);
+    const [visible, other] = await Promise.all([
+      prisma.project.create({ data: { companyId: a.id, name: 'Рабочий проект', monthlyBudget: 12345, hourlyRate: 123 } }),
+      prisma.project.create({ data: { companyId: a.id, name: 'Другой проект' } }),
+    ]);
+    await prisma.projectMember.create({
+      data: { companyId: a.id, projectId: visible.id, userId: member.id, projectRole: 'EXECUTOR' },
+    });
+
+    const { body: projects } = await call('get', '/api/projects', scoped, a.host).expect(200);
+    expect(projects.map((project: { id: string }) => project.id)).toEqual([visible.id]);
+    const { body: detail } = await call('get', '/api/projects/' + visible.id, scoped, a.host).expect(200);
+    expect(detail).toMatchObject({ id: visible.id, monthlyBudget: null, ratePerHour: null, finances: null });
+    await call('get', '/api/projects/' + other.id, scoped, a.host).expect(404);
+    await call('get', '/api/projects/' + visible.id + '/analytics/dashboard', scoped, a.host).expect(200);
+    await call('get', '/api/projects/' + other.id + '/analytics/dashboard', scoped, a.host).expect(404);
+    await call('post', '/api/tasks', scoped, a.host)
+      .send({ projectId: visible.id, title: 'Задача специалиста', assigneeId: member.id }).expect(201);
+
+    const results = await Promise.all([visible, other].map((project) =>
+      call('post', '/api/reports/generate', a.workspace, a.host)
+        .send({ projectId: project.id, month: '2026-12' }).expect(201),
+    ));
+    const [ownReport, otherReport] = results.map(({ body }) => body);
+    const { body: reports } = await call('get', '/api/reports', scoped, a.host).expect(200);
+    expect(reports.map((report: { id: string }) => report.id)).toEqual([ownReport.id]);
+    await call('get', '/api/reports/' + ownReport.id, scoped, a.host).expect(200);
+    await call('get', '/api/reports/' + otherReport.id, scoped, a.host).expect(404);
+    await call('get', '/api/reports/2026-12', scoped, a.host).expect(404);
+    await call('get', '/api/public/reports/' + ownReport.publicToken, '', a.host).expect(404);
+    await call('get', '/api/superadmin', a.workspace, a.host).expect(404);
+  });
+
+  it('keeps a task attachment tied to its project and rechecks access on download', async () => {
+    const address = email('file-scope');
+    await invite(a, address, 'seo_specialist').expect(201);
+    const { body: joined } = await accept(mailbox.get(address)!).expect(201);
+    const scoped = await enter(joined.sessionToken, a.host);
+    const { body: member } = await call('get', '/api/auth/me', scoped, a.host).expect(200);
+    const project = await prisma.project.create({ data: { companyId: a.id, name: 'Проект с материалами' } });
+    const membership = await prisma.projectMember.create({
+      data: { companyId: a.id, projectId: project.id, userId: member.id, projectRole: 'EXECUTOR' },
+    });
+    const { body: task } = await call('post', '/api/tasks', a.workspace, a.host)
+      .send({ projectId: project.id, title: 'Рабочий материал' }).expect(201);
+    const { body: uploaded } = await call('post', '/api/files/upload', scoped, a.host)
+      .attach('file', Buffer.from('Working material'), 'material.txt').expect(201);
+    const path = '/api/files/' + uploaded.id;
+    await call('get', path, scoped, a.host).expect(200);
+    await call('get', path, a.workspace, a.host).expect(404);
+
+    const { body: comment } = await call('post', '/api/tasks/' + task.id + '/comments', scoped, a.host)
+      .send({ attachments: [{ name: uploaded.originalName, url: uploaded.url }] }).expect(201);
+    expect(comment.attachments).toEqual([{
+      name: 'material.txt', url: uploaded.url, size: 16, mimeType: 'application/octet-stream',
+    }]);
+    await call('get', path, a.workspace, a.host)
+      .expect(200).expect('Content-Type', 'application/octet-stream').expect('X-Content-Type-Options', 'nosniff');
+    await prisma.projectMember.delete({ where: { id: membership.id } });
+    await call('get', path, scoped, a.host).expect(404);
+    await call('get', path, a.workspace, a.host).expect(200);
+  });
+
+  it('serializes creation and reactivation against the same project quota', async () => {
+    const tenant = await register('project-quota');
+    await prisma.subscription.update({ where: { companyId: tenant.id }, data: { maxProjects: 1 } });
+    const create = (name: string, status = 'ACTIVE') =>
+      call('post', '/api/projects', tenant.workspace, tenant.host).send({ name, status });
+
+    const competing = await Promise.all([create('Проект A'), create('Проект B')]);
+    expect(competing.map((response) => response.status).sort()).toEqual([201, 403]);
+    const active = competing.find((response) => response.status === 201)!.body;
+    const { body: paused } = await create('Пауза', 'ON_HOLD').expect(201);
+    const reactivate = () => call('put', '/api/projects/' + paused.id, tenant.workspace, tenant.host)
+      .send({ name: 'Пауза', status: 'ACTIVE' });
+    await reactivate().expect(403);
+    await call('post', '/api/projects/' + active.id + '/archive', tenant.workspace, tenant.host).expect(201);
+    await reactivate().expect(200);
+    const { body: billing } = await call('get', '/api/billing/current', tenant.workspace, tenant.host).expect(200);
+    expect(billing).toMatchObject({ maxProjects: 1, projectsUsed: 1 });
+  });
+
+  it('accounts for active staff and pending reservations when roles or access change', async () => {
+    const tenant = await register('staff-quota');
+    await prisma.subscription.update({ where: { companyId: tenant.id }, data: { maxMembers: 2 } });
+    const recipients = [email('staff-quota-a'), email('staff-quota-b')];
+    const responses = await Promise.all(recipients.map((address) => invite(tenant, address, 'seo_specialist')));
+    expect(responses.map((response) => response.status).sort()).toEqual([201, 403]);
+    const recipient = recipients[responses.findIndex((response) => response.status === 201)];
+    await invite(tenant, recipient, 'seo_specialist').expect(201);
+    const bill = async () => (await call('get', '/api/billing/current', tenant.workspace, tenant.host).expect(200)).body;
+    expect(await bill()).toMatchObject({ membersUsed: 1, membersReserved: 1, membersAvailable: 0 });
+
+    const { body: joined } = await accept(mailbox.get(recipient)!).expect(201);
+    expect(await bill()).toMatchObject({ membersUsed: 2, membersReserved: 0, membersAvailable: 0 });
+    const session = await enter(joined.sessionToken, tenant.host);
+    const { body: staff } = await call('get', '/api/auth/me', session, tenant.host).expect(200);
+    const change = (id: string, body: { isActive?: boolean; role?: string }) =>
+      call('patch', '/api/members/' + id, tenant.workspace, tenant.host).send(body);
+    await change(staff.id, { isActive: false }).expect(200);
+
+    const { body: reserved } = await invite(tenant, email('staff-quota-next'), 'account_manager').expect(201);
+    await change(staff.id, { isActive: true }).expect(403);
+    const contractorEmail = email('staff-quota-external');
+    await invite(tenant, contractorEmail, 'contractor').expect(201);
+    const { body: external } = await accept(mailbox.get(contractorEmail)!).expect(201);
+    const externalSession = await enter(external.sessionToken, tenant.host);
+    const { body: contractor } = await call('get', '/api/auth/me', externalSession, tenant.host).expect(200);
+    await change(contractor.id, { role: 'seo_specialist' }).expect(403);
+    await call('delete', '/api/invites/' + reserved.id, tenant.workspace, tenant.host).expect(200);
+    await change(contractor.id, { role: 'seo_specialist' }).expect(200);
+    expect(await bill()).toMatchObject({ membersUsed: 2, membersReserved: 0, membersAvailable: 0 });
+  });
+
+  it('keeps one primary contact and reads its email after concurrent contact changes', async () => {
+    const { body: client } = await call('post', '/api/clients', a.workspace, a.host)
+      .send({ name: 'Клиент с контактами', contactPerson: 'Первый контакт', email: email('primary-original') }).expect(201);
+    const results = await Promise.all(['sales', 'office'].map((label) =>
+      call('post', '/api/clients/' + client.id + '/contacts', a.workspace, a.host)
+        .send({ name: label, email: email('primary-' + label), isPrimary: true }).expect(201),
+    ));
+    const initial = await prisma.clientContact.findMany({ where: { clientId: client.id } });
+    expect(initial).toHaveLength(3);
+    expect(initial.filter((contact) => contact.isPrimary)).toHaveLength(1);
+    const changed = results.find(({ body }) => !initial.find((contact) => contact.id === body.id)?.isPrimary)!.body;
+    await call('patch', '/api/clients/' + client.id + '/contacts/' + changed.id, a.workspace, a.host)
+      .send({ name: changed.name, email: changed.email, isPrimary: true }).expect(200);
+    expect(await prisma.client.findUniqueOrThrow({ where: { id: client.id } })).toMatchObject({ contactEmail: changed.email });
+    const project = await prisma.project.create({ data: { companyId: a.id, clientId: client.id, name: 'Отчётный проект' } });
+    const { body: report } = await call('post', '/api/reports/generate', a.workspace, a.host)
+      .send({ projectId: project.id, month: '2026-12' }).expect(201);
+    expect(report.clientEmail).toBe(changed.email);
+  });
+
+  it('preserves independent project roles and changes the primary without dropping teammates', async () => {
+    const tenant = await register('project-team');
+    const { body: project } = await call('post', '/api/projects', tenant.workspace, tenant.host)
+      .send({ name: 'Команда', pmId: tenant.userId, seoId: tenant.userId }).expect(201);
+    const load = async () =>
+      (await call('get', '/api/projects/' + project.id, tenant.workspace, tenant.host).expect(200)).body;
+    const initial = await load();
+    expect(initial).toMatchObject({ pmId: tenant.userId, seoId: tenant.userId });
+    expect(initial.members.map(({ projectRole }: { projectRole: string }) => projectRole).sort()).toEqual(['PM', 'SEO_LEAD']);
+
+    const address = email('project-team-manager');
+    await invite(tenant, address, 'account_manager').expect(201);
+    const { body: joined } = await accept(mailbox.get(address)!).expect(201);
+    const session = await enter(joined.sessionToken, tenant.host);
+    const { body: manager } = await call('get', '/api/auth/me', session, tenant.host).expect(200);
+    const membersPath = '/api/projects/' + project.id + '/members';
+    await call('post', membersPath, tenant.workspace, tenant.host)
+      .send({ userId: manager.id, projectRole: 'SEO_LEAD' }).expect(403);
+    await call('post', membersPath, tenant.workspace, tenant.host)
+      .send({ userId: manager.id, projectRole: 'PM' }).expect(201);
+    expect((await load()).pmId).toBe(tenant.userId);
+
+    await call('put', '/api/projects/' + project.id, tenant.workspace, tenant.host)
+      .send({ name: 'Команда', pmId: manager.id, seoId: tenant.userId }).expect(200);
+    const updated = await load();
+    expect(updated).toMatchObject({ pmId: manager.id, seoId: tenant.userId });
+    expect(updated.members).toHaveLength(3);
+    const oldManager = updated.members.find((member: { userId: string; projectRole: string }) =>
+      member.userId === tenant.userId && member.projectRole === 'PM');
+    await call('delete', membersPath + '/' + oldManager.id, tenant.workspace, tenant.host).expect(200);
+    expect(await load()).toMatchObject({ pmId: manager.id, seoId: tenant.userId });
+    await call('get', membersPath + '/history', session, tenant.host).expect(200).expect(({ body }) => {
+      expect(body.items.map((entry: { action: string }) => entry.action))
+        .toEqual(expect.arrayContaining(['project.team.primary', 'project.team.added', 'project.team.removed']));
+      expect(body.items[0]).toMatchObject({ action: 'project.team.removed', role: 'PM' });
+    });
+    await call('get', membersPath + '/history', b.workspace, b.host).expect(404);
+    expect(await prisma.activityLog.count({
+      where: { projectId: project.id, entityId: oldManager.id, action: 'project.team.removed' },
+    })).toBe(1);
+  });
+
+  it('gives a contractor only their assigned task details and their own time entries', async () => {
+    const tenant = await register('contractor-details');
+    const address = email('assigned-reader');
+    await invite(tenant, address, 'contractor').expect(201);
+    const { body: joined } = await accept(mailbox.get(address)!).expect(201);
+    const session = await enter(joined.sessionToken, tenant.host);
+    const { body: contractor } = await call('get', '/api/auth/me', session, tenant.host).expect(200);
+    const { body: project } = await call('post', '/api/projects', tenant.workspace, tenant.host)
+      .send({ name: 'Проект с подрядчиком' }).expect(201);
+    const { body: task } = await call('post', '/api/tasks', tenant.workspace, tenant.host)
+      .send({ projectId: project.id, assigneeId: contractor.id, title: 'Проверить материал' }).expect(201);
+    const myHours = await prisma.taskTimeLog.create({
+      data: { taskId: task.id, userId: contractor.id, hours: 1.5, comment: 'Проверка', loggedAt: new Date() },
+    });
+    await prisma.taskTimeLog.create({
+      data: { taskId: task.id, userId: tenant.userId, hours: 4, comment: 'Внутреннее обсуждение', loggedAt: new Date() },
+    });
+    const path = '/api/tasks/assigned/' + task.id;
+    const { body: hidden } = await call('post', '/api/tasks', tenant.workspace, tenant.host)
+      .send({ projectId: project.id, title: 'Другая внутренняя задача' }).expect(201);
+    await call('get', '/api/dashboard?scope=all', session, tenant.host).expect(200).expect(({ body }) => {
+      expect(body.widgets.find((widget: { key: string }) => widget.key === 'myTasks').items[0].id).toBe(task.id);
+      expect(JSON.stringify(body)).not.toContain(hidden.id);
+      expect(body.catalog.map((item: { key: string }) => item.key)).not.toContain('budget');
+    });
+    const { body: detail } = await call('get', path, session, tenant.host).expect(200);
+    expect(detail).toEqual({
+      id: task.id,
+      title: 'Проверить материал',
+      description: null,
+      lifecycleStatus: 'PLANNED',
+      deadline: null,
+      reviewComment: null,
+      actions: { start: true, resume: false, submit: false },
+      comments: [],
+      timeLogs: [{ id: myHours.id, hours: 1.5, comment: 'Проверка', loggedAt: myHours.loggedAt.toISOString() }],
+    });
+    await call('get', '/api/tasks/' + task.id, session, tenant.host).expect(403);
+    await call('put', '/api/tasks/' + task.id, tenant.workspace, tenant.host).send({ assigneeId: null }).expect(200);
+    await call('get', path, session, tenant.host).expect(404);
+    await call('get', '/api/dashboard', session, tenant.host).expect(200)
+      .expect(({ body }) => expect(JSON.stringify(body)).not.toContain(task.id));
+    expect(await prisma.taskTimeLog.count({ where: { taskId: task.id } })).toBe(2);
+  });
+
+  it('records internal transitions once and keeps task creation and time retries idempotent', async () => {
+    const tenant = await register('task-life');
+    const { body: project } = await call('post', '/api/projects', tenant.workspace, tenant.host)
+      .send({ name: 'Проверка рабочего цикла' }).expect(201);
+    const requestId = randomUUID();
+    const create = () => call('post', '/api/tasks', tenant.workspace, tenant.host)
+      .send({ projectId: project.id, title: 'Задача с проверкой', assigneeId: tenant.userId, requestId });
+    const { body: task } = await create().expect(201);
+    expect((await create().expect(201)).body.id).toBe(task.id);
+
+    const command = (action: string, comment?: string) =>
+      call('post', '/api/tasks/' + task.id + '/transition', tenant.workspace, tenant.host).send({ action, comment });
+    await command('start').expect(201);
+    const submissions = await Promise.all([command('submit'), command('submit')]);
+    expect(submissions.map((response) => response.status).sort()).toEqual([201, 409]);
+    await command('rework', 'Дополните выводы').expect(201);
+    await command('resume').expect(201);
+    await command('submit').expect(201);
+    await command('accept').expect(201);
+
+    const timePath = '/api/tasks/' + task.id + '/time';
+    const timeRequestId = randomUUID();
+    const log = () => call('post', timePath, tenant.workspace, tenant.host).send({ hours: 2.5, requestId: timeRequestId });
+    const { body: entry } = await log().expect(201);
+    expect((await log().expect(201)).body.id).toBe(entry.id);
+    await call('patch', timePath + '/' + entry.id, tenant.workspace, tenant.host)
+      .send({ hours: 0, reason: 'Исправление ошибочных трудозатрат' }).expect(200);
+    const { body: taskDetails } = await call('get', '/api/tasks/' + task.id, tenant.workspace, tenant.host).expect(200);
+    expect(taskDetails.actualHours).toBe(0);
+    expect(taskDetails.lifecycleStatus).toBe('DONE');
+    expect(taskDetails.statusHistory).toHaveLength(7);
+    expect(await prisma.taskTimeLog.count({ where: { taskId: task.id, userId: tenant.userId, enteredById: tenant.userId } })).toBe(1);
+  });
+
+  it('uses the same monthly ledger for project and task expenses and retains the period conditions', async () => {
+    const tenant = await register('project-budget');
+    const now = new Date();
+    const day = now.toISOString().slice(0, 10);
+    const month = day.slice(0, 7);
+    const nextMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString().slice(0, 7);
+    const { body: project } = await call('post', '/api/projects', tenant.workspace, tenant.host)
+      .send({ name: 'Бюджетный проект', budgetMonthly: 60000, ratePerHour: 1500 }).expect(201);
+    const { body: task } = await call('post', '/api/tasks', tenant.workspace, tenant.host)
+      .send({ title: 'Расходы задачи', projectId: project.id }).expect(201);
+    const path = '/api/projects/' + project.id + '/budget';
+    await call('post', '/api/tasks/' + task.id + '/time', tenant.workspace, tenant.host)
+      .send({ hours: 18, loggedAt: day }).expect(201);
+
+    const base = { description: 'Работы по проекту', category: 'DEVELOPMENT', incurredOn: day };
+    const requestId = randomUUID();
+    const add = () => call('post', path + '/expenses', tenant.workspace, tenant.host)
+      .send({ ...base, amount: '15000', source: 'PROJECT_BUDGET', taskId: task.id, requestId });
+    const results = await Promise.all([add().expect(201), add().expect(201)]);
+    expect(results[0].body.id).toBe(results[1].body.id);
+    const { body: separate } = await call('post', path + '/expenses', tenant.workspace, tenant.host)
+      .send({ ...base, amount: '25000', source: 'CLIENT_SEPARATE' }).expect(201);
+    const summary = async () => (await call('get', path + '?month=' + month, tenant.workspace, tenant.host).expect(200)).body;
+    expect(await summary()).toMatchObject({
+      originalHours: '40.00', availableHours: '30.00', remainingHours: '12.00', spentHours: '18.00',
+      remainingBudget: '18000.00', separateExpenses: '25000.00', budgetExpenses: '15000.00',
+    });
+    const { body: taskView } = await call('get', path + '?month=' + month + '&taskId=' + task.id, tenant.workspace, tenant.host).expect(200);
+    expect(taskView.expenses.map(({ id }: { id: string }) => id)).toEqual([results[0].body.id]);
+    await call('get', '/api/projects?kpiMonth=' + month, tenant.workspace, tenant.host).expect(200)
+      .expect(({ body }) => expect(body[0].metrics.hours).toEqual({ spent: 18, limit: 30 }));
+    await call('get', '/api/projects/' + project.id + '/kpi?month=' + month, tenant.workspace, tenant.host).expect(200)
+      .expect(({ body }) => expect(body.hours).toEqual({ spent: 18, limit: 30, pct: 60 }));
+    await call('put', '/api/dashboard/settings', tenant.workspace, tenant.host)
+      .send({ widgets: ['budget'], month, projectId: project.id }).expect(200);
+    await call('get', '/api/dashboard', tenant.workspace, tenant.host).expect(200)
+      .expect(({ body }) => expect(body.widgets[0].items[0].detail).toContain('Доступно 30.00 ч · Остаток 12.00 ч'));
+
+    await call('put', '/api/projects/' + project.id, tenant.workspace, tenant.host)
+      .send({ name: 'Бюджетный проект', budgetMonthly: 80000, ratePerHour: 2000 }).expect(200);
+    expect(await summary()).toMatchObject({ budget: '60000.00', hourlyRate: '1500.00' });
+    const { body: future } = await call('get', path + '?month=' + nextMonth, tenant.workspace, tenant.host).expect(200);
+    expect(future).toMatchObject({ budget: '80000.00', hourlyRate: '2000.00', spentHours: '0.00' });
+
+    await call('patch', path + '/expenses/' + results[0].body.id, tenant.workspace, tenant.host)
+      .send({ amount: '40000', reason: 'Уточнена стоимость работы' }).expect(200);
+    await call('patch', path + '/expenses/' + separate.id, tenant.workspace, tenant.host)
+      .send({ voided: true, reason: 'Запись отменена' }).expect(200);
+    const corrected = await summary();
+    expect(corrected).toMatchObject({ budgetOverrun: true, remainingBudget: '-7000.00', separateExpenses: '0.00' });
+    expect(corrected.history).toHaveLength(2);
+  });
+
+  it('retains the original plan while accounting for dated work and publishing separate monthly snapshots', async () => {
+    const tenant = await register('task-periods');
+    const staff = (method: Parameters<typeof call>[0], path: string) => call(method, path, tenant.workspace, tenant.host);
+    const { body: project } = await staff('post', '/api/projects').send({ name: 'Переходящие задачи' }).expect(201);
+    const projectPath = '/api/projects/' + project.id;
+    const january = '2026-01';
+    const february = '2026-02';
+    const march = '2026-03';
+    const plan = await prisma.projectMonthlyPlan.create({ data: {
+      projectId: project.id, periodMonth: new Date(january + '-01'), monthIndex: 1, name: 'Январь',
+    } });
+    const assignedOn = new Date(january + '-15T10:00:00Z');
+    const fixture = (title: string) => prisma.task.create({ data: {
+      projectId: project.id, creatorId: tenant.userId, reporterId: tenant.userId, assigneeId: tenant.userId,
+      title, createdAt: assignedOn, deadline: new Date(january + '-31'), monthlyPlanId: plan.id, planMonth: january,
+      isInReport: true, plannedHours: 6,
+    } });
+    const task = await fixture('Проверить переходящий результат');
+    const single = await fixture('Выполнить за январь');
+    const taskPath = '/api/tasks/' + task.id;
+    const command = (id: string, action: string) => staff('post', '/api/tasks/' + id + '/transition').send({ action });
+    await command(task.id, 'start').expect(201);
+    await command(single.id, 'start').expect(201);
+    await command(single.id, 'complete').expect(201);
+    await prisma.taskStatusHistory.updateMany({
+      where: { taskId: single.id, newStatus: 'DONE' }, data: { createdAt: new Date(january + '-28T12:00:00Z') },
+    });
+    const note = async (month: string, text: string) => {
+      const { body } = await staff('post', taskPath + '/comments').send({ text, isInReport: true }).expect(201);
+      await prisma.taskComment.update({ where: { id: body.id }, data: { createdAt: new Date(month + '-20T14:00:00Z') } });
+    };
+    const time = (month: string, hours: number) => staff('post', taskPath + '/time')
+      .send({ hours, loggedAt: month + '-25T12:00:00Z' }).expect(201);
+    await time(january, 2.25);
+    await note(january, 'Январский результат');
+    const { body: file } = await staff('post', '/api/files/upload').attach('file', Buffer.from('Артефакт задачи'), 'result.txt').expect(201);
+    await staff('post', taskPath + '/comments').send({ text: 'Файл для команды',
+      attachments: [{ name: file.originalName, url: file.url }] }).expect(201);
+    const expense = (month: string, amount: string, source: string) => staff('post', projectPath + '/budget/expenses')
+      .send({ taskId: task.id, amount, source, category: 'DEVELOPMENT', description: 'Затраты', incurredOn: month + '-20' }).expect(201);
+    await expense(january, '1200', 'PROJECT_BUDGET');
+    const generate = async (month: string) => (await staff('post', '/api/reports/generate')
+      .send({ projectId: project.id, month }).expect(201)).body;
+    const januaryReport = await generate(january);
+    expect(januaryReport.snapshot.tasks).toHaveLength(2);
+    expect(januaryReport.snapshot.tasks).toEqual(expect.arrayContaining([
+      { id: task.id, title: task.title, reportNote: 'Январский результат', spentHours: 2.25, completedAt: null },
+      { id: single.id, title: single.title, reportNote: null, spentHours: 0, completedAt: '2026-01-28T12:00:00.000Z' },
+    ]));
+    const reportPath = '/api/reports/' + januaryReport.id;
+    await staff('put', reportPath + '/status').send({ status: 'ON_REVIEW' }).expect(200);
+    const { body: version } = await staff('post', reportPath + '/publications').expect(201);
+    const { body: link } = await staff('post', reportPath + '/publications/' + version.id + '/links').expect(201);
+    const publicPath = '/api' + new URL(link.url).pathname;
+    const original = (await call('get', publicPath).expect(200)).body.snapshot;
+    const pdf = (await call('get', publicPath + '/pdf').expect(200)).body;
+
+    for (const deadline of [february + '-10', march + '-10', february + '-27']) {
+      await staff('patch', taskPath).send({ deadline }).expect(200);
+    }
+    await staff('patch', taskPath).send({ planMonth: february }).expect(409);
+    await staff('patch', taskPath).send({ planMonth: null }).expect(409);
+    await note(february, 'Февральский результат');
+    await time(february, 3.5);
+    await expense(february, '400', 'CLIENT_SEPARATE');
+    await command(task.id, 'complete').expect(201);
+    await prisma.taskStatusHistory.updateMany({
+      where: { taskId: task.id, newStatus: 'DONE' }, data: { createdAt: new Date(february + '-27T12:00:00Z') },
+    });
+    const { body: details } = await staff('get', taskPath).expect(200);
+    expect(details).toMatchObject({ id: task.id, planMonth: january, monthlyPlanId: plan.id,
+      createdAt: assignedOn.toISOString(), deadline: '2026-02-27T00:00:00.000Z', actualHours: 5.75,
+      reporterId: tenant.userId, assigneeId: tenant.userId, lifecycleStatus: 'DONE' });
+    expect(details.comments.map((comment: { text: string }) => comment.text)).toEqual(['Январский результат', 'Февральский результат', 'Файл для команды']);
+    await staff('get', '/api/files/' + file.id).expect(200);
+    await call('get', '/api/files/' + file.id, b.workspace, b.host).expect(404);
+    const monthRows = async (period: string) => (await staff('get', projectPath + '/tasks?planMonth=' + period).expect(200)).body;
+    expect(await monthRows(january)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: task.id, plannedInPeriod: true, isCarryover: false, periodActualHours: 2.25, completedInPeriod: false }),
+      expect.objectContaining({ id: single.id, plannedInPeriod: true, completedInPeriod: true }),
+    ]));
+    expect(await monthRows(february)).toEqual([
+      expect.objectContaining({ id: task.id, originMonth: january, isCarryover: true, plannedInPeriod: false,
+        completedInPeriod: true, periodActualHours: 3.5 }),
+    ]);
+    expect(await monthRows(march)).toEqual([]);
+    await staff('get', '/api/tasks?planMonth=' + february + '&projectId=' + project.id).expect(200)
+      .expect(({ body }) => expect(body.map((row: { id: string }) => row.id)).toEqual([task.id]));
+    for (const [month, planned, count, hours] of [[january, 2, 2, 2.25], [february, 0, 1, 3.5]]) {
+      await staff('get', projectPath + '/kpi?month=' + month).expect(200).expect(({ body }) => {
+        expect(body.tasks).toMatchObject({ planned, total: count, done: 1 });
+        expect(body.hours.spent).toBe(hours);
+      });
+      await staff('get', projectPath + '/budget?month=' + month + '&taskId=' + task.id).expect(200).expect(({ body }) => {
+        expect(body.taskExpenses).toMatchObject({
+          month: month === january ? { PROJECT_BUDGET: '1200.00', CLIENT_SEPARATE: '0.00' }
+            : { PROJECT_BUDGET: '0.00', CLIENT_SEPARATE: '400.00' },
+          total: { PROJECT_BUDGET: '1200.00', CLIENT_SEPARATE: '400.00' },
+        });
+        expect(body.expenses).toHaveLength(1);
+      });
+    }
+    await staff('get', projectPath + '/monthly-plans/' + february + '/hours').expect(200)
+      .expect(({ body }) => expect(body).toMatchObject({ plannedHours: '0.00', spentHours: '3.50' }));
+    const februaryReport = await generate(february);
+    const onlyFebruary = [{ id: task.id, title: task.title, reportNote: 'Февральский результат', spentHours: 3.5,
+      completedAt: '2026-02-27T12:00:00.000Z' }];
+    expect(februaryReport.snapshot.tasks).toEqual(onlyFebruary);
+    await staff('put', '/api/reports/' + februaryReport.id).send({ taskIds: [single.id] }).expect(400);
+    await staff('put', '/api/reports/' + februaryReport.id).send({ taskIds: [task.id, task.id] }).expect(200)
+      .expect(({ body }) => expect(body.snapshot.tasks).toEqual(onlyFebruary));
+    expect((await generate(march)).snapshot.tasks).toEqual([]);
+    await time(january, 1);
+    expect((await call('get', publicPath).expect(200)).body.snapshot).toEqual(original);
+    expect((await call('get', publicPath + '/pdf').expect(200)).body).toEqual(pdf);
+
+    const { body: free } = await staff('post', '/api/tasks')
+      .send({ projectId: project.id, title: 'Свободная задача', assigneeId: tenant.userId, deadline: march + '-22', isInReport: true }).expect(201);
+    await staff('get', '/api/tasks/' + free.id).expect(200)
+      .expect(({ body }) => expect(body).toMatchObject({ planMonth: null, monthlyPlanId: null }));
+    expect(await monthRows(march)).toEqual([expect.objectContaining({ id: free.id, plannedInPeriod: false, periodActualHours: 0 })]);
+    expect((await generate(march)).snapshot.tasks).toEqual([]);
+    await staff('post', '/api/tasks/' + free.id + '/time').send({ hours: 1, loggedAt: march + '-24' }).expect(201);
+    expect((await generate(march)).snapshot.tasks).toEqual([expect.objectContaining({ id: free.id, spentHours: 1 })]);
+    const { body: unmarked } = await staff('post', '/api/tasks/' + free.id + '/comments').send({ text: 'Проверка отметки' }).expect(201);
+    await prisma.taskComment.update({ where: { id: unmarked.id }, data: { createdAt: new Date(march + '-25') } });
+    await staff('patch', taskPath + '/comments/' + unmarked.id + '/report').send({ isInReport: true }).expect(404);
+    await staff('patch', '/api/tasks/' + free.id).send({ isInReport: false }).expect(200);
+    const markPath = '/api/tasks/' + free.id + '/comments/' + unmarked.id + '/report';
+    await staff('patch', markPath).send({ isInReport: true }).expect(200);
+    expect((await generate(march)).snapshot.tasks).toEqual([expect.objectContaining({ id: free.id, reportNote: 'Проверка отметки' })]);
+    await staff('patch', markPath).send({ isInReport: false }).expect(200);
+    expect((await generate(march)).snapshot.tasks).toEqual([]);
+  });
+
+  it('only completes directly for the current reporter who is also the primary assignee', async () => {
+    const tenant = await register('direct-completion');
+    const member = async (label: string) => {
+      const address = email(label);
+      await invite(tenant, address, 'seo_specialist').expect(201);
+      const { body } = await accept(mailbox.get(address)!).expect(201);
+      const token = await enter(body.sessionToken, tenant.host);
+      const { body: user } = await call('get', '/api/auth/me', token, tenant.host).expect(200);
+      return { userId: user.id, token };
+    };
+    const worker = await member('direct-worker');
+    const collaborator = await member('direct-collaborator');
+    const watcher = await member('direct-watcher');
+    const staff = (method: Parameters<typeof call>[0], path: string, token = tenant.workspace) => call(method, path, token, tenant.host);
+    const { body: project } = await staff('post', '/api/projects').send({ name: 'Объектные права завершения' }).expect(201);
+    await prisma.projectMember.createMany({ data: [worker, collaborator, watcher].map(person => ({
+      projectId: project.id, companyId: tenant.id, userId: person.userId, projectRole: 'EXECUTOR',
+    })) });
+    const { body: task } = await staff('post', '/api/tasks').send({
+      title: 'Проверка состава', projectId: project.id, assigneeId: tenant.userId,
+      collaboratorIds: [collaborator.userId], watcherIds: [watcher.userId],
+    }).expect(201);
+    const path = '/api/tasks/' + task.id;
+    const action = (name: string, token?: string) => staff('post', path + '/transition', token).send({ action: name });
+    const capability = (expected: boolean, token?: string) => staff('get', path, token).expect(200)
+      .expect(({ body }) => expect(body.capabilities.complete).toBe(expected));
+    await action('complete').expect(409);
+    await action('start').expect(201);
+    await capability(true);
+    for (const person of [collaborator, watcher]) {
+      await capability(false, person.token);
+      await action('complete', person.token).expect(403);
+    }
+    await staff('patch', path + '/participants').send({ assigneeId: worker.userId }).expect(200);
+    await capability(false);
+    await action('complete').expect(403);
+    await action('complete', worker.token).expect(403);
+    await staff('patch', path + '/participants').send({ reporterId: worker.userId }).expect(200);
+    await capability(true, worker.token);
+    await action('complete').expect(403);
+    const finishes = await Promise.all([action('complete', worker.token), action('complete', worker.token)]);
+    expect(finishes.map(result => result.status).sort()).toEqual([201, 409]);
+    expect(await prisma.taskStatusHistory.findMany({ where: { taskId: task.id, newStatus: 'DONE' } }))
+      .toEqual([expect.objectContaining({ oldStatus: 'IN_PROGRESS', changedById: worker.userId })]);
+
+    const { body: delegated } = await staff('post', '/api/tasks').send({
+      title: 'Порученная задача', projectId: project.id, assigneeId: worker.userId,
+    }).expect(201);
+    const delegatedPath = '/api/tasks/' + delegated.id + '/transition';
+    await staff('post', delegatedPath, worker.token).send({ action: 'start' }).expect(201);
+    await staff('post', delegatedPath).send({ action: 'accept' }).expect(409);
+    await staff('post', delegatedPath, worker.token).send({ action: 'submit' }).expect(201);
+    await staff('post', delegatedPath, worker.token).send({ action: 'accept' }).expect(403);
+    await staff('post', delegatedPath).send({ action: 'accept' }).expect(201);
+  });
+
+  it('keeps working maps independent and planned work unique while preserving history', async () => {
+    const tenant = await register('working-plan');
+    const period = '2027-01';
+    const type = await prisma.projectType.create({ data: { companyId: tenant.id, name: 'Рабочий тип' } });
+    const template = await prisma.roadmapTemplate.create({
+      data: { projectTypeId: type.id, name: 'Шаблон карты', stages: { create: {
+        monthIndex: 1, title: 'Старт', tasks: { create: { title: 'Аудит сайта', defaultHours: 4, assigneeRole: 'seo' } },
+      } } },
+      include: { stages: { include: { tasks: true } } },
+    });
+    const { body: project } = await call('post', '/api/projects', tenant.workspace, tenant.host)
+      .send({ name: 'Рабочий проект', projectTypeId: type.id, startMonth: period }).expect(201);
+    const path = '/api/projects/' + project.id;
+    const { body: workingMap } = await call('post', path + '/roadmap', tenant.workspace, tenant.host)
+      .send({ templateId: template.id }).expect(201);
+    const get = async () => (await call('get', path, tenant.workspace, tenant.host).expect(200)).body;
+    const initial = await get();
+    const stage = initial.roadmapStages[0];
+    expect(stage.items[0].title).toBe('Аудит сайта');
+    const process = await prisma.workflowCategory.create({ data: {
+      companyId: tenant.id, name: 'Процесс карты', color: 'violet',
+      statuses: { create: { name: 'Первый этап', isInitial: true } },
+    }, include: { statuses: true } });
+    await call('patch', path + '/roadmap/' + workingMap.id + '/workflow', tenant.workspace, tenant.host)
+      .send({ workflowId: process.id }).expect(200);
+    await prisma.roadmapTaskTemplate.update({
+      where: { id: template.stages[0].tasks[0].id }, data: { title: 'Изменение шаблона' },
+    });
+    expect((await get()).roadmapStages[0].items[0].title).toBe('Аудит сайта');
+    const load = () => call('post', path + '/load-plan-template', tenant.workspace, tenant.host)
+      .send({ templateStageId: stage.id, planMonth: period }).expect(201);
+    const loads = await Promise.all([load(), load()]);
+    expect(loads.map(({ body }) => body.createdCount).sort()).toEqual([0, 1]);
+    const loadedTask = loads.find(({ body }) => body.createdCount === 1)!.body.createdTaskIds[0];
+    expect(await prisma.task.findUniqueOrThrow({ where: { id: loadedTask } })).toMatchObject({
+      categoryId: process.id, workflowStatusId: process.statuses[0].id,
+    });
+    await call('patch', path + '/roadmap-items/' + stage.items[0].id, tenant.workspace, tenant.host)
+      .send({ title: 'Рабочий аудит', hours: 3, sortOrder: 2 }).expect(200);
+    expect((await get()).roadmapStages[0].items[0]).toMatchObject({ title: 'Рабочий аудит', hours: 3, sortOrder: 2 });
+    await call('get', path + '/monthly-plans/' + period + '/hours', tenant.workspace, tenant.host).expect(200)
+      .expect(({ body }) => expect(body).toMatchObject({ plannedHours: '4.00', availableHours: null, spentHours: '0.00' }));
+
+    await call('post', path + '/roadmap', tenant.workspace, tenant.host).send({ replace: true }).expect(201);
+    expect((await get()).roadmapStages).toHaveLength(0);
+    expect((await get()).tasks.map(({ id }: { id: string }) => id)).toContain(loadedTask);
+    expect((await prisma.projectRoadmap.findUniqueOrThrow({ where: { id: workingMap.id } })).archivedAt).toBeInstanceOf(Date);
+    const { body: newTask } = await call('post', '/api/tasks/' + loadedTask + '/duplicate', tenant.workspace, tenant.host)
+      .send({ requestId: randomUUID() }).expect(201);
+    await call('post', path + '/monthly-plans/' + period + '/tasks', tenant.workspace, tenant.host)
+      .send({ taskId: newTask.id }).expect(201);
+    expect(await prisma.task.findUniqueOrThrow({ where: { id: newTask.id } })).toMatchObject({
+      planMonth: period, deadline: null, reportNote: null, assigneeId: null, lifecycleStatus: 'PLANNED',
+    });
+    expect(await prisma.projectMonthlyPlan.count({
+      where: { projectId: project.id, archivedAt: null, trashedAt: null },
+    })).toBe(1);
+
+    const question = { question: 'Цель проекта', fieldType: 'TEXT' };
+    const { body: sourceBrief } = await call('post', '/api/templates/briefs', tenant.workspace, tenant.host)
+      .send({ title: 'Вводный бриф', questions: [question] }).expect(201);
+    const { body: newBrief } = await call('post', '/api/templates/briefs/' + sourceBrief.id + '/duplicate', tenant.workspace, tenant.host)
+      .expect(201);
+    expect(newBrief.questions[0].id).not.toBe(sourceBrief.questions[0].id);
+    await call('put', '/api/templates/briefs/' + newBrief.id, tenant.workspace, tenant.host)
+      .send({ questions: [{ ...question, question: 'Новый вопрос' }] }).expect(200);
+    await call('get', '/api/templates/briefs/' + sourceBrief.id, tenant.workspace, tenant.host).expect(200)
+      .expect(({ body }) => expect(body.questions[0].question).toBe('Цель проекта'));
+    await call('delete', '/api/templates/briefs/' + sourceBrief.id, tenant.workspace, tenant.host).expect(200);
+    await call('get', '/api/templates/briefs/' + sourceBrief.id, tenant.workspace, tenant.host).expect(404);
+  });
+
+  it('preserves semantic history and applies mock provider data only to matching project resources and non-manual fields', async () => {
+    const tenant = await register('metrics');
+    const foreign = await register('metrics-other');
+    const [project, other] = await Promise.all([tenant, foreign].map((company) => prisma.project.create({
+      data: { name: 'Метрики', companyId: company.id },
+    })));
+    const path = '/api/projects/' + project.id;
+    const month = '2028-02';
+    const imported = (rawText: string) => call('post', path + '/queries/import', tenant.workspace, tenant.host).send({ rawText });
+    await imported('  Тест  фразы; /catalog; 21\nтест фразы; /other; 24\nВторая фраза').expect(201)
+      .expect(({ body }) => expect(body).toMatchObject({ imported: 2, duplicates: 1 }));
+    const query = await prisma.searchQuery.findFirstOrThrow({ where: { projectId: project.id, normalizedKey: 'тест фразы' } });
+    await prisma.searchQueryPosition.createMany({ data: [
+      { queryId: query.id, engine: 'YANDEX', position: 5, checkedAt: new Date('2028-02-29T23:59:59.999Z') },
+      { queryId: query.id, engine: 'GOOGLE', position: 80, checkedAt: new Date('2028-02-29T23:59:59.999Z') },
+      { queryId: query.id, engine: 'YANDEX', position: 100, checkedAt: new Date('2028-03-01T00:00:00.000Z') },
+    ] });
+    await imported('Вторая фраза').expect(201).expect(({ body }) => expect(body.archived).toBe(1));
+    await imported('тест фразы; /new; 40\nВторая фраза').expect(201);
+    await imported('фраза; 2147483648').expect(400);
+    expect(await prisma.searchQuery.findUniqueOrThrow({ where: { id: query.id } })).toMatchObject({
+      archivedAt: null, targetUrl: '/new', frequency: 40,
+    });
+    expect(await prisma.searchQueryPosition.count({ where: { queryId: query.id } })).toBe(3);
+
+    await call('put', path + '/metrics/plans', tenant.workspace, tenant.host)
+      .send({ items: [{ month: '2027-12', plannedTraffic: 100 }, { month, plannedTraffic: 30, plannedTop10: 10.25 }] }).expect(200);
+    await call('put', path + '/metrics/facts', tenant.workspace, tenant.host)
+      .send({ items: [{ month, actualTraffic: 0 }] }).expect(200);
+    const resources = await Promise.all([[tenant, project], [foreign, other]].map(async ([company, candidate]) => {
+      const connection = await prisma.integrationConnection.create({ data: {
+        companyId: company.id, provider: 'YANDEX_METRIKA', accountKey: 'mock-only', status: 'CONNECTED',
+      } });
+      return prisma.projectIntegrationResource.create({ data: {
+        companyId: company.id, projectId: candidate.id, connectionId: connection.id, resourceKey: '877211',
+      } });
+    }));
+    const run = (resourceId: string, requestId: string) => call('post', path + '/analytics/resources/' + resourceId + '/measurements', tenant.workspace, tenant.host)
+      .send({ month, requestId });
+    await run(resources[1].id, randomUUID()).expect(404);
+    expect(readProvider).not.toHaveBeenCalled();
+    readProvider.mockResolvedValueOnce({ traffic: 300, leads: 0 });
+    const attempt = randomUUID();
+    await run(resources[0].id, attempt).expect(201).expect(({ body }) => expect(body).toMatchObject({
+      month, status: 'SUCCEEDED', observation: { traffic: 300, leads: 0 },
+    }));
+    await run(resources[0].id, attempt).expect(201);
+    expect(readProvider).toHaveBeenCalledTimes(1);
+    expect(readProvider).toHaveBeenCalledWith(expect.objectContaining({ companyId: tenant.id, projectId: project.id, connectionId: resources[0].connectionId }));
+    readProvider.mockRejectedValueOnce(new Error('private mock failure'));
+    await run(resources[0].id, randomUUID()).expect(201).expect(({ body }) => expect(body).toEqual({
+      month, status: 'FAILED', failureCode: 'PROVIDER_ERROR', observation: null,
+    }));
+
+    await call('get', path + '/analytics/dashboard?month=' + month, tenant.workspace, tenant.host).expect(200)
+      .expect(({ body }) => expect(body).toMatchObject({
+        month, visibilityTop10: 100, monthKeys: ['2027-12', month],
+        kpi: { traffic: { fact: 0, plan: 30, source: 'manual', pct: 0 }, leads: { fact: 0, plan: null, source: 'automatic' },
+          top10: { fact: null, plan: 10.25, source: 'missing', pct: null } },
+      }));
+    await call('get', path + '/kpi?month=' + month, tenant.workspace, tenant.host).expect(200)
+      .expect(({ body }) => expect(body).toMatchObject({ traffic: { actual: 0, planned: 30 }, top10: { actual: null, planned: 10.25 } }));
+    await call('get', '/api/projects?kpiMonth=2028-01', tenant.workspace, tenant.host).expect(200)
+      .expect(({ body }) => expect(body[0].targetTraffic).toBeNull());
+    const { body: report } = await call('post', '/api/reports/generate', tenant.workspace, tenant.host)
+      .send({ projectId: project.id, month }).expect(201);
+    await call('get', '/api/reports/' + report.id, tenant.workspace, tenant.host).expect(200)
+      .expect(({ body }) => expect(body.snapshot.metrics).toMatchObject({
+        traffic: { fact: 0, plan: 30, pct: 0 }, top10: { fact: null, plan: 10.25, pct: null }, visibilityTop10: 100,
+      }));
+
+    await prisma.companyIntegration.create({ data: {
+      companyId: tenant.id, serviceType: 'YANDEX_METRIKA', status: 'CONNECTED', config: { account: 'private-placeholder', accessToken: 'private-placeholder' },
+    } });
+    await call('get', '/api/integrations', tenant.workspace, tenant.host).expect(200).expect(({ body }) => {
+      expect(body.find((row: { service: string }) => row.service === 'YANDEX_METRIKA')).toMatchObject({ availability: 'MANUAL_ONLY' });
+      expect(JSON.stringify(body)).not.toContain('private-placeholder');
+    });
+    await call('put', '/api/integrations/YANDEX_METRIKA', tenant.workspace, tenant.host)
+      .send({ status: 'CONNECTED', config: { token: 'test-only' } }).expect(400);
+  });
+
+  it('publishes immutable report editions with scoped PDFs, revocable links and a durable delivery record', async () => {
+    const tenant = await register('publications');
+    const foreign = await register('publications-other');
+    const project = await prisma.project.create({ data: { name: 'Проект для приёмки', companyId: tenant.id } });
+    const { body: report } = await call('post', '/api/reports/generate', tenant.workspace, tenant.host)
+      .send({ projectId: project.id, month: '2027-03', summaryText: 'Первая версия. Кириллица читается.' }).expect(201);
+    const path = '/api/reports/' + report.id;
+    const publish = () => call('post', path + '/publications', tenant.workspace, tenant.host);
+    const status = (value: string) => call('put', path + '/status', tenant.workspace, tenant.host).send({ status: value });
+    await publish().expect(409);
+    await status('ON_REVIEW').expect(200);
+    const { body: first } = await publish().expect(201);
+    expect(first.version).toBe(1);
+    await publish().expect(201).expect(({ body }) => expect(body.id).toBe(first.id));
+    const publication = (id: string) => path + '/publications/' + id;
+    const { body: link } = await call('post', publication(first.id) + '/links', tenant.workspace, tenant.host).expect(201);
+    const token = new URL(link.url).pathname.split('/').at(-1);
+    const publicPath = '/api/public/reports/' + token;
+    const publicReport = () => call('get', publicPath).expect(200);
+    const publicPdf = await call('get', publicPath + '/pdf').expect(200).expect('Content-Type', 'application/pdf');
+    expect(publicPdf.body.subarray(0, 5).toString()).toBe('%PDF-');
+    await call('get', publication(first.id) + '/pdf', foreign.workspace, foreign.host).expect(404);
+    expect((await publicReport()).body).toMatchObject({ version: 1, summaryText: 'Первая версия. Кириллица читается.' });
+    await status('DRAFT').expect(200);
+    await call('put', path, tenant.workspace, tenant.host).send({ summaryText: 'Вторая редакция' }).expect(200);
+    await status('ON_REVIEW').expect(200);
+    const { body: second } = await publish().expect(201);
+    expect(second.version).toBe(2);
+    expect((await publicReport()).body.summaryText).toBe('Первая версия. Кириллица читается.');
+    expect((await call('get', publicPath + '/pdf').expect(200)).body).toEqual(publicPdf.body);
+
+    deliverReport.mockResolvedValueOnce({ accepted: false, failureCode: 'SMTP_550' });
+    const requestId = randomUUID();
+    const send = (channel: string, id: string) => call('post', path + '/send', tenant.workspace, tenant.host)
+      .send({ publicationId: first.id, email: 'recipient@example.test', channel, requestId: id });
+    const { body: queued } = await send('PDF', requestId).expect(201);
+    expect(queued.status).toBe('QUEUED');
+    const waitForAttempt = async (id: string, terminal: string) => {
+      for (let count = 0; count < 80; count += 1) {
+        const attempt = await prisma.reportDeliveryAttempt.findUniqueOrThrow({ where: { id } });
+        if (attempt.status === terminal) return attempt;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      throw new Error('Delivery did not reach expected state ' + terminal);
+    };
+    expect((await waitForAttempt(queued.id, 'FAILED')).failureCode).toBe('SMTP_550');
+    expect(deliverReport).toHaveBeenCalledWith('recipient@example.test', expect.objectContaining({ pdf: publicPdf.body }));
+    await send('PDF', requestId).expect(201).expect(({ body }) => expect(body.id).toBe(queued.id));
+    deliverReport.mockResolvedValueOnce({ accepted: true });
+    const { body: queuedLink } = await send('LINK', randomUUID()).expect(201);
+    expect((await waitForAttempt(queuedLink.id, 'ACCEPTED')).publicationId).toBe(first.id);
+    await call('delete', publication(first.id) + '/links/' + link.id, tenant.workspace, tenant.host).expect(200);
+    await call('get', publicPath).expect(404);
+    await call('get', publicPath + '/pdf').expect(404);
+    const { body: liveLink } = await call('post', publication(second.id) + '/links', tenant.workspace, tenant.host).expect(201);
+    const archivedPath = '/api' + new URL(liveLink.url).pathname;
+    await call('get', archivedPath).expect(200);
+    await call('post', '/api/projects/' + project.id + '/archive', tenant.workspace, tenant.host).expect(201);
+    await call('get', archivedPath).expect(404);
+    await call('get', archivedPath + '/pdf').expect(404);
+    expect(await prisma.reportPublication.count({ where: { reportId: report.id } })).toBe(2);
+  });
+
+  it('keeps addressed approvals, shared documents and separate brief revisions inside the client scope', async () => {
+    const tenant = await register('client-documents');
+    const newClient = (name: string) => call('post', '/api/clients', tenant.workspace, tenant.host)
+      .send({ name, contactPerson: 'Контакт', email: email(name) }).expect(201);
+    const { body: client } = await newClient('primary-client');
+    const { body: other } = await newClient('other-client');
+    async function clientSession(clientId: string, label: string) {
+      const address = email(label);
+      await invite(tenant, address, 'client', clientId).expect(201);
+      const { body } = await accept(mailbox.get(address)!).expect(201);
+      return enter(body.sessionToken, tenant.host);
+    }
+    const actual = await clientSession(client.id, 'primary-client-user');
+    const outsider = await clientSession(other.id, 'other-client-user');
+    const staff = (verb: 'get' | 'post' | 'patch' | 'put' | 'delete', path: string) => call(verb, path, tenant.workspace, tenant.host);
+    const portal = (verb: 'get' | 'post', path: string, session = actual) => call(verb, path, session, tenant.host);
+    const { body: project } = await staff('post', '/api/projects').send({ name: 'Проект клиента', clientId: client.id }).expect(201);
+    const { body: report } = await staff('post', '/api/reports/generate').send({ projectId: project.id, month: '2026-12' }).expect(201);
+    const reportPath = '/api/reports/' + report.id;
+    await staff('put', reportPath + '/status').send({ status: 'ON_REVIEW' }).expect(200);
+    const { body: publication } = await staff('post', reportPath + '/publications').expect(201);
+    const reply = (session: string, status: string, comment?: string) =>
+      portal('post', '/api/portal/publications/' + publication.id + '/respond', session).send({ status, comment });
+    await reply(outsider, 'APPROVED').expect(404);
+    await reply(actual, 'REJECTED').expect(400);
+    await reply(actual, 'REJECTED', 'Уточните метрики').expect(201);
+    await reply(actual, 'REJECTED', 'Уточните метрики').expect(201);
+    await reply(actual, 'APPROVED').expect(409);
+    await portal('get', '/api/portal/publications').expect(200)
+      .expect(({ body }) => expect(body[0]).toMatchObject({ id: publication.id, projectId: project.id, clientResponse: 'REJECTED' }));
+    expect(await prisma.notification.count({ where: { companyId: tenant.id, userId: tenant.userId, eventKey: 'report:client:' + publication.id } })).toBe(1);
+    const { body: task } = await staff('post', '/api/tasks').send({ projectId: project.id, title: 'Результат', assigneeId: tenant.userId }).expect(201);
+    const taskTransition = (action: string) => staff('post', '/api/tasks/' + task.id + '/transition').send({ action });
+    await taskTransition('start').expect(201);
+    const { body: upload } = await staff('post', '/api/files/upload').attach('file', Buffer.from('Клиентский материал'), 'material.txt').expect(201);
+    const path = '/api/projects/' + project.id + '/approvals';
+    const { body: approval } = await staff('post', path).send({ title: 'Согласуйте результат', taskId: task.id, attachments: [upload.url] }).expect(201);
+    await taskTransition('complete').expect(409);
+    await taskTransition('submit').expect(201);
+    await staff('post', path + '/' + approval.id + '/ready').expect(201);
+    await taskTransition('accept').expect(409);
+    const send = () => staff('post', path + '/' + approval.id + '/send');
+    await send().expect(403);
+    await prisma.projectMember.create({ data: { companyId: tenant.id, userId: tenant.userId, projectId: project.id, projectRole: 'PM' } });
+    await send().expect(201);
+    await taskTransition('complete').expect(409);
+    await taskTransition('accept').expect(409);
+    expect((await prisma.task.findUniqueOrThrow({ where: { id: task.id } })).lifecycleStatus).toBe('WAITING_CLIENT');
+    const approvals = '/api/portal/approvals';
+    const respond = (session: string, status: string) => portal('post', approvals + '/' + approval.id + '/respond', session).send({ status, comment: 'Проверено' });
+    await portal('get', approvals).expect(200).expect(({ body }) => expect(body.map((row: { id: string }) => row.id)).toEqual([approval.id]));
+    await portal('get', approvals, outsider).expect(200).expect(({ body }) => expect(body).toEqual([]));
+    await respond(outsider, 'APPROVED').expect(404);
+    await portal('get', '/api/files/' + upload.id).expect(200);
+    await portal('get', '/api/files/' + upload.id, outsider).expect(404);
+    const replies = await Promise.all([respond(actual, 'APPROVED'), respond(actual, 'REJECTED')]);
+    expect(replies.map(row => row.status).sort()).toEqual([201, 409]);
+    expect((await prisma.task.findUniqueOrThrow({ where: { id: task.id } })).lifecycleStatus).toBe('ON_REVIEW');
+    if (replies[1].status === 201) {
+      await taskTransition('accept').expect(409);
+      const { body: revision } = await staff('post', path).send({ title: 'Уточнённые материалы', priorApprovalId: approval.id }).expect(201);
+      await staff('post', path + '/' + revision.id + '/ready').expect(201);
+      await staff('post', path + '/' + revision.id + '/send').expect(201);
+      await portal('post', approvals + '/' + revision.id + '/respond', actual).send({ status: 'APPROVED' }).expect(201);
+    }
+    await taskTransition('accept').expect(201);
+
+    const { body: docFile } = await staff('post', '/api/files/upload').attach('file', Buffer.from('Публичный документ'), 'document.txt').expect(201);
+    const { body: doc } = await staff('post', '/api/clients/' + client.id + '/documents').send({ url: docFile.url,
+      originalName: docFile.originalName, size: docFile.size, mimeType: docFile.mimeType,
+    }).expect(201);
+    const visibility = '/api/clients/' + client.id + '/documents/' + doc.id + '/visibility';
+    await portal('get', '/api/files/' + docFile.id).expect(404);
+    await staff('patch', visibility).send({ portalVisible: true }).expect(200);
+    await portal('get', '/api/files/' + docFile.id).expect(200);
+    await staff('patch', visibility).send({ portalVisible: false }).expect(200);
+    await portal('get', '/api/files/' + docFile.id).expect(404);
+
+    const { body: template } = await staff('post', '/api/templates/briefs').send({ title: 'Вводные', questions: [
+      { fieldType: 'TEXT', question: 'Цель проекта', isRequired: true },
+    ] }).expect(201);
+    const { body: draft } = await staff('post', '/api/briefs/client/' + client.id).send({ templateId: template.id }).expect(201);
+    expect(draft).toMatchObject({ status: 'DRAFT', publicToken: null });
+    await staff('put', '/api/templates/briefs/' + template.id).send({ title: 'Другой шаблон', questions: [] }).expect(200);
+    const pathBrief = '/api/briefs/' + draft.id;
+    const { body: issued } = await staff('post', pathBrief + '/send').expect(201);
+    const originalLink = '/api/briefs/public/' + issued.publicToken;
+    const { body: replacement } = await staff('post', pathBrief + '/link/replace').expect(201);
+    await call('get', originalLink).expect(404);
+    const link = '/api/briefs/public/' + replacement.publicToken;
+    const { body: questionnaire } = await call('get', link).expect(200);
+    expect(questionnaire).toMatchObject({ title: 'Вводные', revision: 1, questions: [{ question: 'Цель проекта' }] });
+    deliverBrief.mockResolvedValueOnce({ accepted: true });
+    const { body: queued } = await staff('post', pathBrief + '/send-email').send({ requestId: randomUUID() }).expect(201);
+    expect(queued.delivery.recipient).toBe(email('primary-client'));
+    for (let tries = 0; tries < 60; tries += 1) {
+      if ((await prisma.briefDeliveryAttempt.findUniqueOrThrow({ where: { id: queued.delivery.id } })).status === 'ACCEPTED') break;
+      await new Promise(resolve => setTimeout(resolve, 30));
+    }
+    expect((await prisma.briefDeliveryAttempt.findUniqueOrThrow({ where: { id: queued.delivery.id } })).status).toBe('ACCEPTED');
+    await call('post', link + '/submit').send({ answers: [{ questionId: 'other-question', textAnswer: 'Чужой ответ' }] }).expect(400);
+    await call('post', link + '/submit').send({ answers: [{ questionId: questionnaire.questions[0].id, textAnswer: 'Новая аудитория' }] }).expect(201);
+    const { body: reopened } = await staff('post', pathBrief + '/reopen').expect(201);
+    expect(reopened).toMatchObject({ revision: 2, status: 'DRAFT', priorBriefId: draft.id });
+    await staff('get', pathBrief).expect(200).expect(({ body }) => expect(body.questions[0].textAnswer).toBe('Новая аудитория'));
+    await staff('get', '/api/briefs/' + reopened.id).expect(200).expect(({ body }) => expect(body.questions[0].textAnswer).toBe(''));
+  });
+
+  it('restores records without duplicating them, enforces active quota and archives expired trash without destroying work', async () => {
+    const tenant = await register('record-lifecycle');
+    await prisma.subscription.update({ where: { companyId: tenant.id }, data: { maxProjects: 1 } });
+    const api = (method: 'get' | 'post' | 'delete', path: string) => call(method, path, tenant.workspace, tenant.host);
+    const create = (name: string) => api('post', '/api/projects').send({ name }).expect(201);
+    const { body: project } = await create('История проекта');
+    const { body: task } = await api('post', '/api/tasks').send({ projectId: project.id, title: 'Работа', assigneeId: tenant.userId }).expect(201);
+    await api('post', '/api/tasks/' + task.id + '/time').send({ hours: 1, requestId: randomUUID() }).expect(201);
+    const change = (kind: string, id: string, operation: string, confirmation?: string) => api('post', '/api/lifecycle/' + id)
+      .send({ kind, operation, confirmation });
+    await change('project', project.id, 'archive').expect(201);
+    await api('get', '/api/projects').expect(200).expect(({ body }) => expect(body).toEqual([]));
+    const { body: replacement } = await create('Другой проект');
+    await change('project', project.id, 'restore').expect(403);
+    await api('delete', '/api/projects/' + replacement.id).expect(200);
+    await change('project', project.id, 'restore').expect(201);
+    await api('get', '/api/tasks/' + task.id).expect(200).expect(({ body }) => expect(body.actualHours).toBe(1));
+    await api('delete', '/api/tasks/' + task.id).expect(200);
+    await change('task', task.id, 'purge', 'DELETE').expect(409);
+    await prisma.task.update({ where: { id: task.id }, data: { trashedAt: new Date(Date.now() - 31 * 86_400_000) } });
+    await api('get', '/api/lifecycle?kind=task&state=trash').expect(200).expect(({ body }) => expect(body).toEqual([]));
+    const retained = await prisma.task.findUniqueOrThrow({ where: { id: task.id } });
+    expect(retained.archivedAt).toBeInstanceOf(Date);
+    expect(retained.trashedAt).toBeNull();
+    expect(await prisma.taskTimeLog.count({ where: { taskId: task.id } })).toBe(1);
+    await change('task', task.id, 'restore').expect(201);
+    expect(await prisma.task.count({ where: { id: task.id, archivedAt: null, trashedAt: null } })).toBe(1);
+
+    const empty = await prisma.project.create({ data: { companyId: tenant.id, name: 'Пустой проект', status: 'ON_HOLD' } });
+    await change('project', empty.id, 'trash').expect(201);
+    await change('project', empty.id, 'purge').expect(400);
+    await change('project', empty.id, 'purge', 'DELETE').expect(201);
+    expect(await prisma.project.count({ where: { id: empty.id } })).toBe(0);
+
+    const company = await prisma.company.findUniqueOrThrow({ where: { id: tenant.id } });
+    await api('post', '/api/lifecycle/company/archive').send({ name: 'Другая компания' }).expect(400);
+    await api('post', '/api/lifecycle/company/archive').send({ name: company.name }).expect(201);
+    await api('get', '/api/auth/me').expect(401);
+    expect((await prisma.workspaceSlug.findUniqueOrThrow({ where: { slug: tenant.slug } })).companyId).toBe(tenant.id);
+    expect(await prisma.taskTimeLog.count({ where: { taskId: task.id } })).toBe(1);
+  });
+
+  it('keeps concurrent chats unique and removes message text, previews, notifications and attachment access', async () => {
+    const tenant = await register('chat-operations');
+    const address = email('chat-peer');
+    await invite(tenant, address, 'seo_specialist').expect(201);
+    const { body: joined } = await accept(mailbox.get(address)!).expect(201);
+    const session = await enter(joined.sessionToken, tenant.host);
+    const { body: peer } = await call('get', '/api/auth/me', session, tenant.host).expect(200);
+    const open = (token: string, targetUserId: string) =>
+      call('post', '/api/chat/rooms/direct', token, tenant.host).send({ targetUserId }).expect(201);
+    const [left, right] = await Promise.all([open(tenant.workspace, peer.id), open(session, tenant.userId)]);
+    expect(left.body.id).toBe(right.body.id);
+    const path = '/api/chat/rooms/' + left.body.id + '/messages';
+    const { body: file } = await call('post', '/api/files/upload', tenant.workspace, tenant.host)
+      .attach('file', Buffer.from('private chat attachment'), 'chat-attachment.txt').expect(201);
+    const requestId = randomUUID();
+    const text = 'Внутреннее сообщение для удаления';
+    const send = () => call('post', path, tenant.workspace, tenant.host).send({ text, requestId, attachments: [{ url: file.url, name: 'chat-attachment.txt' }] }).expect(201);
+    const [first, retry] = await Promise.all([send(), send()]);
+    expect(first.body.id).toBe(retry.body.id);
+    const target = path + '/' + first.body.id;
+    await call('get', '/api/chat/unread-count', session, tenant.host).expect(200).expect({ unreadCount: 1 });
+    await call('get', '/api/files/' + file.id, session, tenant.host).expect(200);
+    await call('delete', target, session, tenant.host).expect(403);
+    await call('delete', target, b.workspace, b.host).expect(404);
+    await call('delete', target, tenant.workspace, tenant.host).expect(200);
+    await call('delete', target, tenant.workspace, tenant.host).expect(200);
+    await call('get', '/api/chat/unread-count', session, tenant.host).expect(200).expect({ unreadCount: 0 });
+    await call('get', path, session, tenant.host).expect(200).expect(({ body }) => {
+      expect(body.messages).toHaveLength(1);
+      expect(body.messages[0]).toMatchObject({ text: 'Сообщение удалено', attachments: [] });
+      expect(body.room.lastMessage.preview).toBe('Сообщение удалено');
+      expect(JSON.stringify(body)).not.toContain(text);
+    });
+    await call('get', '/api/files/' + file.id, session, tenant.host).expect(404);
+    await call('get', '/api/notifications', session, tenant.host).expect(200).expect(({ body }) => expect(body.items).toEqual([]));
+    expect(await prisma.chatMessage.findUnique({ where: { id: first.body.id } })).toMatchObject({ text, deletedById: tenant.userId });
+  });
+
+  it('projects scheduled work and due reports into calendar and invalidates obsolete reminders', async () => {
+    const tenant = await register('work-calendar');
+    const staff = (method: Parameters<typeof call>[0], path: string) => call(method, path, tenant.workspace, tenant.host);
+    const now = new Date();
+    const before = new Date(now.getTime() - 3600000).toISOString();
+    const due = new Date(now.getTime() + 7200000).toISOString();
+    const next = new Date(now.getTime() + 10800000).toISOString();
+    const until = new Date(now.getTime() + 86400000).toISOString();
+    const { body: project } = await staff('post', '/api/projects').send({ name: 'Календарь работ' }).expect(201);
+    const { body: task } = await staff('post', '/api/tasks')
+      .send({ projectId: project.id, title: 'Работа по сроку', assigneeId: tenant.userId, deadline: due }).expect(201);
+    const { body: report } = await staff('post', '/api/reports/generate').send({ projectId: project.id, month: '2026-12' }).expect(201);
+    await staff('put', '/api/reports/' + report.id).send({ dueAt: '2026-12-13T15:30:00' }).expect(400);
+    await staff('put', '/api/reports/' + report.id).send({ dueAt: due }).expect(200);
+    const eventData = { title: 'Обсуждение работы', description: 'Повестка', kind: 'MEETING', startsAt: due, durationMin: 25,
+      remindAt: before, projectId: project.id };
+    const { body: event } = await staff('post', '/api/calendar/events').send(eventData).expect(201);
+    const query = '/api/calendar?from=' + encodeURIComponent(before) + '&to=' + encodeURIComponent(until);
+    await staff('get', query).expect(200).expect(({ body }) => {
+      expect(body.events).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: task.id, startsAt: due, kind: 'TASK' }),
+        expect.objectContaining({ id: report.id, startsAt: due, kind: 'REPORT' }),
+        expect.objectContaining({ id: event.id, startsAt: due, kind: 'MEETING', editable: true }),
+      ]));
+    });
+    await call('get', query + '&projectId=' + project.id, b.workspace, b.host).expect(404);
+    await call('put', '/api/calendar/events/' + event.id, b.workspace, b.host).send(eventData).expect(404);
+    const reminders = app.get(WorkRemindersService);
+    await Promise.all([reminders.run(now), reminders.run(now)]);
+    const oldEvent = `task:deadline:soon:${task.id}:${due}`;
+    expect(await prisma.notification.count({ where: { companyId: tenant.id, eventKey: oldEvent } })).toBe(1);
+    const old = await prisma.notification.findFirstOrThrow({ where: { companyId: tenant.id, eventKey: oldEvent } });
+    await staff('put', '/api/tasks/' + task.id).send({ deadline: next }).expect(200);
+    await staff('delete', '/api/calendar/events/' + event.id).expect(200);
+    await staff('get', query).expect(200).expect(({ body }) => {
+      expect(body.events.some((row: { id: string }) => row.id === event.id)).toBe(false);
+      expect(body.events.find((row: { id: string }) => row.id === task.id).startsAt).toBe(next);
+    });
+    await staff('put', '/api/notifications/' + old.id + '/read').expect(404);
+    await staff('put', '/api/notifications/settings').send({ disabled: ['deadlines'] }).expect(200);
+    await reminders.run(now);
+    expect(await prisma.notification.count({ where: { companyId: tenant.id, eventKey: `task:deadline:soon:${task.id}:${next}` } })).toBe(0);
+    const settings = { widgets: ['events', 'activeProjects'], month: '2026-12', projectId: project.id, scope: 'all' };
+    await staff('put', '/api/dashboard/settings').send(settings).expect(200);
+    await staff('get', '/api/dashboard').expect(200).expect(({ body }) => {
+      expect(body.widgets.map((widget: { key: string }) => widget.key)).toEqual(settings.widgets);
+      expect(body.settings.projectId).toBe(project.id);
+    });
+    await call('get', '/api/dashboard', b.workspace, b.host).expect(200)
+      .expect(({ body }) => expect(body.settings.projectId).toBe(''));
+  });
+
+  it('retains registry settings by user and workspace and validates columns, filters and reset', async () => {
+    const tenant = await register('saved-views');
+    const other = await register('saved-views-other');
+    await invite(other, tenant.email, 'seo_specialist').expect(201);
+    await accept(mailbox.get(tenant.email)!, tenant.global).expect(201);
+    const secondSession = await enter(tenant.global, other.host);
+    const endpoint = '/api/preferences/registry/';
+    const settings = {
+      columns: ['select', 'name', 'deadline', 'project'], widths: { name: 240, deadline: 140 },
+      sort: { key: 'deadline', direction: 'asc' }, mode: 'list', pageSize: 20,
+      filters: { focus: 'exec', flag: 'overdue' }, presets: [{ name: 'Срочные', filters: { flag: 'overdue' } }],
+    };
+    await call('put', endpoint + 'tasks', tenant.workspace, tenant.host).send(settings).expect(200);
+    const newSession = await enter(tenant.global, tenant.host);
+    await call('get', endpoint + 'tasks', newSession, tenant.host).expect(200)
+      .expect(({ body }) => expect(body.settings).toEqual(settings));
+    await call('get', endpoint + 'tasks', secondSession, other.host).expect(200)
+      .expect(({ body }) => expect(body.settings).toEqual({}));
+    const { body: otherProject } = await call('post', '/api/projects', other.workspace, other.host).send({ name: 'Другой контур' }).expect(201);
+    await call('put', endpoint + 'tasks', newSession, tenant.host).send({ filters: { projectId: otherProject.id } }).expect(400);
+    await call('put', endpoint + 'tasks', newSession, tenant.host).send({ filters: { token: 'example' } }).expect(400);
+    await call('put', endpoint + 'tasks', newSession, tenant.host).send({ widths: { name: 2000 } }).expect(400);
+    await call('put', endpoint + 'projects', secondSession, other.host).send({ columns: ['name', 'fee'] }).expect(400);
+    await call('get', endpoint + 'projects', secondSession, other.host).expect(200).expect(({ body }) => expect(body.columns).not.toContain('fee'));
+    await call('get', endpoint + 'dashboard', newSession, tenant.host).expect(404);
+    await call('delete', endpoint + 'tasks', newSession, tenant.host).expect(200);
+    await call('get', endpoint + 'tasks', newSession, tenant.host).expect(200).expect(({ body }) => expect(body.settings).toEqual({}));
+  });
+
+  it('enforces corporate and object scope across all seven roles', async () => {
+    const tenant = await register('stage-seven-matrix');
+    const foreign = await register('stage-seven-matrix-foreign');
+    const owner = (method: Parameters<typeof call>[0], path: string) => call(method, path, tenant.workspace, tenant.host);
+    const { body: client } = await owner('post', '/api/clients')
+      .send({ name: 'Карточка приёмки', contactPerson: 'Контакт', email: email('matrix-card') }).expect(201);
+    const { body: project } = await owner('post', '/api/projects')
+      .send({ name: 'Объект матрицы', clientId: client.id }).expect(201);
+    const { body: hidden } = await owner('post', '/api/projects').send({ name: 'Другой проект' }).expect(201);
+    const { body: task } = await owner('post', '/api/tasks').send({ title: 'Задача матрицы', projectId: project.id }).expect(201);
+    const path = '/api/projects/' + project.id;
+    const outsiderProject = (await call('post', '/api/projects', foreign.workspace, foreign.host).send({ name: 'Чужая компания' }).expect(201)).body.id;
+    const contexts: Record<string, { token: string; userId: string }> = { owner: { token: tenant.workspace, userId: tenant.userId } };
+    for (const role of ['seo_head', 'mgr_head', 'seo_specialist', 'account_manager', 'contractor', 'client'] as const) {
+      const address = email('matrix-' + role.replace('_', '-'));
+      await invite(tenant, address, role, role === 'client' ? client.id : undefined).expect(201);
+      const { body } = await accept(mailbox.get(address)!).expect(201);
+      const token = await enter(body.sessionToken, tenant.host);
+      const profile = (await call('get', '/api/auth/me', token, tenant.host).expect(200)).body;
+      expect(profile.role).toBe(role);
+      contexts[role] = { token, userId: profile.id };
+    }
+    await owner('post', path + '/members').send({ userId: contexts.seo_specialist.userId, projectRole: 'GUEST' }).expect(201);
+    await owner('post', path + '/members').send({ userId: contexts.account_manager.userId, projectRole: 'PM' }).expect(201);
+    await owner('put', '/api/tasks/' + task.id).send({ assigneeId: contexts.contractor.userId }).expect(200);
+    for (const [role, { token }] of Object.entries(contexts)) {
+      const get = (target: string) => call('get', target, token, tenant.host);
+      const staff = !['contractor', 'client'].includes(role);
+      const lead = ['owner', 'seo_head', 'mgr_head'].includes(role);
+      await get(path).expect(staff ? 200 : 403);
+      await get('/api/projects/' + hidden.id).expect(lead ? 200 : staff ? 404 : 403);
+      await get('/api/projects/' + outsiderProject).expect(staff ? 404 : 403);
+      await get('/api/dashboard').expect(role === 'client' ? 403 : 200);
+      await get('/api/portal').expect(role === 'client' ? 200 : 403);
+      await get('/api/tasks/' + task.id).expect(staff ? 200 : 403);
+      await get('/api/chat/rooms').expect(staff ? 200 : 403);
+    }
+    const guest = contexts.seo_specialist.token;
+    await call('put', path, guest, tenant.host).send({ name: 'Гостевое изменение' }).expect(404);
+    await call('post', '/api/tasks', guest, tenant.host).send({ title: 'Гостевая задача', projectId: project.id }).expect(404);
+    await call('post', '/api/tasks/' + task.id + '/comments', guest, tenant.host).send({ text: 'Гостевой комментарий' }).expect(403);
+    await owner('put', '/api/dashboard/settings').send({ widgets: ['teamLoad'], team: 'seo' }).expect(200);
+    await owner('get', '/api/dashboard').expect(200).expect(({ body }) => {
+      const team = body.widgets[0].items.map((entry: { id: string }) => entry.id).sort();
+      expect(team).toEqual([contexts.seo_head.userId, contexts.seo_specialist.userId].sort());
+    });
+    await owner('put', '/api/dashboard/settings').send({ widgets: ['activeProjects'], projectId: outsiderProject }).expect(404);
+    await call('put', '/api/dashboard/settings', guest, tenant.host).send({ widgets: ['myTasks'], team: 'managers' }).expect(404);
+    await call('get', '/api/tasks/assigned/' + task.id, contexts.contractor.token, tenant.host).expect(200);
+    await owner('put', '/api/tasks/' + task.id).send({ assigneeId: null }).expect(200);
+    await call('get', '/api/tasks/assigned/' + task.id, contexts.contractor.token, tenant.host).expect(404);
   });
 
   it('keeps the internal plan unlimited and session lifetimes independent', async () => {

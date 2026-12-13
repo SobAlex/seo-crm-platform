@@ -1,13 +1,15 @@
 import { TaskLifecycleStatus } from '@prisma/client';
 import { Type } from 'class-transformer';
-import { IsArray, IsBoolean, IsIn, IsNumber, IsOptional, IsString, Matches, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsISO8601, IsNumber, IsOptional, IsString, IsUUID, Matches, Max, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
 import { AttachmentDto } from '../files/attachments';
 
 const LIFECYCLE_STATUSES = Object.values(TaskLifecycleStatus);
+const TASK_COMMANDS = ['start', 'resume', 'submit', 'complete', 'accept', 'rework'] as const;
+export type TaskCommand = (typeof TASK_COMMANDS)[number];
 
 export class TransitionTaskDto {
-  @IsIn(['submit', 'accept', 'rework', 'assign'], { message: 'Укажите действие' })
-  action!: 'submit' | 'accept' | 'rework' | 'assign';
+  @IsIn([...TASK_COMMANDS, 'assign'], { message: 'Укажите действие' })
+  action!: TaskCommand | 'assign';
 
   @IsOptional()
   @IsString()
@@ -20,6 +22,10 @@ export class TransitionTaskDto {
 }
 
 export class CreateTaskDto {
+  @IsOptional()
+  @IsUUID('4')
+  requestId?: string;
+
   @IsString()
   @MinLength(1, { message: 'Укажите название задачи' })
   title!: string;
@@ -35,6 +41,18 @@ export class CreateTaskDto {
   @IsOptional()
   @IsString()
   assigneeId?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  collaboratorIds?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  watcherIds?: string[];
 
   @IsOptional()
   @IsString()
@@ -57,7 +75,7 @@ export class CreateTaskDto {
   workflowStatusId?: string;
 
   @IsOptional()
-  @IsString()
+  @IsISO8601({ strict: true })
   deadline?: string;
 
   @IsOptional()
@@ -115,7 +133,7 @@ export class UpdateTaskDto {
 
   @IsOptional()
   @Matches(/^\d{4}-(0[1-9]|1[0-2])$/, { message: 'Укажите месяц плана в формате ГГГГ-ММ' })
-  planMonth?: string;
+  planMonth?: string | null;
 
   @IsOptional()
   @IsString()
@@ -126,8 +144,8 @@ export class UpdateTaskDto {
   workflowStatusId?: string;
 
   @IsOptional()
-  @IsString()
-  deadline?: string;
+  @IsISO8601({ strict: true })
+  deadline?: string | null;
 
   @IsOptional()
   @Type(() => Number)
@@ -171,11 +189,11 @@ export class UpdateTaskDto {
 }
 
 export class ChangeStatusDto {
-  @ValidateIf((dto: ChangeStatusDto) => !dto.status)
-  @IsIn(['submit', 'accept', 'rework'], { message: 'Укажите переход статуса' })
-  action?: 'submit' | 'accept' | 'rework';
+  @IsOptional()
+  @IsIn(TASK_COMMANDS, { message: 'Укажите переход статуса' })
+  action?: TaskCommand;
 
-  @ValidateIf((dto: ChangeStatusDto) => !dto.action)
+  @IsOptional()
   @IsIn([...LIFECYCLE_STATUSES, 'REWORK'], { message: 'Укажите корректный статус задачи' })
   status?: TaskLifecycleStatus | 'REWORK';
 
@@ -183,17 +201,54 @@ export class ChangeStatusDto {
   @IsBoolean()
   rework?: boolean;
 
-  @ValidateIf((dto: ChangeStatusDto) => dto.action === 'rework')
+  @IsOptional()
   @IsString()
   @MinLength(1, { message: 'Опишите, что исправить' })
   reason?: string;
 }
 
-export class CreateCommentDto {
-  @ValidateIf((dto: CreateCommentDto) => !dto.attachments?.length)
+export class UpdateTaskParticipantsDto {
+  @ValidateIf((_dto, value) => value !== undefined)
   @IsString()
-  @MinLength(1, { message: 'Напишите сообщение' })
+  @MinLength(1)
+  reporterId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  assigneeId?: string | null;
+
+  @ValidateIf((_dto, value) => value !== undefined)
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  collaboratorIds?: string[];
+
+  @ValidateIf((_dto, value) => value !== undefined)
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  watcherIds?: string[];
+}
+
+export class DuplicateTaskDto {
+  @IsOptional()
+  @IsUUID('4')
+  requestId?: string;
+}
+
+export class CreateCommentDto {
+  @IsOptional()
+  @IsString()
   text?: string;
+
+  @IsOptional()
+  @IsUUID('4')
+  requestId?: string;
+
+  @IsOptional()
+  @IsIn(['internal', 'participants'])
+  audience?: 'internal' | 'participants';
 
   @IsOptional()
   @IsBoolean()
@@ -201,8 +256,9 @@ export class CreateCommentDto {
 
   @IsOptional()
   @Type(() => Number)
-  @IsNumber()
+  @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
+  @Max(999999.99)
   hours?: number;
 
   @IsOptional()
@@ -210,4 +266,41 @@ export class CreateCommentDto {
   @ValidateNested({ each: true })
   @Type(() => AttachmentDto)
   attachments?: AttachmentDto[];
+}
+
+export class TaskCommentReportDto {
+  @IsBoolean()
+  isInReport!: boolean;
+}
+
+export class TaskTimeDto {
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(999999.99)
+  hours!: number;
+
+  @IsOptional()
+  @IsISO8601({ strict: true })
+  loggedAt?: string;
+
+  @IsOptional()
+  @IsString()
+  comment?: string;
+
+  @IsOptional()
+  @IsUUID('4')
+  requestId?: string;
+}
+
+export class CorrectTaskTimeDto {
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(999999.99)
+  hours!: number;
+
+  @IsString()
+  @MinLength(1)
+  reason!: string;
 }

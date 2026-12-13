@@ -21,7 +21,9 @@ const emit = defineEmits<{
   created: [project: ProjectCreated]
 }>()
 
-const { can } = useRole()
+const { can, role } = useRole()
+const canAssignPm = computed(() => can('project.assign_team') && role.value !== 'seo_head')
+const canAssignSeo = computed(() => can('project.assign_team') && role.value !== 'mgr_head')
 const notify = useNotify()
 const limitHint = ref('')
 const pending = ref(false)
@@ -62,8 +64,6 @@ async function loadCatalog() {
     if (!form.value.client && props.prefillClient) form.value.client = props.prefillClient
     if (!form.value.client && clients.value[0]) form.value.client = clients.value[0].id
     form.value.roadmap = roadmapOptions.value[0]?.value ?? ''
-    form.value.pm = pmOptions.value[0]?.value ?? ''
-    form.value.seo = seoOptions.value[0]?.value ?? ''
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
   }
@@ -74,7 +74,7 @@ const typeOptions = computed(() => types.value.map(t => ({ value: t.id, label: t
 const roadmapOptions = computed(() => roadmaps.value.filter(r => r.type === form.value.type).map(r => ({ value: r.id, label: r.name })))
 const startOptions = monthOptions(Math.max(0, currentMonthIndex - 3), currentMonthIndex + 12)
 const pmOptions = computed(() => members.value.filter(p => p.role === 'account_manager' || p.role === 'mgr_head' || p.role === 'owner').map(p => ({ value: p.id, label: p.name })))
-const seoOptions = computed(() => members.value.filter(p => p.role === 'seo_specialist' || p.role === 'seo_head').map(p => ({ value: p.id, label: p.name })))
+const seoOptions = computed(() => members.value.filter(p => p.role === 'seo_specialist' || p.role === 'seo_head' || p.role === 'owner').map(p => ({ value: p.id, label: p.name })))
 
 const clientInfo = computed(() => {
   const c = clients.value.find(x => x.id === form.value.client)
@@ -131,8 +131,8 @@ async function submit() {
         targetLeads: f.leads ? Number(f.leads) : 0,
         startMonth: f.start,
         kpis: f.kpis,
-        pmId: f.pm || undefined,
-        seoId: f.seo || undefined
+        pmId: canAssignPm.value ? f.pm || undefined : undefined,
+        seoId: canAssignSeo.value ? f.seo || undefined : undefined
       }
     })
     emit('created', { id: saved.id, title: f.title, site: f.site, client: clientName, budget: f.budget, taskCount: saved.taskCount })
@@ -203,8 +203,8 @@ async function submit() {
       <UiField label="Лимит часов"><UInput v-model="form.hours" type="number" min="1" /></UiField>
     </div>
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-      <UiField label="Менеджер проекта" req><USelect v-model="form.pm" :options="pmOptions" placeholder="Выберите" required /></UiField>
-      <UiField label="SEO-специалист" req><USelect v-model="form.seo" :options="seoOptions" placeholder="Выберите" required /></UiField>
+      <UiField label="Ответственный менеджер"><USelect v-model="form.pm" :options="pmOptions" placeholder="Выберите" :disabled="!canAssignPm" /></UiField>
+      <UiField label="Ответственный SEO-специалист"><USelect v-model="form.seo" :options="seoOptions" placeholder="Выберите" :disabled="!canAssignSeo" /></UiField>
     </div>
     <div class="mb-4">
       <label class="block text-xs font-medium text-zinc-500 mb-2">Метрики проекта для клиента и отчётов</label>

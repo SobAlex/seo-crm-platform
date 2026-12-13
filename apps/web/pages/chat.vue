@@ -1,9 +1,9 @@
 <script setup lang="ts">
 // Полноэкранный внутренний корпоративный мессенджер (/chat): использует общее ядро useChat(),
 // CommonFeedMessage и CommonRichComposer без дублирования логики.
-import { fmtChatMsgTime, type ChatPeer, type ChatRoomRow } from '~/composables/useChat'
+import { fmtChatMsgTime, type ChatPeer, type ChatFeedMessage, type ChatRoomRow } from '~/composables/useChat'
 import { isChatPath } from '~/composables/useChatWidget'
-import { initialsOf, type CommentDraft, type TaskComment } from '~/types/task'
+import { initialsOf, type CommentDraft } from '~/types/task'
 
 definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist', 'contractor'] })
 useHead({ title: 'Чат — SEO Control' })
@@ -21,6 +21,7 @@ const {
   updateGroupRoom,
   fetchRoomMessages,
   sendRoomMessage,
+  removeRoomMessage,
   notifyChatRefresh
 } = useChat()
 
@@ -28,8 +29,14 @@ const rooms = ref<ChatRoomRow[]>([])
 const peers = ref<ChatPeer[]>([])
 const roomsLoaded = ref(false)
 const activeRoomId = ref('')
-const messages = ref<TaskComment[]>([])
+const messages = ref<ChatFeedMessage[]>([])
+const historyCursor = ref<string | null>(null)
+const nextOlder = ref<string | null>(null)
+const unsent = shallowRef<{ roomId: string; draft: CommentDraft } | null>(null)
+const sending = ref(false)
+const { confirm } = useConfirm()
 const messagesLoading = ref(false)
+const messageError = ref('')
 const search = ref('')
 const feedEl = ref<HTMLElement | null>(null)
 
@@ -96,10 +103,12 @@ async function loadRooms(selectFirst = false) {
   }
 }
 
-async function selectRoom(roomId: string, silent = false) {
+async function selectRoom(roomId: string, silent = false, cursor?: string | null) {
   if (!roomId) return
   const roomChanged = activeRoomId.value !== roomId
   activeRoomId.value = roomId
+  if (roomChanged || cursor !== undefined) historyCursor.value = cursor ?? null
+  if (roomChanged) { messages.value = []; messageError.value = '' }
   if (!silent && roomChanged) messagesLoading.value = true
   try {
     const prevCount = messages.value.length
@@ -107,7 +116,11 @@ async function selectRoom(roomId: string, silent = false) {
     const wasNearBottom = !feedEl.value
       || (feedEl.value.scrollHeight - feedEl.value.scrollTop - feedEl.value.clientHeight) < 80
 
-    const res = await fetchRoomMessages(roomId)
+    const requested = historyCursor.value
+    const res = await fetchRoomMessages(roomId, requested)
+    if (activeRoomId.value !== roomId || historyCursor.value !== requested) return
+    messageError.value = ''
+    nextOlder.value = res.before
     const idx = rooms.value.findIndex(r => r.id === roomId)
     if (idx >= 0) rooms.value[idx] = res.room
     messages.value = res.messages
@@ -120,7 +133,7 @@ async function selectRoom(roomId: string, silent = false) {
     }
     notifyChatRefresh()
   } catch (error) {
-    if (!silent) notify(apiErrorMessage(error), 'error')
+    if (activeRoomId.value === roomId) messageError.value = apiErrorMessage(error)
   } finally {
     if (!silent) messagesLoading.value = false
   }
@@ -194,17 +207,32 @@ async function updateGroup() {
 }
 
 async function sendChatMessage(d: CommentDraft) {
-  if (!activeRoomId.value) return
+  const roomId = activeRoomId.value
+  if (!roomId || sending.value) return
+  sending.value = true
   try {
-    const saved = await sendRoomMessage(activeRoomId.value, d)
+    const saved = await sendRoomMessage(roomId, d)
     if (!saved) return
-    messages.value.push(saved)
+    if (unsent.value?.draft === d) unsent.value = null
+    await selectRoom(roomId, false, null)
     scrollToBottom()
     await loadRooms(false)
     notifyChatRefresh()
   } catch (error) {
+    unsent.value = { roomId, draft: d }
     notify(apiErrorMessage(error), 'error')
-  }
+  } finally { sending.value = false }
+}
+
+async function removeMessage(id: string) {
+  const roomId = activeRoomId.value
+  if (!roomId || !await confirm({ title: 'Удалить своё сообщение для участников чата?', ok: 'Удалить', toast: false })) return
+  try {
+    await removeRoomMessage(roomId, id)
+    await selectRoom(roomId, true)
+    await loadRooms(false)
+    notifyChatRefresh()
+  } catch (error) { notify(apiErrorMessage(error), 'error') }
 }
 
 async function collapseToWidget() {
@@ -267,7 +295,7 @@ onBeforeUnmount(() => {
     </PageHeader>
 
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch min-h-[calc(100vh-11rem)]">
-      <aside class="lg:col-span-4 bg-white rounded-2xl shadow-card overflow-hidden flex flex-col max-h-[75vh] lg:max-h-[calc(100vh-11rem)]">
+      <aside class="lg:col-span-4 bg-white rounded-2xl shadow-card overflow-hidden flex flex-col max-h-[75dvh] lg:max-h-[calc(100dvh-11rem)]">
         <div class="p-3 border-b border-zinc-100">
           <UInput
             v-model="search"
@@ -338,7 +366,7 @@ onBeforeUnmount(() => {
         </div>
       </aside>
 
-      <section class="lg:col-span-8 bg-white rounded-2xl shadow-card overflow-hidden flex flex-col h-[75vh] lg:h-[calc(100vh-11rem)]">
+      <section class="lg:col-span-8 bg-white rounded-2xl shadow-card overflow-hidden flex flex-col h-[75dvh] lg:h-[calc(100dvh-11rem)]">
         <template v-if="activeRoom">
           <header class="px-4 lg:px-6 py-3.5 border-b border-zinc-100 flex items-center justify-between gap-3 shrink-0">
             <div class="min-w-0">
@@ -360,24 +388,37 @@ onBeforeUnmount(() => {
           </header>
 
           <div ref="feedEl" class="flex-1 overflow-y-auto overscroll-contain [scrollbar-width:thin]">
+            <div v-if="messageError && activeRoomId" class="p-2 text-xs text-red-700" role="alert">
+              {{ messageError }} <UButton variant="link" size="xs" @click="selectRoom(activeRoomId)">Повторить</UButton>
+            </div>
             <div v-if="messagesLoading" class="p-6 text-xs text-zinc-400">Загрузка сообщений…</div>
             <div v-else-if="!messages.length" class="p-8 text-center text-sm text-zinc-400">
               Напишите первое сообщение или вставьте ссылку на комментарий из карточки клиента или задачи
             </div>
-            <ul v-else class="divide-y divide-zinc-100">
+            <div v-if="nextOlder || historyCursor" class="flex gap-2 p-3">
+              <UButton v-if="nextOlder" color="white" size="xs" @click="selectRoom(activeRoomId, false, nextOlder)">Более ранние</UButton>
+              <UButton v-if="historyCursor" color="white" size="xs" @click="selectRoom(activeRoomId, false, null)">К последним</UButton>
+            </div>
+            <ul v-if="!messagesLoading && messages.length" class="divide-y divide-zinc-100">
               <CommonFeedMessage
                 v-for="m in messages"
                 :key="m.id"
                 :c="m"
                 :highlighted="highlightedCommentId === m.id"
+                :can-remove="m.canRemove" @remove="removeMessage"
               />
             </ul>
           </div>
 
+          <div v-if="unsent?.roomId === activeRoomId" role="alert" class="flex items-center gap-2 px-4 py-2 text-sm text-red-700">
+            Сообщение не отправлено
+            <UButton color="white" size="xs" :loading="sending" @click="sendChatMessage(unsent.draft)">Повторить</UButton>
+          </div>
           <CommonRichComposer
-            :can-write="true"
+            :can-write="!sending && unsent?.roomId !== activeRoomId"
             :show-report-toggle="false"
             :show-time="false"
+            :submit-on-enter="true"
             placeholder="Написать сообщение… Скриншот через ⌘V / Ctrl+V"
             @send="sendChatMessage"
           />

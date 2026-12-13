@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { registryBinding, useRegistryContext, useRegistryPreferences, useRegistryRows } from '~/composables/useRegistryPreferences'
 // Реестр проектов: сводные KPI по месяцу, многолетний график «План / Факт» по отделу и таблица проектов.
 import { MONTHS_SHORT } from '~/constants/directory'
 import type { MetricSeries } from '~/types/ui'
@@ -41,10 +42,10 @@ interface OverviewPayload {
   scope: 'all' | 'my'
   activeProjectsCount: number
   kpi: {
-    traffic: { actual: number | null; plan: number }
-    leads: { actual: number | null; plan: number }
-    top10: { actual: number | null; plan: number }
-    works: { done: number; total: number }
+    traffic: { actual: number | null; plan: number | null }
+    leads: { actual: number | null; plan: number | null }
+    top10: { actual: number | null; plan: number | null }
+    works: { done: number; total: number; planned: number }
     hours: { spent: number; limit: number }
   }
   availableMonths: string[]
@@ -60,13 +61,13 @@ interface ApiProjectListItem {
   status: string
   monthlyBudget: number | null
   taskCount: number
-  targetTraffic: number
-  targetLeads: number
+  targetTraffic: number | null
+  targetLeads: number | null
   metrics?: {
     traffic: { actual: number | null; plan: number | null }
     leads: { actual: number | null; plan: number | null }
     top10: { actual: number | null; plan: number | null }
-    works: { done: number; total: number }
+    works: { done: number; total: number; planned: number }
     hours: { spent: number; limit: number | null }
   }
 }
@@ -95,6 +96,9 @@ const chartFromMonth = ref('')
 const chartToMonth = ref('')
 const availableMonths = ref<string[]>([])
 const overviewLoading = ref(false)
+const projectsLoaded = ref(false)
+const projectError = ref('')
+let projectRequest = 0
 
 const summaryCards = ref<SummaryCard[]>([
   { label: 'Трафик', value: '—', of: 'план не задан', bar: 'bg-zinc-200', style: 'width: 0%', note: 'нет данных', tone: 'text-zinc-500' },
@@ -141,61 +145,45 @@ const TONE: Record<KpiTone, string> = {
 }
 const METRIC_TITLE = { traffic: 'трафик', leads: 'лиды', top10: 'ТОП-10' } as const
 
-const q = ref('')
-const perPage = ref('10')
-
+const q = ref(typeof useRoute().query.search === 'string' ? String(useRoute().query.search) : '')
+const columns = [
+  { key: 'name', label: 'Проект', required: true }, { key: 'status', label: 'Статус' },
+  { key: 'traffic', label: 'Трафик' }, { key: 'leads', label: 'Лиды' }, { key: 'top10', label: 'Топ-10' },
+  { key: 'works', label: 'Работы' }, { key: 'hours', label: 'Часы' },
+  ...(can('finance.fee.view') ? [{ key: 'fee', label: 'Чек' }] : [])
+]
+const sortable = ['name', 'status', 'traffic', 'leads', 'top10', 'works', 'hours']
+const preferences = useRegistryPreferences('projects', { columns, filters: {
+  scope: registryBinding(scope, 'scope', value => ['all', 'mine'].includes(value)),
+  month: registryBinding(kpiMonth, 'month', value => /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(value))
+} })
+const { visibleColumns, widths, sort, pageSize } = preferences
+const isMetric = (key: string): key is 'traffic' | 'leads' | 'top10' => ['traffic', 'leads', 'top10'].includes(key)
 const dirty = computed(() => !!(q.value.trim() || scope.value !== 'all'))
 function resetFilters() {
   scope.value = 'all'
   q.value = ''
 }
-
-const roleRows = computed(() => rows.value)
 const visible = computed(() => {
   const needle = q.value.trim().toLowerCase()
-  return sorted.value.filter(r =>
-    !needle || `${r.name} ${r.site} ${r.status.label}`.toLowerCase().includes(needle)
-  )
+  return rows.value.filter(row => !needle || `${row.name} ${row.site} ${row.status.label}`.toLowerCase().includes(needle))
 })
+const { paged, page, pages, start } = useRegistryRows(visible, pageSize, sort, (row, key) => {
+  if (key === 'name') return row.name
+  if (key === 'status') return row.status.label
+  if (key === 'hours') return row.hours.used
+  if (key === 'works' || isMetric(key)) {
+    const value = Number.parseFloat(row[key]?.value.replace(/\s/g, '') ?? '')
+    return Number.isFinite(value) ? value : null
+  }
+  return null
+})
+useRegistryContext('projects', q, page, pages, projectsLoaded)
 
-// Сортировка по клику на заголовок: числа сравниваются по первому числу.
-type SortKey = 'name' | 'status' | 'traffic' | 'leads' | 'top10' | 'works' | 'hours'
-const sortBy = ref<SortKey | null>(null)
-const sortDir = ref<'asc' | 'desc'>('desc')
-const num = (s: string | undefined) => (s ? parseFloat(s.replace(/\s/g, '')) : -1)
-const sortValue = (r: ProjectRow, k: SortKey): number | string => {
-  if (k === 'name') return r.name
-  if (k === 'status') return r.status.label
-  if (k === 'hours') return r.hours.used
-  return num(r[k]?.value)
-}
-const sorted = computed(() => {
-  if (!sortBy.value) return roleRows.value
-  const k = sortBy.value
-  return [...roleRows.value].sort((a, b) => {
-    const av = sortValue(a, k)
-    const bv = sortValue(b, k)
-    const cmp = typeof av === 'number' && typeof bv === 'number' ? av - bv : String(av).localeCompare(String(bv), 'ru', { numeric: true })
-    return sortDir.value === 'asc' ? cmp : -cmp
-  })
-})
-function sort(k: SortKey) {
-  sortDir.value = sortBy.value === k && sortBy.value !== null && sortDir.value === 'desc' ? 'asc' : 'desc'
-  sortBy.value = k
-}
-const COLUMNS: { key: SortKey; label: string; cls: string }[] = [
-  { key: 'name', label: 'Проект', cls: 'text-left px-4 lg:px-6' },
-  { key: 'status', label: 'Статус', cls: 'text-left px-3' },
-  { key: 'traffic', label: 'Трафик', cls: 'text-left px-3' },
-  { key: 'leads', label: 'Лиды', cls: 'text-left px-3' },
-  { key: 'top10', label: 'Топ-10', cls: 'text-left px-3' },
-  { key: 'works', label: 'Работы', cls: 'text-left px-3' },
-  { key: 'hours', label: 'Часы', cls: 'text-right px-3' }
-]
 
 const createOpen = ref(false)
 
-function buildMetricSummary(label: string, actual: number | null, plan: number, suffix = ''): SummaryCard {
+function buildMetricSummary(label: string, actual: number | null, plan: number | null, suffix = ''): SummaryCard {
   const digits = suffix === '%' ? 1 : 0
   const fmt = (v: number) => `${v.toLocaleString('ru-RU', { maximumFractionDigits: digits })}${suffix}`
   if (!plan || plan <= 0) {
@@ -203,7 +191,7 @@ function buildMetricSummary(label: string, actual: number | null, plan: number, 
     return {
       label,
       value: actual != null ? fmt(actual) : '—',
-      of: 'план не задан',
+      of: plan === null ? 'план не задан' : `из ${fmt(plan)}`,
       bar: emptyTheme.bar,
       style: 'width: 0%',
       note: '—',
@@ -253,7 +241,7 @@ function applyOverview(data: OverviewPayload) {
       of: `из ${data.kpi.works.total}`,
       bar: worksTheme.bar,
       style: `width: ${worksPct != null ? Math.min(worksPct, 100) : 0}%`,
-      note: worksPct != null ? `${worksPct}% плана` : 'задач нет',
+      note: data.kpi.works.total ? `В исходном плане: ${data.kpi.works.planned}` : 'задач нет',
       tone: worksTheme.text
     },
     {
@@ -309,7 +297,7 @@ function mapRowMetric(
   const digits = key === 'top10' ? 1 : 0
   const suffix = key === 'top10' ? '%' : ''
   const fmt = (v: number) => `${v.toLocaleString('ru-RU', { maximumFractionDigits: digits })}${suffix}`
-  if (actual == null && (plan == null || plan <= 0)) return { cell: null, pct: null }
+  if (actual == null && plan == null) return { cell: null, pct: null }
   if (plan != null && plan > 0 && actual != null) {
     const pct = Math.round((actual / plan) * 100)
     return {
@@ -322,7 +310,7 @@ function mapRowMetric(
       value: actual != null ? fmt(actual) : '—',
       pct: '—',
       tone: 'zinc',
-      plan: plan != null && plan > 0 ? fmt(plan) : 'не задан',
+      plan: plan != null ? fmt(plan) : 'не задан',
       metric: key
     },
     pct: null
@@ -360,15 +348,19 @@ async function loadOverview() {
 }
 
 async function loadProjects() {
+  const current = ++projectRequest
+  projectError.value = ''
+  projectsLoaded.value = false
   try {
     const list = await crmFetch<ApiProjectListItem[]>('/api/projects', {
       query: { kpiMonth: kpiMonth.value, scope: apiScope.value },
       credentials: 'include'
     })
+    if (current !== projectRequest) return
     rows.value = list.map((project) => {
       const m = project.metrics
-      const tr = mapRowMetric('traffic', m?.traffic.actual, m?.traffic.plan ?? (project.targetTraffic || null))
-      const ld = mapRowMetric('leads', m?.leads.actual, m?.leads.plan ?? (project.targetLeads || null))
+      const tr = mapRowMetric('traffic', m?.traffic.actual, m?.traffic.plan ?? project.targetTraffic)
+      const ld = mapRowMetric('leads', m?.leads.actual, m?.leads.plan ?? project.targetLeads)
       const t10 = mapRowMetric('top10', m?.top10.actual, m?.top10.plan)
       const worksDone = m?.works.done ?? 0
       const worksTotal = m?.works.total ?? 0
@@ -402,8 +394,10 @@ async function loadProjects() {
         fee: project.monthlyBudget ? fmtMoney(project.monthlyBudget) : '—'
       }
     })
-  } catch {
-    rows.value = []
+  } catch (failure) {
+    if (current === projectRequest) projectError.value = apiErrorMessage(failure)
+  } finally {
+    if (current === projectRequest) projectsLoaded.value = true
   }
 }
 
@@ -500,55 +494,54 @@ const TD = 'md:px-3 md:py-3 lg:py-4 text-sm min-w-0 before:block before:text-[11
     </div>
 
     <section class="bg-white rounded-2xl shadow-card overflow-hidden">
+      <div class="px-4 pt-3"><UiRegistryOptions :preferences="preferences" resize filter-presets /></div>
       <div class="overflow-x-auto -mx-4 sm:mx-0 px-4 sm:px-0 max-w-full">
         <table class="w-full block md:table">
-          <thead class="hidden md:table-header-group">
-            <tr class="border-b border-zinc-100">
-              <th v-for="c in COLUMNS" :key="c.key" class="text-xs font-medium text-zinc-500 whitespace-nowrap py-3" :class="c.cls">
-                <button type="button" class="inline-flex items-center gap-1 hover:text-zinc-900 transition select-none" :class="sortBy === c.key && 'text-zinc-900'" @click="sort(c.key)">{{ c.label }}<svg class="w-3 h-3 text-zinc-500" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M8 3v10M5 6l3-3 3 3M5 10l3 3 3-3" /></svg></button>
-              </th>
-              <th v-if="can('finance.fee.view')" class="text-right text-xs font-medium text-zinc-500 whitespace-nowrap px-4 lg:px-6 py-3">Чек</th>
-            </tr>
-          </thead>
+          <UiRegistryHeader :columns="columns" :order="visibleColumns" :sortable="sortable"
+            :widths="widths" :sort="sort" @sort="preferences.changeSort" />
           <tbody class="divide-y divide-zinc-100 block md:table-row-group">
             <tr
-              v-for="r in visible"
+              v-for="r in paged"
               :key="r.id"
               class="hover:bg-zinc-50/50 transition grid grid-cols-2 gap-x-4 gap-y-3 p-4 md:p-0 md:table-row align-top"
               :class="r.isNew && 'bg-accent/5'"
             >
-              <td class="md:px-4 lg:px-6 md:py-3 lg:py-4 col-span-2 md:col-span-1">
-                <span class="inline-flex items-center gap-2"><span role="img" :aria-label="r.health.label" :title="r.health.label" class="relative flex w-2.5 h-2.5 shrink-0"><span class="relative w-2.5 h-2.5 rounded-full ring-2 ring-white" :class="r.health.dot" /></span><NuxtLink :to="`/projects/${r.id}`" class="text-base font-medium hover:underline">{{ r.name }}</NuxtLink></span>
-                <div class="text-xs text-zinc-500 mt-0.5 pl-[18px]">{{ r.site }}</div>
-              </td>
-              <td data-label="Статус" :class="TD">
-                <SharedStatusBadge :label="r.status.label" :badge-class="r.status.badge" :dot-class="r.status.dot" />
-                <div v-if="r.status.note" class="text-xs text-zinc-500 mt-0.5">{{ r.status.note }}</div>
-              </td>
-              <template v-for="k in (['traffic', 'leads', 'top10'] as const)" :key="k">
-                <td v-if="r[k]" :data-label="k === 'top10' ? 'Топ-10' : k === 'leads' ? 'Лиды' : 'Трафик'" :class="[TD, 'tabular-nums']">
-                  <div class="font-medium text-sm tabular-nums whitespace-nowrap">{{ r[k]!.value }} · <NuxtLink :to="`/projects/${r.id}?metric=${k}#analytics`" :title="`Открыть динамику: ${METRIC_TITLE[k]}`" class="font-semibold hover:underline underline-offset-2" :class="TONE[r[k]!.tone]">{{ r[k]!.pct }}</NuxtLink></div>
-                  <div class="text-xs text-zinc-400 mt-0.5 whitespace-nowrap">план: {{ r[k]!.plan }}</div>
+              <template v-for="key in visibleColumns" :key="key">
+                <td v-if="key === 'name'" class="md:px-4 lg:px-6 md:py-3 lg:py-4 col-span-2 md:col-span-1">
+                  <span class="inline-flex items-center gap-2"><span role="img" :aria-label="r.health.label" :title="r.health.label" class="relative flex w-2.5 h-2.5 shrink-0"><span class="relative w-2.5 h-2.5 rounded-full ring-2 ring-white" :class="r.health.dot" /></span><NuxtLink :to="`/projects/${r.id}`" class="text-base font-medium hover:underline">{{ r.name }}</NuxtLink></span>
+                  <div class="text-xs text-zinc-500 mt-0.5 pl-[18px]">{{ r.site }}</div>
                 </td>
-                <td v-else :data-label="k === 'top10' ? 'Топ-10' : k === 'leads' ? 'Лиды' : 'Трафик'" :class="[TD, 'md:text-right whitespace-nowrap tabular-nums text-zinc-400']">—</td>
-              </template>
-              <td data-label="Работы" :class="[TD, 'tabular-nums']">
-                <template v-if="r.works.plan">
-                  <div class="font-medium text-sm tabular-nums whitespace-nowrap">{{ r.works.value }} · <span class="font-semibold" :class="TONE[r.works.tone]">{{ r.works.pct }}</span></div>
-                  <div class="text-xs text-zinc-400 mt-0.5 whitespace-nowrap">план: {{ r.works.plan }}</div>
+                <td v-else-if="key === 'status'" data-label="Статус" :class="TD">
+                  <SharedStatusBadge :label="r.status.label" :badge-class="r.status.badge" :dot-class="r.status.dot" />
+                  <div v-if="r.status.note" class="text-xs text-zinc-500 mt-0.5">{{ r.status.note }}</div>
+                </td>
+                <template v-else-if="isMetric(key)">
+                  <td v-if="r[key]" :data-label="key === 'top10' ? 'Топ-10' : key === 'leads' ? 'Лиды' : 'Трафик'" :class="[TD, 'tabular-nums']">
+                    <div class="font-medium text-sm tabular-nums whitespace-nowrap">{{ r[key]!.value }} · <NuxtLink :to="`/projects/${r.id}?metric=${key}#analytics`" :title="`Открыть динамику: ${METRIC_TITLE[key]}`" class="font-semibold hover:underline underline-offset-2" :class="TONE[r[key]!.tone]">{{ r[key]!.pct }}</NuxtLink></div>
+                    <div class="text-xs text-zinc-400 mt-0.5 whitespace-nowrap">план: {{ r[key]!.plan }}</div>
+                  </td>
+                  <td v-else :data-label="key === 'top10' ? 'Топ-10' : key === 'leads' ? 'Лиды' : 'Трафик'" :class="[TD, 'md:text-right whitespace-nowrap tabular-nums text-zinc-400']">—</td>
                 </template>
-                <span v-else class="text-zinc-400">—</span>
-              </td>
-              <td data-label="Часы" :class="[TD, 'md:text-right whitespace-nowrap tabular-nums']">
-                <template v-if="r.hours.limit">{{ r.hours.used }} <span class="text-zinc-500">/{{ r.hours.limit }}</span> <span class="text-xs font-medium text-zinc-500 ml-2">{{ r.hours.pct }}</span></template>
-                <span v-else class="text-zinc-400">—</span>
-              </td>
-              <td v-if="can('finance.fee.view')" data-label="Чек" class="md:px-4 lg:px-6 md:py-3 lg:py-4 text-sm min-w-0 before:block before:text-[11px] before:text-zinc-500 before:mb-0.5 before:content-[attr(data-label)] md:before:hidden md:text-right whitespace-nowrap tabular-nums">{{ r.fee }}</td>
+                <td v-else-if="key === 'works'" data-label="Работы" :class="[TD, 'tabular-nums']">
+                  <template v-if="r.works.plan">
+                    <div class="font-medium text-sm tabular-nums whitespace-nowrap">{{ r.works.value }} · <span class="font-semibold" :class="TONE[r.works.tone]">{{ r.works.pct }}</span></div>
+                    <div class="text-xs text-zinc-400 mt-0.5 whitespace-nowrap">план: {{ r.works.plan }}</div>
+                  </template>
+                  <span v-else class="text-zinc-400">—</span>
+                </td>
+                <td v-else-if="key === 'hours'" data-label="Часы" :class="[TD, 'md:text-right whitespace-nowrap tabular-nums']">
+                  <template v-if="r.hours.limit">{{ r.hours.used }} <span class="text-zinc-500">/{{ r.hours.limit }}</span> <span class="text-xs font-medium text-zinc-500 ml-2">{{ r.hours.pct }}</span></template>
+                  <span v-else class="text-zinc-400">—</span>
+                </td>
+                <td v-else-if="key === 'fee' && can('finance.fee.view')" data-label="Чек" class="md:px-4 lg:px-6 md:py-3 lg:py-4 text-sm min-w-0 before:block before:text-[11px] before:text-zinc-500 before:mb-0.5 before:content-[attr(data-label)] md:before:hidden md:text-right whitespace-nowrap tabular-nums">{{ r.fee }}</td>
+              </template>
             </tr>
           </tbody>
         </table>
       </div>
-      <div v-if="!visible.length" class="px-4 lg:px-6 py-14 text-center">
+      <p v-if="projectError" role="alert" class="px-4 py-3 text-sm text-red-700">{{ projectError }} <UButton variant="link" @click="loadProjects">Повторить</UButton></p>
+      <p v-else-if="!projectsLoaded" role="status" class="px-4 py-3 text-sm text-zinc-600">Загружаем проекты…</p>
+      <div v-else-if="!visible.length" class="px-4 lg:px-6 py-14 text-center">
         <div class="mx-auto w-12 h-12 rounded-2xl bg-zinc-100 text-zinc-400 flex items-center justify-center mb-3">
           <AppIcon name="folder" class="w-6 h-6" />
         </div>
@@ -556,15 +549,7 @@ const TD = 'md:px-3 md:py-3 lg:py-4 text-sm min-w-0 before:block before:text-[11
         <p class="text-xs text-zinc-500 mt-1">{{ rows.length ? 'Попробуйте изменить параметры поиска или сбросить фильтры' : 'Создайте первый проект — карточки появятся из базы' }}</p>
         <UButton color="gray" variant="ghost" size="xs" class="mt-4 bg-zinc-100 hover:bg-zinc-200 text-zinc-700" @click="resetFilters">Сбросить фильтры</UButton>
       </div>
-      <div class="px-4 lg:px-6 py-4 border-t border-zinc-100 flex flex-wrap items-center justify-between gap-3">
-        <div class="text-sm text-zinc-500">
-          Показано <span class="tabular-nums text-zinc-900 font-medium">{{ visible.length ? `1–${visible.length}` : '0' }}</span> из <span class="tabular-nums text-zinc-900 font-medium">{{ roleRows.length }}</span>
-        </div>
-        <div class="flex items-center gap-2 text-sm text-zinc-500">
-          <span>На странице</span>
-          <USelect v-model="perPage" :options="['10', '20', '50', 'Все']" size="xs" />
-        </div>
-      </div>
+      <UiRegistryPager v-model:page="page" v-model:size="pageSize" :count="paged.length" :total="visible.length" :start="start" :pages="pages" />
     </section>
 
     <ModalsProjectCreate v-model="createOpen" @created="onCreated" />

@@ -33,6 +33,8 @@ const selectedPlanId = ref('')
 const planMonth = ref(props.defaultMonth || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`)
 const selectedItemIds = ref<string[]>([])
 const saving = ref(false)
+const mode = ref<'append' | 'replace'>('append')
+const { confirm } = useConfirm()
 
 const currentPlan = computed(() => props.plans.find(p => p.id === selectedPlanId.value) ?? null)
 const items = computed(() => currentPlan.value?.items ?? [])
@@ -55,6 +57,7 @@ watch(open, (isOpen) => {
   if (props.defaultMonth) {
     planMonth.value = props.defaultMonth
   }
+  mode.value = 'append'
   syncDefaultSelection()
 })
 
@@ -90,6 +93,9 @@ async function submit() {
     notify('Выберите хотя бы одну работу для загрузки', 'error')
     return
   }
+  if (mode.value === 'replace' && !await confirm({
+    title: 'Заменить план месяца?', text: 'Прежний план будет архивирован. Его задачи и история сохранятся.', ok: 'Заменить'
+  })) return
   saving.value = true
   try {
     const res = await crmFetch<{ createdCount: number; planMonth: string }>(`/api/projects/${props.projectId}/load-plan-template`, {
@@ -98,6 +104,7 @@ async function submit() {
       body: {
         planTemplateId: selectedPlanId.value,
         planMonth: planMonth.value,
+        mode: mode.value,
         selectedItemIds: selectedItemIds.value
       }
     })
@@ -123,6 +130,9 @@ async function submit() {
     <div class="space-y-4 mb-5">
       <UiField label="План из шаблона" req>
         <USelect v-model="selectedPlanId" :options="templateOptions" placeholder="Выберите шаблон плана" />
+      </UiField>
+      <UiField label="Если план уже существует">
+        <USelect v-model="mode" :options="[{ value: 'append', label: 'Добавить новые работы' }, { value: 'replace', label: 'Заменить рабочий план' }]" />
       </UiField>
       <UiSingleMonthPicker
         v-model="planMonth"

@@ -1,9 +1,12 @@
 import { Module } from '@nestjs/common';
 import { AnalyticsModule } from './analytics/analytics.module';
+import { ApprovalsModule } from './approvals/approvals.module';
 import { AuthModule } from './auth/auth.module';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { BillingModule } from './billing/billing.module';
+import { DashboardModule } from './dashboard/dashboard.module';
+import { CalendarModule } from './calendar/calendar.module';
 import { BriefsModule } from './briefs/briefs.module';
 import { ChatModule } from './chat/chat.module';
 import { InvitesModule } from './invites/invites.module';
@@ -17,7 +20,7 @@ import { TasksModule } from './tasks/tasks.module';
 import { TemplatesModule } from './templates/templates.module';
 
 @Module({
-  imports: [PrismaModule, AuthModule, InvitesModule, AnalyticsModule, BillingModule, BriefsModule, ChatModule, ClientsModule, FilesModule, ProjectsModule, ReportsModule, NotificationsModule, TasksModule, TemplatesModule],
+  imports: [PrismaModule, AuthModule, InvitesModule, AnalyticsModule, ApprovalsModule, BillingModule, BriefsModule, CalendarModule, ChatModule, ClientsModule, DashboardModule, FilesModule, ProjectsModule, ReportsModule, NotificationsModule, TasksModule, TemplatesModule],
   controllers: [AppController],
   providers: [AppService],
 })

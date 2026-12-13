@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import { registryBinding, useRegistryContext, useRegistryPreferences, useRegistryRows } from '~/composables/useRegistryPreferences'
 // tasks.html → Сетка 1 (Registry): строка 1 — личный фокус и вид (Доска / Список), строка 2 — фильтры и поиск.
 // Доска по глобальным статусам или по этапам выбранного направления, список с группами по статусам и массовым переводом.
 import {
-  API_TO_STATUS, DIRS, FLAGS, STATUSES, STATUS_NAME, STATUS_TO_API, WORKS,
+  API_TO_STATUS, DIRS, FLAGS, STATUSES, STATUS_NAME, STATUS_TO_API,
   displayPersonName, isFlag, personName, stepsOf,
   type BoardTask, type DirId, type TaskFlag, type TaskFocus, type TaskStatus, type TaskSubtaskSummary
 } from '~/types/tasks'
@@ -11,7 +12,7 @@ definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'se
 useHead({ title: 'Задачи — SEO Control' })
 
 const auth = useAuth()
-const { can, hasRole, role, user, isLead, seesWorkspace } = useRole()
+const { can, hasRole, role, user, isLead } = useRole()
 const notify = useNotify()
 const route = useRoute()
 const router = useRouter()
@@ -81,13 +82,13 @@ function readQuery() {
     q.value = qs('search')
     const flagParam = qs('flag') || (isFlag(viewParam) ? viewParam : '')
     flag.value = isFlag(flagParam) ? flagParam : ''
-    work.value = qs('work') in WORKS ? qs('work') : ''
+    work.value = /^[a-z\d_-]{4,80}$/i.test(qs('work')) ? qs('work') : ''
   } finally {
     syncingFromRoute = false
   }
 }
-readQuery()
 watch(() => route.query, readQuery)
+q.value = qs('search')
 
 function buildQueryFromState(): Record<string, string> {
   const next: Record<string, string> = {}
@@ -115,18 +116,26 @@ function syncUrlQuery() {
   void router.replace({ query: next })
 }
 
-const FOCUS_KEY = computed(() => 'seo_tasks_focus_' + role.value)
-const MODE_KEY = 'seo_tasks_mode'
-onMounted(async () => {
-  try {
-    if (!qs('focus')) {
-      const f = localStorage.getItem(FOCUS_KEY.value)
-      if (!isContractor.value && (f === 'all' || f === 'exec' || f === 'set')) focus.value = f
-    }
-    if (qs('view') !== 'list' && qs('view') !== 'board') {
-      if (localStorage.getItem(MODE_KEY) === 'list') mode.value = 'list'
-    }
-  } catch { /* ignore */ }
+const listColumns = [{ key: 'select', label: 'Выбор', required: true }, { key: 'name', label: 'Задача', required: true },
+  { key: 'project', label: 'Проект' }, { key: 'assignee', label: 'Исполнитель' }, { key: 'deadline', label: 'Дедлайн' }]
+const preferences = useRegistryPreferences('tasks', { columns: listColumns,
+  mode: registryBinding(mode as Ref<string>, 'view', value => value === 'list' || value === 'board'),
+  filters: {
+    focus: registryBinding(focus as Ref<string>, 'focus', value => !isContractor.value && ['all', 'exec', 'set'].includes(value)),
+    projectId: registryBinding(project, route.query.projectId ? 'projectId' : route.query.project ? 'project' : 'projectId'),
+    processId: registryBinding(direction, route.query.processId ? 'processId' : route.query.direction ? 'direction' : 'processId'),
+    stageId: registryBinding(workflowStageFilter, route.query.stageId ? 'stageId' : route.query.workflowStatusId ? 'workflowStatusId' : 'stageId'),
+    assigneeId: registryBinding(assignee, route.query.assigneeId ? 'assigneeId' : route.query.executor ? 'executor' : 'assigneeId'),
+    flag: registryBinding(flag as Ref<string>, isFlag(qs('view')) ? 'view' : 'flag', value => !value || isFlag(value)),
+    work: registryBinding(work, 'work', value => !value || /^[a-z\d_-]{4,80}$/i.test(value))
+  }
+})
+const { visibleColumns: listColumnOrder, sort: listSort, pageSize, widths } = preferences
+
+const taskError = ref('')
+async function loadTasks() {
+  taskError.value = ''
+  tasksLoaded.value = false
   try {
     const [rows, wfRows, prjRows, memRows] = await Promise.all([
       crmFetch<Array<{
@@ -134,6 +143,9 @@ onMounted(async () => {
         title: string
         projectId: string
         projectName: string
+        reporterId: string
+        collaboratorIds: string[]
+        watcherIds: string[]
         creatorId: string | null
         creatorName?: string
         categoryId: string | null
@@ -151,9 +163,11 @@ onMounted(async () => {
         subtasks?: TaskSubtaskSummary[]
         deadline: string | null
         isInReport: boolean
+        roadmapItemId?: string | null
         reportCommentsCount?: number
         actualHours?: number
         reviewComment?: string | null
+        canComplete: boolean
       }>>('/api/tasks', { credentials: 'include' }),
       crmFetch<WorkflowCategoryItem[]>('/api/templates/workflows', { credentials: 'include' }),
       crmFetch<Array<{ id: string; name: string }>>('/api/projects', { credentials: 'include' }),
@@ -177,13 +191,18 @@ onMounted(async () => {
         workflowStatusName: row.workflowStatusName,
         assignee: row.assigneeId || '',
         assigneeName: resolvedAssigneeName,
-        co: [],
+        co: row.collaboratorIds,
+        watchers: row.watcherIds,
+        reporter: row.reporterId,
+        canComplete: row.canComplete,
+        work: row.roadmapItemId ?? undefined,
         creator: row.creatorId || '',
         creatorName: row.creatorName || '',
         acceptor: '',
         status,
         stage: row.workflowStatusOrder ?? null,
         due: row.deadline ? row.deadline.slice(0, 10) : null,
+        dueAt: row.deadline,
         report: row.isInReport,
         reportCommentsCount: row.reportCommentsCount ?? 0,
         returned: status === 'progress' && Boolean(row.reviewComment),
@@ -195,14 +214,12 @@ onMounted(async () => {
       }
     })
   } catch (error) {
-    tasks.value = []
-    notify(apiErrorMessage(error), 'error')
+    taskError.value = apiErrorMessage(error)
   } finally {
     tasksLoaded.value = true
   }
-})
-watch(focus, v => { try { localStorage.setItem(FOCUS_KEY.value, v) } catch { /* ignore */ } })
-watch(mode, v => { try { localStorage.setItem(MODE_KEY, v) } catch { /* ignore */ } })
+}
+onMounted(loadTasks)
 watch(isContractor, c => { if (c) focus.value = 'exec' })
 watch([mode, focus, project, direction, workflowStageFilter, assignee, q, flag, work], syncUrlQuery, { flush: 'post' })
 const { confirm } = useConfirm()
@@ -221,18 +238,12 @@ const canDeleteTask = (t: BoardTask) => can('task.delete', { isAuthor: t.creator
 
 // Фильтрация: видимость по роли (при авторизации сервер уже фильтрует выдачу), фокус и фильтры тулбара.
 const isExec = (t: BoardTask) => t.assignee === me.value || t.co.includes(me.value) || (isContractor.value && Boolean(t.projectLabel))
-const visibleToMe = (t: BoardTask) => {
-  if (auth.user.value) return true
-  if (!seesWorkspace() && !user.value.projects.includes(t.project)) return false
-  return !isContractor.value || isExec(t)
-}
 const pickPeople = computed(() => focus.value === 'all' && !isContractor.value && ['owner', 'seo_head', 'mgr_head', 'account_manager'].includes(role.value))
 const personal = computed(() => isContractor.value || focus.value === 'exec' || focus.value === 'set')
 
 function matches(t: BoardTask, f: TaskFocus) {
-  if (!visibleToMe(t)) return false
   if (f === 'exec' && !isExec(t)) return false
-  if (f === 'set' && !(t.creator === me.value && t.assignee !== me.value)) return false
+  if (f === 'set' && t.reporter !== me.value) return false
   if (project.value && t.project !== project.value) return false
   if (direction.value === '__none__' && t.dir) return false
   if (direction.value && direction.value !== '__none__' && t.dir !== direction.value) return false
@@ -304,21 +315,11 @@ function resetFilters() {
 }
 
 type SortField = 'title' | 'project' | 'assignee' | 'due'
-const sortBy = ref<SortField | null>(null)
-const sortDir = ref<'asc' | 'desc'>('asc')
-
-function toggleSort(field: SortField) {
-  if (sortBy.value !== field) {
-    sortBy.value = field
-    sortDir.value = 'asc'
-  } else if (sortDir.value === 'asc') {
-    sortDir.value = 'desc'
-  } else {
-    sortBy.value = null
-    sortDir.value = 'asc'
-  }
-}
-
+const sortBy = computed<SortField | null>(() => {
+  const key = listSort.value?.key
+  return key === 'name' ? 'title' : key === 'deadline' ? 'due' : key === 'project' || key === 'assignee' ? key : null
+})
+const sortDir = computed(() => listSort.value?.direction ?? 'asc')
 function compareTasks(a: BoardTask, b: BoardTask, field: SortField, dir: 'asc' | 'desc'): number {
   let cmp = 0
   if (field === 'title') cmp = a.title.localeCompare(b.title, 'ru')
@@ -394,6 +395,7 @@ const childrenMap = computed(() => {
           status: subStatus,
           stage: null,
           due: sub.deadline ? String(sub.deadline).slice(0, 10) : null,
+          dueAt: sub.deadline ?? null,
           report: Boolean(sub.isInReport),
           reportCommentsCount: sub.reportCommentsCount ?? 0,
           returned: subStatus === 'progress' && Boolean(sub.reviewComment),
@@ -436,7 +438,7 @@ function toggleParent(id: number | string) {
     : [...collapsedParents.value, id]
 }
 
-const groups = computed(() => {
+const groupsBeforePaging = computed(() => {
   return STATUSES
     .map(s => {
       const items = current.value.filter(t => t.status === s.id && !(t.parentId && visibleIds.value.has(t.parentId)))
@@ -448,6 +450,14 @@ const groups = computed(() => {
       return { ...s, dot: STATUS_DOT[s.id], items }
     })
     .filter(g => g.items.length)
+})
+const groupRoots = computed(() => groupsBeforePaging.value.flatMap(group => group.items))
+const { paged: pageRoots, page, pages, start: pageStart } = useRegistryRows(groupRoots, pageSize, ref(undefined))
+useRegistryContext('tasks', q, page, pages, tasksLoaded)
+const groups = computed(() => {
+  const ids = new Set(pageRoots.value.map(task => task.id))
+  return groupsBeforePaging.value.map(group => ({ ...group, items: group.items.filter(task => ids.has(task.id)) }))
+    .filter(group => group.items.length)
 })
 function toggleGroup(id: TaskStatus) {
   collapsed.value = collapsed.value.includes(id) ? collapsed.value.filter(x => x !== id) : [...collapsed.value, id]
@@ -465,9 +475,9 @@ function toggleRow(id: number | string, on: boolean) {
   selected.value = on ? [...selected.value, id] : selected.value.filter(x => x !== id)
 }
 
-// Перемещение задач. Порученную задачу принимает постановщик (или руководитель/менеджер), принять можно только с проверки.
+// Порученные задачи принимаются с проверки. Для собственной задачи сервер выдаёт разрешение на прямое завершение.
 // Перенос в «В работе» ставит первый этап направления, в «Принята» — финальный; промежуточные этапы сохраняются.
-const canAccept = (t: BoardTask) => can('task.review') && (isLead.value || role.value === 'account_manager' || t.creator === me.value)
+const canAccept = (t: BoardTask) => can('task.review', { isSetter: t.reporter === me.value })
 const acceptorName = (t: BoardTask) => (t.acceptor ? personName(t.acceptor) : 'постановщик')
 const fail = (msg: string) => { notify(msg, 'error'); return false }
 
@@ -476,7 +486,7 @@ async function moveGlobal(t: BoardTask, to: TaskStatus, quiet = false): Promise<
   if (from === to) return false
   if (from === 'done') return fail('Принятые задачи не перемещаются')
   const acceptable = canAccept(t)
-  if (to === 'done') {
+  if (to === 'done' && !(from === 'progress' && t.canComplete)) {
     if (!acceptable) return fail('Порученную задачу принимает постановщик' + (t.acceptor ? ' — ' + personName(t.acceptor) : ''))
     if (from !== 'review') return fail('Сначала задачу нужно передать на проверку')
   }
@@ -676,14 +686,16 @@ const SEL = 'w-full sm:w-auto'
         <button type="button" aria-label="Сбросить фильтр" class="w-5 h-5 rounded-full hover:bg-accent/15 flex items-center justify-center" @click="flag = ''">×</button>
       </span>
       <span v-if="work" class="inline-flex items-center gap-1 pl-2.5 pr-1 h-8 rounded-full bg-accent/10 text-accent text-xs font-medium shrink-0 w-fit">
-        <span>Работа: {{ WORKS[work] }}</span>
+        <span>По работе дорожной карты</span>
         <button type="button" aria-label="Сбросить фильтр по работе" class="w-5 h-5 rounded-full hover:bg-accent/15 flex items-center justify-center" @click="work = ''">×</button>
       </span>
       <UButton v-if="dirty" color="gray" variant="ghost" size="xs" class="bg-zinc-100 hover:bg-zinc-200 text-zinc-700 shrink-0" @click="resetFilters">Сбросить фильтры</UButton>
     </template>
 
     <div class="w-full">
-      <p v-if="tasksLoaded && !tasks.length" class="mb-4 px-4 py-8 rounded-2xl bg-white shadow-card text-sm text-zinc-500">Задач пока нет</p>
+      <p v-if="taskError" role="alert" class="px-4 py-3 text-sm text-red-700">{{ taskError }} <UButton variant="link" @click="loadTasks">Повторить</UButton></p>
+      <p v-else-if="!tasksLoaded" role="status" class="px-4 py-3 text-sm text-zinc-600">Загружаем задачи…</p>
+      <p v-else-if="!tasks.length" class="mb-4 px-4 py-8 rounded-2xl bg-white shadow-card text-sm text-zinc-500">Задач пока нет</p>
       <div v-if="mode === 'board'" class="flex gap-4 overflow-x-auto pb-4 snap-x snap-mandatory -mx-4 px-4 lg:mx-0 lg:px-0 lg:grid lg:grid-cols-5 lg:gap-4 no-scrollbar">
         <section v-for="col in columns" :key="col.key" :class="COL">
           <div class="flex items-center gap-2 px-2 py-2">
@@ -724,35 +736,20 @@ const SEL = 'w-full sm:w-auto'
       </div>
 
       <section v-else class="bg-white rounded-2xl shadow-card overflow-hidden">
+        <div class="px-4 pt-3"><UiRegistryOptions :preferences="preferences" resize filter-presets /></div>
         <div class="overflow-x-auto w-full">
           <table class="w-full text-sm">
             <thead>
-              <tr class="border-b border-black/[0.04] text-[11px] font-medium text-zinc-400 uppercase tracking-wider bg-zinc-50/50">
-                <th class="pl-4 pr-2 py-3 w-10 text-left">
-                  <input type="checkbox" :checked="allChecked" :indeterminate="someChecked" class="w-4 h-4 rounded border-zinc-300 accent-[#0071e3] cursor-pointer" aria-label="Выбрать все" @change="toggleAll(($event.target as HTMLInputElement).checked)">
-                </th>
-                <th class="px-4 py-3 text-left">
-                  <button type="button" class="inline-flex items-center gap-1 hover:text-zinc-700 transition uppercase tracking-wider" @click="toggleSort('title')">
-                    <span>Задача</span>
-                    <span v-if="sortBy === 'title'" class="text-accent">{{ sortDir === 'asc' ? '↑' : '↓' }}</span>
-                  </button>
-                </th>
-                <th class="px-4 py-3 text-left">
-                  <button type="button" class="inline-flex items-center gap-1 hover:text-zinc-700 transition uppercase tracking-wider" @click="toggleSort('project')">
-                    <span>Проект</span>
-                    <span v-if="sortBy === 'project'" class="text-accent">{{ sortDir === 'asc' ? '↑' : '↓' }}</span>
-                  </button>
-                </th>
-                <th class="px-4 py-3 text-left">
-                  <button type="button" class="inline-flex items-center gap-1 hover:text-zinc-700 transition uppercase tracking-wider" @click="toggleSort('assignee')">
-                    <span>Исполнитель</span>
-                    <span v-if="sortBy === 'assignee'" class="text-accent">{{ sortDir === 'asc' ? '↑' : '↓' }}</span>
-                  </button>
-                </th>
-                <th class="px-4 py-3 text-left">
-                  <button type="button" class="inline-flex items-center gap-1 hover:text-zinc-700 transition uppercase tracking-wider" @click="toggleSort('due')">
-                    <span>Дедлайн</span>
-                    <span v-if="sortBy === 'due'" class="text-accent">{{ sortDir === 'asc' ? '↑' : '↓' }}</span>
+              <tr class="border-b border-zinc-100 bg-zinc-50/50">
+                <th v-for="key in listColumnOrder" :key="key" scope="col" class="px-3 py-3 text-left text-xs font-medium text-zinc-600"
+                  :style="widths[key] ? { width: widths[key] + 'px' } : undefined"
+                  :aria-sort="listSort?.key === key ? listSort.direction === 'asc' ? 'ascending' : 'descending' : undefined">
+                  <input v-if="key === 'select'" type="checkbox" :checked="allChecked" :indeterminate="someChecked"
+                    class="h-4 w-4 rounded border-zinc-300 accent-accent" aria-label="Выбрать все найденные задачи"
+                    @change="toggleAll(($event.target as HTMLInputElement).checked)">
+                  <button v-else type="button" @click="preferences.changeSort(key)">
+                    {{ listColumns.find(column => column.key === key)?.label }}
+                    <span aria-hidden="true">{{ listSort?.key === key ? listSort.direction === 'asc' ? '↑' : '↓' : '↕' }}</span>
                   </button>
                 </th>
               </tr>
@@ -760,7 +757,7 @@ const SEL = 'w-full sm:w-auto'
             <tbody>
               <template v-for="g in groups" :key="g.id">
                 <tr class="border-b border-zinc-100">
-                  <td colspan="5" class="bg-zinc-50/80 px-4 py-2 font-semibold text-xs text-zinc-700">
+                  <td :colspan="listColumnOrder.length" class="bg-zinc-50/80 px-4 py-2 font-semibold text-xs text-zinc-700">
                     <button type="button" :aria-expanded="!collapsed.includes(g.id)" class="w-full flex items-center gap-2 text-left hover:text-zinc-900 transition" @click="toggleGroup(g.id)">
                       <span class="inline-flex transition" :class="!collapsed.includes(g.id) && 'rotate-90'">
                         <svg class="w-4 h-4 text-zinc-400 transition" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" /></svg>
@@ -775,6 +772,7 @@ const SEL = 'w-full sm:w-auto'
                   <template v-for="t in g.items" :key="t.id">
                     <TasksRow
                       :task="t"
+                      :columns="listColumnOrder"
                       :me="me"
                       :selected="selected.includes(t.id)"
                       :orphaned-subtask="Boolean(t.parentId && !visibleIds.has(t.parentId))"
@@ -788,6 +786,7 @@ const SEL = 'w-full sm:w-auto'
                         v-for="sub in childrenMap.get(t.id)"
                         :key="sub.id"
                         :task="sub"
+                        :columns="listColumnOrder"
                         :me="me"
                         :selected="selected.includes(sub.id)"
                         :is-subtask="true"
@@ -808,6 +807,7 @@ const SEL = 'w-full sm:w-auto'
           <p class="text-xs text-zinc-500 mt-1">{{ EMPTY[focus] }}</p>
           <UButton color="gray" variant="ghost" size="xs" class="mt-4 bg-zinc-100 hover:bg-zinc-200 text-zinc-700" @click="resetFilters">Сбросить фильтры</UButton>
         </div>
+        <UiRegistryPager v-model:page="page" v-model:size="pageSize" :count="pageRoots.length" :total="groupRoots.length" :start="pageStart" :pages="pages" />
       </section>
 
       <div v-if="mode === 'list' && selected.length" class="sticky bottom-24 lg:bottom-6 z-20 mt-4 mx-auto w-fit max-w-full flex items-center gap-2 pl-4 pr-2 py-2 rounded-2xl sm:rounded-full bg-white/90 backdrop-blur-xl shadow-pop ring-1 ring-black/5 text-sm">

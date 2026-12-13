@@ -46,7 +46,7 @@ type Restriction = (profile: Profile, ctx: AccessContext) => boolean;
 
 /** Ограничения из constraints, которые режут даже открытый scope. */
 const RESTRICTIONS: Partial<Record<Action, Restriction>> = {
-  'task.review': (_, ctx) => ctx.isAssignee === true,
+  'task.review': (_, ctx) => ctx.isAssignee === true && ctx.isSetter !== true,
   'report.review': (_, ctx) => ctx.isAuthor === true,
   'time.approve': (profile, ctx) => (profile === 'seo_specialist' || profile === 'account_manager') && ctx.isAuthor === true,
 };

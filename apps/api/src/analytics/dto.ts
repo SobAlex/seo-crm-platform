@@ -1,4 +1,4 @@
-import { IsArray, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsOptional, IsString, IsUUID, Matches, MaxLength, MinLength } from 'class-validator';
 
 export class ImportQueriesDto {
   @IsString()
@@ -9,12 +9,20 @@ export class ImportQueriesDto {
 
 export class UpdateSourceDto {
   @IsOptional()
-  @IsString()
-  @MaxLength(64)
+  @Matches(/^\d{0,20}$/)
   metrikaCounter?: string;
 
   @IsOptional()
   @IsArray()
-  @IsString({ each: true })
+  @ArrayMaxSize(50)
+  @Matches(/^\d{1,20}$/, { each: true })
   goalIds?: string[];
+}
+
+export class ReadMetricProviderDto {
+  @Matches(/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/)
+  month!: string;
+
+  @IsUUID('4')
+  requestId!: string;
 }

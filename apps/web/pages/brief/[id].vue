@@ -18,8 +18,11 @@ interface BriefQuestionAnswer {
 
 interface BriefDetailPayload {
   id: string
-  publicToken: string
-  status: 'DRAFT' | 'SENT' | 'COMPLETED'
+  publicToken: string | null
+  status: 'DRAFT' | 'SENT' | 'COMPLETED' | 'CLOSED'
+  revision: number
+  revisions: { id: string; revision: number; status: string; createdAt: string; completedAt: string | null }[]
+  deliveries: { id: string; status: string; recipient: string; queuedAt: string; failureCode: string | null }[]
   createdAt: string
   completedAt: string | null
   title: string
@@ -35,7 +38,7 @@ interface BriefDetailPayload {
 }
 
 const route = useRoute()
-const { role } = useRole()
+const { role, can } = useRole()
 const notify = useNotify()
 
 const brief = ref<BriefDetailPayload | null>(null)
@@ -56,6 +59,9 @@ async function loadBrief() {
 }
 
 onMounted(loadBrief)
+watch(() => route.params.id, loadBrief)
+const labels: Record<string, string> = { DRAFT: 'Черновик', SENT: 'Выдан', COMPLETED: 'Заполнен', CLOSED: 'Закрыт',
+  QUEUED: 'В очереди', SENDING: 'Отправляется', ACCEPTED: 'Принято SMTP', FAILED: 'Ошибка', DELIVERED: 'Доставлено' }
 
 const back = computed(() => {
   if (role.value === 'client') return { to: '/portal', label: 'Мой проект' }
@@ -84,6 +90,7 @@ function print() {
 <template>
   <PageForm title="Ответы на бриф" :back="back">
     <template #actions>
+      <SharedLifecycleActions v-if="brief && can('client.manage')" kind="brief" :record-id="brief.id" :trash="brief.status === 'DRAFT'" @changed="navigateTo(back.to)" />
       <UButton color="white" class="rounded-full text-zinc-700" @click="print">Печать / Экспорт PDF</UButton>
     </template>
 
@@ -107,11 +114,27 @@ function print() {
         </p>
         <div class="flex items-center gap-2 shrink-0">
           <SharedStatusBadge
-            :label="brief.status === 'COMPLETED' ? `Заполнен ${completedLabel}` : 'Ожидает заполнения'"
+            :label="brief.status === 'COMPLETED' ? `Заполнен ${completedLabel}` : labels[brief.status]"
             :tone="brief.status === 'COMPLETED' ? 'emerald' : 'amber'"
           />
         </div>
       </div>
+
+      <section class="bg-white rounded-2xl shadow-card p-4 sm:p-5 space-y-2">
+        <h2 class="text-sm font-semibold">Редакции анкеты</h2>
+        <ul class="space-y-1 text-sm">
+          <li v-for="row in brief.revisions" :key="row.id">
+            <NuxtLink :to="`/brief/${row.id}`" class="text-blue-700 underline">Редакция {{ row.revision }} · {{ fmtDate(row.createdAt) }}</NuxtLink>
+            <span> · {{ labels[row.status] }}</span>
+          </li>
+        </ul>
+        <h2 v-if="brief.deliveries.length" class="text-sm font-semibold">Доставка текущей редакции</h2>
+        <ul v-if="brief.deliveries.length" class="space-y-1 text-sm">
+          <li v-for="row in brief.deliveries" :key="row.id" class="break-words">
+            {{ fmtDate(row.queuedAt) }} · {{ row.recipient }} · {{ labels[row.status] }}<template v-if="row.failureCode"> · {{ row.failureCode }}</template>
+          </li>
+        </ul>
+      </section>
 
       <section v-for="(q, index) in brief.questions" :key="q.id" class="bg-white rounded-2xl shadow-card p-5 sm:p-6 space-y-3">
         <div>

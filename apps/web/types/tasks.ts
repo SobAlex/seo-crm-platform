@@ -37,6 +37,9 @@ export interface BoardTask {
   workflowStatusName?: string | null
   assignee: string
   co: string[]
+  reporter?: string
+  canComplete?: boolean
+  watchers?: string[]
   creator: string
   creatorName?: string
   acceptor: string
@@ -44,6 +47,7 @@ export interface BoardTask {
   /** Индекс локального этапа направления (null — работа ещё не начата). */
   stage: number | null
   due: string | null
+  dueAt?: string | null
   report: boolean
   reportCommentsCount?: number
   prio?: 'high'
@@ -105,9 +109,6 @@ export const WORKS: Record<string, string> = {
   'out-links': 'Размещение внешних ссылок', 'out-crowd': 'Крауд-маркетинг'
 }
 
-/** «Сегодня» демо-данных — фиксированная дата, чтобы SSR и клиент совпадали. */
-const TODAY = Date.UTC(2025, 5, 18)
-
 export const personName = (id: string) => (PEOPLE[id] ?? [id || '—'])[0]
 export const personInitials = (id: string) => (PEOPLE[id] ?? ['', '?'])[1]
 
@@ -127,9 +128,9 @@ export function displayPersonInitials(id?: string | null, name?: string | null):
   if (id && id in PEOPLE) return PEOPLE[id]![1]
   return '—'
 }
-export const daysTo = (iso: string) => Math.round((Date.parse(iso + 'T00:00:00Z') - TODAY) / 864e5)
+export const daysTo = (iso: string) => Math.floor(Date.parse(iso + 'T00:00:00Z') / 864e5) - Math.floor(Date.now() / 864e5)
 const ddmm = (iso: string) => iso.slice(8, 10) + '.' + iso.slice(5, 7)
-export const isOverdue = (t: BoardTask) => !!t.due && t.status !== 'done' && t.status !== 'waiting' && daysTo(t.due) < 0
+export const isOverdue = (t: BoardTask) => !!t.due && t.status !== 'done' && (t.dueAt ? Date.parse(t.dueAt) < Date.now() : daysTo(t.due) < 0)
 export const stepsOf = (t: BoardTask) => (t.dir && t.dir in DIRS ? DIRS[t.dir as DirId].steps : null)
 
 export interface DueInfo { text: string; sub?: string; tone: DueTone }

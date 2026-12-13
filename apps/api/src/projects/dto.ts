@@ -1,6 +1,8 @@
 import { Transform, Type } from 'class-transformer';
 import {
   IsArray,
+  IsBoolean,
+  IsISO8601,
   IsIn,
   IsInt,
   IsNumber,
@@ -243,6 +245,14 @@ export class ApplyMonthlyPlanDto {
 
 export class LoadPlanTemplateDto {
   @IsOptional()
+  @IsIn(['append', 'replace'])
+  mode?: 'append' | 'replace';
+
+  @IsOptional()
+  @IsString()
+  name?: string;
+
+  @IsOptional()
   @IsString()
   planTemplateId?: string;
 
@@ -274,8 +284,58 @@ export class ScheduleRoadmapItemDto {
   plannedHours?: number;
 
   @IsOptional()
-  @IsString()
+  @IsISO8601({ strict: true })
   dueDate?: string;
+}
+
+export class CreateWorkingRoadmapDto {
+  @IsOptional()
+  @IsString()
+  templateId?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  replace?: boolean;
+}
+
+export class RoadmapWorkflowDto {
+  @IsOptional()
+  @IsString()
+  workflowId!: string | null;
+}
+
+export class WorkingRoadmapStageDto {
+  @IsString()
+  @MinLength(1)
+  title!: string;
+
+  @Matches(/^\d{4}-(0[1-9]|1[0-2])$/)
+  month!: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  sortOrder?: number;
+}
+
+export class WorkingRoadmapItemDto {
+  @IsString()
+  @MinLength(1)
+  title!: string;
+
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  hours!: number;
+
+  @IsInt()
+  @Min(0)
+  sortOrder!: number;
+}
+
+export class AttachPlanTaskDto {
+  @IsString()
+  @MinLength(1)
+  taskId!: string;
 }
 
 export class AddRoadmapItemDto {

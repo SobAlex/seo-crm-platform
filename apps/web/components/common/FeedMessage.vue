@@ -8,11 +8,12 @@ const props = withDefaults(defineProps<{
   c: TaskComment
   canReport?: boolean
   highlighted?: boolean
+  canRemove?: boolean
 }>(), {
   canReport: false,
   highlighted: false
 })
-const emit = defineEmits<{ flip: [id: string] }>()
+const emit = defineEmits<{ flip: [id: string]; remove: [id: string] }>()
 
 const route = useRoute()
 const notify = useNotify()
@@ -88,6 +89,7 @@ async function copyCommentLink() {
           <span v-if="c.remark" class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-50 text-amber-700 ring-1 ring-amber-200">Замечание к приёмке</span>
           <span v-if="c.hours" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-zinc-100 text-zinc-700 tabular-nums" title="Списано времени">{{ fmtH(c.hours) }}</span>
           <span class="ml-auto flex items-center gap-2">
+            <UButton v-if="canRemove" color="gray" variant="ghost" size="xs" @click="emit('remove', c.id)">Удалить</UButton>
             <button v-if="canReport" type="button" class="text-[11px] text-zinc-400 hover:text-zinc-900 transition" @click="emit('flip', c.id)">{{ c.report ? 'Убрать из отчёта' : 'В отчёт' }}</button>
             <span class="text-xs text-zinc-500 tabular-nums">{{ c.time }}</span>
             <button

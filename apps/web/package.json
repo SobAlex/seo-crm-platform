@@ -8,6 +8,7 @@
     "generate": "nuxt generate",
     "preview": "nuxt preview",
     "postinstall": "nuxt prepare",
+    "test": "node --experimental-strip-types --test test/*.test.mjs",
     "typecheck": "vue-tsc --noEmit"
   },
   "dependencies": {
@@ -17,9 +18,11 @@
     "dayjs": "^1.11.23",
     "nuxt": "~3.21.11",
     "vue": "^3.5.40",
-    "vue-router": "^5.2.0"
+    "vue-router": "^5.2.0",
+    "write-excel-file": "2.3.10"
   },
   "devDependencies": {
+    "@iconify-json/heroicons": "1.2.3",
     "typescript": "5.9.3",
     "vue-tsc": "2.2.12"
   }

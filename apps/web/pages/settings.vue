@@ -1,17 +1,28 @@
 <script setup lang="ts">
 // settings.html → Сетка 1 (Registry): табы Общие / Интеграции / Роли и доступ / Биллинг (#hash), окна интеграций и оплаты.
-import { ENUM_TO_SERVICE, INT_DEFAULT, SERVICES, SERVICE_TO_ENUM, useCompanyIntegrations, type ServiceId } from '~/types/settings'
 
 definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist'] })
 useHead({ title: 'Настройки компании — SEO Control' })
 
 const { can, hasRole } = useRole()
 const notify = useNotify()
-const { confirm } = useConfirm()
 
 const profileOk = computed(() => can('company.profile.manage'))
 const intOk = computed(() => can('integrations.manage'))
 const billingOk = computed(() => can('company.billing.manage'))
+const archiveName = ref('')
+const archiving = ref(false)
+const { centralUrl } = useAuth()
+
+async function archiveCompany() {
+  if (archiving.value) return
+  archiving.value = true
+  try {
+    await crmFetch('/api/lifecycle/company/archive', { method: 'POST', body: { name: archiveName.value } })
+    await navigateTo(centralUrl('/workspaces'), { external: true })
+  } catch (error) { notify(apiErrorMessage(error), 'error') }
+  finally { archiving.value = false }
+}
 
 // Табы: недоступный роли таб остаётся, но выключен с подсказкой; открывается первый доступный.
 const tabOptions = computed(() => [
@@ -90,64 +101,14 @@ async function onLogo(e: Event) {
   if (uploaded) notify('Логотип «' + uploaded.originalName + '» загружен', 'success')
 }
 
-// Интеграции
-const integrations = useCompanyIntegrations()
-const SEO_TIP = 'SEO-интеграции доступны владельцу и руководителю SEO'
-const CRM_TIP = 'CRM и телефония доступны владельцу и руководителю менеджеров'
-const CARDS: { id: ServiceId; title: string; sub: string; roles: string[]; tip: string }[] = [
-  { id: 'yandex', title: 'Яндекс', sub: 'Метрика и Вебмастер', roles: ['owner', 'seo_head'], tip: SEO_TIP },
-  { id: 'google', title: 'Google Search Console', sub: 'Показы, клики и индексация', roles: ['owner', 'seo_head'], tip: SEO_TIP },
-  { id: 'callibri', title: 'Callibri', sub: 'Коллтрекинг', roles: ['owner', 'mgr_head'], tip: CRM_TIP },
-  { id: 'amocrm', title: 'amoCRM', sub: 'Лиды из CRM', roles: ['owner', 'mgr_head'], tip: CRM_TIP }
+const CARDS = [
+  { id: 'yandex', title: 'Яндекс', sub: 'Метрика и Вебмастер', logo: 'Я', tone: 'bg-red-50 text-red-600' },
+  { id: 'google', title: 'Google Search Console', sub: 'Показы, клики и индексация', logo: 'G', tone: 'bg-blue-50 text-blue-600' },
+  { id: 'callibri', title: 'Callibri', sub: 'Коллтрекинг', logo: 'C', tone: 'bg-amber-50 text-amber-600' },
+  { id: 'amocrm', title: 'amoCRM', sub: 'Лиды из CRM', logo: 'A', tone: 'bg-emerald-50 text-emerald-700' }
 ]
 
-const wizardOpen = ref(false)
-const oauthOpen = ref(false)
-const oauthService = ref<ServiceId>('yandex')
-function connect(id: ServiceId) {
-  oauthService.value = id
-  oauthOpen.value = true
-}
-async function disconnect(id: ServiceId) {
-  const title = CARDS.find(c => c.id === id)!.title
-  const ok = await confirm({
-    title: `Отключить ${title}?`,
-    text: 'Метрики перестанут обновляться автоматически, проекты перейдут на ручной ввод факта.',
-    ok: 'Отключить'
-  })
-  if (!ok) return
-  try {
-    await crmFetch(`/api/integrations/${SERVICE_TO_ENUM[id]}`, {
-      method: 'PUT',
-      credentials: 'include',
-      body: { status: 'DISCONNECTED', config: {} }
-    })
-    integrations.value = { ...integrations.value, [id]: { status: 'off', account: '', projects: 0 } }
-    notify(`${title} отключён`, 'success')
-  } catch (error) {
-    notify(apiErrorMessage(error), 'error')
-  }
-}
-
-async function loadIntegrations() {
-  try {
-    const rows = await crmFetch<{ service: string; status: string; config?: { account?: string; projectsCount?: number } }[]>('/api/integrations', { credentials: 'include' })
-    const next = structuredClone(INT_DEFAULT)
-    for (const r of rows) {
-      const key = ENUM_TO_SERVICE[r.service]
-      if (!key) continue
-      next[key] = {
-        status: r.status === 'CONNECTED' ? 'connected' : r.status === 'ERROR' ? 'expired' : 'off',
-        account: r.config?.account ?? '',
-        projects: Number(r.config?.projectsCount ?? 0)
-      }
-    }
-    integrations.value = next
-  } catch { /* ignore */ }
-}
-
 onMounted(() => {
-  void loadIntegrations()
   void loadBilling()
 })
 
@@ -160,6 +121,8 @@ interface BillingCurrent {
   projectsUsed: number
   maxProjects: number | null
   membersUsed: number
+  membersReserved: number
+  membersAvailable: number | null
   maxMembers: number | null
   invoices: { id: string; amount: number; status: string; description: string; paidAt: string | null; createdAt: string }[]
 }
@@ -258,36 +221,17 @@ async function loadBilling() {
       </div>
     </div>
 
-    <!-- ИНТЕГРАЦИИ -->
+    <form v-if="tab === 'general' && can('company.delete') && companyLoaded && company.name" class="rounded-2xl bg-white shadow-card p-4 lg:p-6 space-y-3" @submit.prevent="archiveCompany">
+      <h3 class="text-sm font-semibold">Архивирование компании</h3>
+      <p class="text-sm text-zinc-600">Рабочие данные и адрес кабинета сохранятся. Сотрудники потеряют доступ к кабинету.</p>
+      <UiField label="Введите название компании для подтверждения"><UInput v-model="archiveName" autocomplete="off" /></UiField>
+      <UButton type="submit" color="red" variant="outline" :loading="archiving" :disabled="archiveName.trim() !== company.name.trim()">Архивировать компанию</UButton>
+    </form>
+
     <div v-show="tab === 'integrations'" class="space-y-6">
-      <div class="mb-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <p class="text-sm text-zinc-500">Подключите аккаунты, чтобы метрики приходили в проекты и отчёты автоматически. Без интеграций можно вести факт вручную.</p>
-        <AccessGate :allowed="intOk" :tip="TIP_SYSTEM">
-          <UButton class="shrink-0 self-start sm:self-auto" :disabled="!intOk" :data-deny-tip="TIP_SYSTEM" @click="wizardOpen = true">+ Подключить сервис</UButton>
-        </AccessGate>
-      </div>
-
+      <p class="text-sm text-zinc-500">Подключение внешних аккаунтов пока недоступно. Фактические показатели можно вносить в проектах вручную.</p>
       <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-        <SettingsIntegrationCard
-          v-for="c in CARDS"
-          :id="c.id"
-          :key="c.id"
-          :title="c.title"
-          :sub="c.sub"
-          :logo="SERVICES[c.id].logo"
-          :tone="SERVICES[c.id].tone"
-          :auth="SERVICES[c.id].auth"
-          :allowed="intOk && hasRole(c.roles)"
-          :tip="c.tip"
-          @connect="connect"
-          @disconnect="disconnect"
-        />
-      </div>
-
-      <div class="bg-white rounded-2xl border border-dashed border-zinc-300 p-4 lg:p-5">
-        <div class="text-xs text-zinc-500">
-          После подключения аккаунтов вы сможете привязывать счётчики и домены к конкретным проектам — в разделе «Источники» внутри каждого проекта. Если интеграция отключена, проекты автоматически переходят на ручной ввод факта.
-        </div>
+        <SettingsIntegrationCard v-for="c in CARDS" :key="c.id" :title="c.title" :sub="c.sub" :logo="c.logo" :tone="c.tone" />
       </div>
     </div>
 
@@ -326,7 +270,14 @@ async function loadBilling() {
           <p class="text-sm text-zinc-600">{{ billing.expiresAt ? 'Окончание периода ' + fmtDate(billing.expiresAt) : 'Без срока окончания' }}</p>
           <dl class="grid gap-4 sm:grid-cols-2 text-sm">
             <div><dt class="text-zinc-500">Активные проекты</dt><dd class="font-medium">{{ usage(billing.projectsUsed, billing.maxProjects) }}</dd></div>
-            <div><dt class="text-zinc-500">Активные сотрудники</dt><dd class="font-medium">{{ usage(billing.membersUsed, billing.maxMembers) }}</dd></div>
+            <div>
+              <dt class="text-zinc-500">Места сотрудников</dt>
+              <dd class="font-medium">{{ usage(billing.membersUsed + billing.membersReserved, billing.maxMembers) }}</dd>
+              <dd class="text-zinc-500">
+                Активных {{ billing.membersUsed }} · по приглашениям {{ billing.membersReserved }}
+                <template v-if="billing.membersAvailable !== null"> · свободно {{ billing.membersAvailable }}</template>
+              </dd>
+            </div>
           </dl>
         </section>
         <section class="rounded-2xl border border-zinc-100 bg-white p-6 space-y-3">
@@ -342,7 +293,5 @@ async function loadBilling() {
       </template>
     </div>
 
-    <ModalsIntegration v-model="wizardOpen" />
-    <ModalsIntegrationOauth v-model="oauthOpen" :service="oauthService" />
   </PageRegistry>
 </template>

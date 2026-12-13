@@ -1,8 +1,8 @@
-import { Body, Controller, Get, Param, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { AuthPayload } from '../auth/auth.types';
 import { WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
 import { AnalyticsService } from './analytics.service';
-import { ImportQueriesDto, UpdateSourceDto } from './dto';
+import { ImportQueriesDto, ReadMetricProviderDto, UpdateSourceDto } from './dto';
 
 @Controller()
 @UseGuards(WorkspaceAuthGuard)
@@ -27,6 +27,14 @@ export class AnalyticsController {
   @Get('api/projects/:id/source')
   getSource(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
     return this.analytics.getSource(req.user, id);
+  }
+
+  @Post('api/projects/:id/analytics/resources/:resourceId/measurements')
+  readProvider(
+    @Req() req: { user: AuthPayload }, @Param('id') id: string,
+    @Param('resourceId', new ParseUUIDPipe()) resourceId: string, @Body() input: ReadMetricProviderDto,
+  ) {
+    return this.analytics.readProvider(req.user, id, resourceId, input);
   }
 
   @Put('api/projects/:id/source')

@@ -1,60 +1,102 @@
 <script setup lang="ts">
-// Окно «Создать событие» (#event-modal в calendar.html): напоминание или событие на дату.
+import { CALENDAR_KINDS, MANUAL_KINDS, localDateTime, type CalendarChoice, type CalendarEvent } from '~/types/calendar'
+
 const props = defineProps<{
-  modelValue: boolean
-  /** data-prefill-date дня календаря, 'YYYY-MM-DD'. */
-  date?: string
+  event: CalendarEvent | null
+  date: string
+  projects: CalendarChoice[]
+  clients: CalendarChoice[]
+  employees: CalendarChoice[]
 }>()
-const emit = defineEmits<{
-  'update:modelValue': [value: boolean]
-  created: [event: { kind: string; title: string; date: string; time: string; project: string }]
-}>()
+const open = defineModel<boolean>({ default: false })
+const emit = defineEmits<{ saved: [] }>()
+const { confirm } = useConfirm()
+const saving = ref(false)
+const error = ref('')
+const draft = reactive({
+  title: '', description: '', kind: 'MEETING', startsAt: '', durationMin: 30, remindAt: '',
+  relation: '', projectId: '', clientId: '', participantIds: [] as string[]
+})
+const kinds = MANUAL_KINDS.map(value => ({ value, label: CALENDAR_KINDS[value] }))
+const options = (rows: CalendarChoice[]) => [{ value: '', label: 'Выберите' }, ...rows.map(row => ({ value: row.id, label: row.name }))]
 
-const notify = useNotify()
-
-const open = computed({
-  get: () => props.modelValue,
-  set: v => emit('update:modelValue', v)
+watch(open, visible => {
+  if (!visible) return
+  const event = props.event
+  Object.assign(draft, {
+    title: event?.title ?? '', description: event?.description ?? '', kind: event?.kind ?? 'MEETING',
+    startsAt: event ? localDateTime(event.startsAt) : props.date + 'T09:00',
+    durationMin: event?.durationMin ?? 30, remindAt: event?.remindAt ? localDateTime(event.remindAt) : '',
+    relation: event?.projectId ? 'project' : event?.clientId ? 'client' : '',
+    projectId: event?.projectId ?? '', clientId: event?.clientId ?? '', participantIds: [...(event?.participantIds ?? [])]
+  })
+  error.value = ''
 })
 
-const KINDS = [{ value: 'reminder', label: 'Напоминание' }, { value: 'event', label: 'Событие' }]
-const PROJECT_OPTIONS = [{ value: '', label: '— Без проекта —' }, ...['Холод', 'Ремонт+', 'Стройтех', 'МедЛайф'].map(v => ({ value: v, label: v }))]
-const REMIND_OPTIONS = ['За 15 минут', 'За 1 час', 'За 3 часа', 'За день']
+async function save() {
+  if (saving.value) return
+  saving.value = true
+  error.value = ''
+  try {
+    const event = props.event
+    await crmFetch(event ? '/api/calendar/events/' + event.id : '/api/calendar/events', {
+      method: event ? 'PUT' : 'POST',
+      body: {
+        title: draft.title.trim(), description: draft.description, kind: draft.kind,
+        startsAt: new Date(draft.startsAt).toISOString(), durationMin: Number(draft.durationMin),
+        remindAt: draft.remindAt ? new Date(draft.remindAt).toISOString() : undefined,
+        projectId: draft.relation === 'project' ? draft.projectId : undefined,
+        clientId: draft.relation === 'client' ? draft.clientId : undefined,
+        participantIds: draft.participantIds
+      }
+    })
+    open.value = false
+    emit('saved')
+  } catch (failure) { error.value = apiErrorMessage(failure) }
+  finally { saving.value = false }
+}
 
-const blank = () => ({ kind: 'reminder', title: '', date: props.date || '2025-06-15', time: '15:00', project: '', remind: 'За 1 час', text: '' })
-const form = ref(blank())
-watch(open, v => { if (v) form.value = blank() })
-
-function submit() {
-  const f = form.value
-  const kind = KINDS.find(k => k.value === f.kind)?.label ?? 'Событие'
-  const date = f.date.split('-').reverse().join('.')
-  emit('created', { kind: f.kind, title: f.title.trim(), date: f.date, time: f.time, project: f.project })
-  open.value = false
-  notify(`${kind} «${f.title.trim()}» — ${date}`)
+async function cancelEvent() {
+  if (!props.event || saving.value) return
+  if (!await confirm({ title: 'Отменить событие?', ok: 'Отменить событие', toast: false })) return
+  saving.value = true
+  error.value = ''
+  try {
+    await crmFetch('/api/calendar/events/' + props.event.id, { method: 'DELETE' })
+    open.value = false
+    emit('saved')
+  } catch (failure) { error.value = apiErrorMessage(failure) }
+  finally { saving.value = false }
 }
 </script>
 
 <template>
-  <UiSheet v-model="open" title="Создать событие" submit="Создать" manual @submit="submit">
-    <UiField label="Тип">
-      <UiSegmented v-model="form.kind" :options="KINDS" size="md" aria-label="Тип" />
-    </UiField>
-    <UiField label="Название">
-      <UInput v-model="form.title" required placeholder="Например: Проверить отчёт по МедЛайф" />
-    </UiField>
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-      <UiField label="Дата"><UInput v-model="form.date" type="date" required /></UiField>
-      <UiField label="Время"><UInput v-model="form.time" type="time" /></UiField>
-    </div>
-    <UiField label="Проект" opt="опционально">
-      <USelect v-model="form.project" :options="PROJECT_OPTIONS" />
-    </UiField>
-    <UiField label="Напомнить заранее">
-      <USelect v-model="form.remind" :options="REMIND_OPTIONS" />
-    </UiField>
-    <UiField label="Описание" opt="опционально">
-      <UTextarea v-model="form.text" :rows="2" resize placeholder="Детали события" />
-    </UiField>
-  </UiSheet>
+  <UModal v-model="open">
+    <form class="max-h-[85dvh] space-y-4 overflow-y-auto p-5" @submit.prevent="save">
+      <h2 class="text-lg font-semibold">{{ event ? 'Редактировать событие' : 'Новое событие' }}</h2>
+      <UiField label="Название"><UInput v-model="draft.title" required maxlength="200" /></UiField>
+      <UiField label="Описание"><UTextarea v-model="draft.description" :rows="2" maxlength="4000" /></UiField>
+      <UiField label="Тип события"><USelect v-model="draft.kind" required :options="kinds" /></UiField>
+      <div class="grid gap-3 sm:grid-cols-2">
+        <UiField label="Дата и время"><UInput v-model="draft.startsAt" type="datetime-local" required /></UiField>
+        <UiField label="Длительность в минутах"><UInput v-model="draft.durationMin" type="number" required :min="1" :max="1440" /></UiField>
+      </div>
+      <UiField label="Напомнить в"><UInput v-model="draft.remindAt" type="datetime-local" :max="draft.startsAt" /></UiField>
+      <UiField label="Связь"><USelect v-model="draft.relation" :options="[{ value: '', label: 'Без связи' }, { value: 'project', label: 'Проект' }, { value: 'client', label: 'Клиент' }]" /></UiField>
+      <UiField v-if="draft.relation === 'project'" label="Проект"><USelect v-model="draft.projectId" required :options="options(projects)" /></UiField>
+      <UiField v-if="draft.relation === 'client'" label="Клиент"><USelect v-model="draft.clientId" required :options="options(clients)" /></UiField>
+      <UiField label="Участники">
+        <select v-model="draft.participantIds" multiple size="4" aria-label="Участники события"
+          class="w-full rounded-lg border border-zinc-300 bg-white p-2 text-sm">
+          <option v-for="person in employees" :key="person.id" :value="person.id">{{ person.name }}</option>
+        </select>
+      </UiField>
+      <p v-if="error" role="alert" class="text-sm text-red-700">{{ error }}</p>
+      <div class="flex flex-wrap justify-end gap-2">
+        <UButton v-if="event" color="red" variant="soft" :disabled="saving" @click="cancelEvent">Отменить событие</UButton>
+        <UButton color="white" :disabled="saving" @click="open = false">Закрыть</UButton>
+        <UButton type="submit" :loading="saving">Сохранить</UButton>
+      </div>
+    </form>
+  </UModal>
 </template>

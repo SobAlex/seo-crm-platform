@@ -11,9 +11,6 @@ const props = withDefaults(defineProps<{
   embedded?: boolean
 }>(), { draftHours: 0, loggedHours: undefined, embedded: false })
 
-const { can } = useRole()
-const inLimit = ref(true)
-
 const people = computed(() => {
   const map: Record<string, number> = {}
   props.messages.forEach(c => { if (c.hours && c.author) map[c.author] = (map[c.author] || 0) + c.hours })
@@ -65,18 +62,5 @@ const warn = computed(() => props.estimate > 0 && !over.value && pct.value >= 80
         <span class="tabular-nums text-zinc-900 font-medium">{{ fmtH(p.hours) }}</span>
       </li>
     </ul>
-    <label class="mt-3.5 pt-3 border-t border-zinc-100 flex items-center gap-2 text-xs text-zinc-600" :class="can('time.approve') ? 'cursor-pointer' : 'cursor-not-allowed'">
-      <AccessGate :allowed="can('time.approve')" tip="Лимит часов задаёт сотрудник компании">
-        <input
-          v-model="inLimit"
-          type="checkbox"
-          :disabled="!can('time.approve')"
-          data-deny-tip="Лимит часов задаёт сотрудник компании"
-          class="w-4 h-4 rounded border-zinc-300 disabled:opacity-50"
-        >
-      </AccessGate>
-      Входит в лимит часов проекта
-    </label>
-    <p class="mt-1.5 text-[11px] text-zinc-400">Время списывается в комментарии — поле «Время» под редактором</p>
   </component>
 </template>

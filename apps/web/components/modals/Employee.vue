@@ -10,7 +10,7 @@ export interface EmployeeModalMember {
   role: string
   department: string
   hourlyRate: number | null
-  monthlyHoursQuota: number
+  monthlyHoursQuota: number | null
   projects: { id: string; name: string }[]
   spentHours: number
   clientId?: string | null
@@ -61,13 +61,13 @@ const p = computed(() => props.member ?? {
   accessState: 'inactive' as const,
   department: 'SEO',
   hourlyRate: null,
-  monthlyHoursQuota: 160,
+  monthlyHoursQuota: null,
   projects: [],
   spentHours: 0
 })
 
 const initials = computed(() => p.value.name.split(' ').map(s => s[0]).join('').toUpperCase())
-const cap = computed(() => p.value.monthlyHoursQuota || 160)
+const cap = computed(() => p.value.monthlyHoursQuota ?? 0)
 const barWidth = computed(() => Math.min(100, Math.round((p.value.spentHours / cap.value) * 100)) + '%')
 const isOwnerSeat = computed(() => p.value.role === 'owner')
 const canEdit = computed(() => {
@@ -79,7 +79,7 @@ const canManageAccess = computed(() => isRole(p.value.role) && can('users.deacti
 
 const ROLE_TIP = 'Только владелец компании может менять роли сотрудников'
 
-const form = ref({ role: '' as Role | '', dept: 'SEO', week: '40', rate: '', clientId: '' })
+const form = ref({ role: '' as Role | '', dept: 'SEO', quota: '', rate: '', clientId: '' })
 const saving = ref(false)
 watch(open, v => {
   if (!v || !props.member) return
@@ -87,7 +87,7 @@ watch(open, v => {
   form.value = {
     role: isRole(m.role) ? m.role : '',
     dept: m.department === 'Менеджеры' ? 'Аккаунтинг' : (m.department || 'SEO'),
-    week: String(Math.max(1, Math.round((m.monthlyHoursQuota || 160) / 4))),
+    quota: m.monthlyHoursQuota === null ? '' : String(m.monthlyHoursQuota),
     rate: m.hourlyRate != null ? String(m.hourlyRate) : '',
     clientId: m.clientId ?? ''
   }
@@ -108,7 +108,7 @@ async function submit() {
   if (!props.member || saving.value || !canEdit.value) return
   saving.value = true
   try {
-    const quota = Math.max(4, (Number(form.value.week) || 40) * 4)
+    const quota = form.value.quota.trim() === '' ? null : Number(form.value.quota)
     const body: Record<string, unknown> = { department: form.value.dept }
     if (!isOwnerSeat.value && form.value.role !== 'owner' && canChange.value) {
       body.role = form.value.role
@@ -164,8 +164,8 @@ async function changeAccess(state: EmployeeModalMember['accessState']) {
       </div>
     </div>
     <div class="rounded-2xl bg-canvas p-4">
-      <div class="flex items-center justify-between gap-3 text-xs"><span class="text-zinc-500">Загрузка в работе</span><span class="font-medium tabular-nums">{{ p.spentHours }} / {{ cap }} ч</span></div>
-      <div class="mt-2 h-1.5 rounded-full bg-white overflow-hidden" role="progressbar" aria-label="Загрузка за месяц">
+      <div class="flex items-center justify-between gap-3 text-xs"><span class="text-zinc-500">Загрузка в работе</span><span class="font-medium tabular-nums">{{ p.spentHours }} ч<template v-if="p.monthlyHoursQuota !== null"> / {{ cap }} ч</template></span></div>
+      <div v-if="cap > 0" class="mt-2 h-1.5 rounded-full bg-white overflow-hidden" role="progressbar" aria-label="Загрузка за месяц">
         <div class="h-full rounded-full" :class="p.spentHours > cap ? 'bg-red-500' : 'bg-emerald-500'" :style="{ width: barWidth }" />
       </div>
       <div v-if="can('finance.cost.view')" class="mt-2 text-xs text-zinc-500">Ставка <span class="font-medium text-zinc-900 tabular-nums">{{ p.hourlyRate != null ? p.hourlyRate.toLocaleString('ru-RU') + ' ₽/ч' : '—' }}</span></div>
@@ -185,7 +185,7 @@ async function changeAccess(state: EmployeeModalMember['accessState']) {
     </UiField>
     <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
       <UiField label="Отдел"><USelect v-model="form.dept" :options="DEPT_OPTIONS" :disabled="!canEdit" /></UiField>
-      <UiField v-if="can('finance.cost.view') && p.role !== 'client'" label="Часов в неделю" req><UInput v-model="form.week" type="number" min="1" max="60" required /></UiField>
+      <UiField v-if="can('finance.cost.view') && p.role !== 'client'" label="Норма часов в месяц"><UInput v-model="form.quota" type="number" min="0" max="744" /></UiField>
       <UiField v-if="can('finance.cost.view') && p.role !== 'client'" label="Ставка, ₽/ч"><UInput v-model="form.rate" type="number" min="0" step="100" /></UiField>
     </div>
     <UiField label="Проекты">

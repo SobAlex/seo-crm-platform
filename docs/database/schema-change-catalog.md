@@ -525,3 +525,40 @@
 - `ProjectIntegrationResource.ProjectIntegrationResource_companyId_connectionId_fkey` — `companyId, connectionId`.
 - `ProjectIntegrationResource.ProjectIntegrationResource_companyId_projectId_fkey` — `companyId, projectId`.
 - `AnalysisRun.AnalysisRun_companyId_projectId_fkey` — `companyId, projectId`.
+
+## Дополнения этапа 7
+
+- Миграция `20261213040000_bind_workspace_file_scope` добавляет к `WorkspaceFile` область привязки и метаданные. Однозначные исторические ссылки сопоставляются, остальные записи сохраняются без привязки. [SQL](../../apps/api/prisma/migrations/20261213040000_bind_workspace_file_scope/migration.sql)
+- Миграция `20261213043000_allow_independent_project_team_roles` включает проектную роль в ключ уникальности назначения. Ограничение основного ответственного действует отдельно для PM и SEO_LEAD. Исторические назначения сохраняются. Отметка основного переносится только для однозначной роли. [SQL](../../apps/api/prisma/migrations/20261213043000_allow_independent_project_team_roles/migration.sql)
+- Миграция `20261213050000_author_task_time_and_reconcile_totals` сохраняет прежний итог при расхождении с записями времени, закрепляет вычисление фактических часов и добавляет атрибуцию. [SQL](../../apps/api/prisma/migrations/20261213050000_author_task_time_and_reconcile_totals/migration.sql)
+- Миграция `20261213051000_project_budget_and_expenses` добавляет условия бюджетного месяца, журнал расходов и область доступа к вложениям расходов. [SQL](../../apps/api/prisma/migrations/20261213051000_project_budget_and_expenses/migration.sql)
+- Миграция `20261213052000_key_generated_plan_tasks` добавляет устойчивый ключ работы в календарном месяце. Старые строки сохраняются с прежними связями. [SQL](../../apps/api/prisma/migrations/20261213052000_key_generated_plan_tasks/migration.sql)
+- Миграции `20261213052500_set_roadmap_workflow` и `20261213052700_archive_brief_templates` добавляют выбор процесса для новых задач карты и возможность архивирования шаблона брифа. [Процесс](../../apps/api/prisma/migrations/20261213052500_set_roadmap_workflow/migration.sql) · [Шаблон](../../apps/api/prisma/migrations/20261213052700_archive_brief_templates/migration.sql)
+- Миграция `20261213053000_key_search_queries` добавляет нормализованный ключ фразы и дату архива. При совпадении ключей исходный экземпляр выбирается по дате создания и ID. Прочие строки и их измерения сохраняются в архиве. [SQL](../../apps/api/prisma/migrations/20261213053000_key_search_queries/migration.sql)
+- Миграция `20261213053500_preserve_metric_measurements` сохраняет автоматические измерения с привязкой к запуску и переносит известные ручные поля старых фактов. [SQL](../../apps/api/prisma/migrations/20261213053500_preserve_metric_measurements/migration.sql)
+
+## Дополнение ТЗ №5
+
+В поставке этапа 7 содержится 19 последовательных миграций поверх 21 миграции этапа 6. Физический каталог пустого replay и восстановленной тестовой базы совпал после применения 40 миграций. Проверки дополняют Prisma diff и сверяют реальные ограничения, индексы и триггеры. [Отчёт](../implementation/stage-7-verification-report.md)
+
+| Миграция | Назначение и физические ограничения |
+| --- | --- |
+| [20261213040000](../../apps/api/prisma/migrations/20261213040000_bind_workspace_file_scope/migration.sql) | Реестр вложений с областью рабочего объекта и однозначное историческое сопоставление. |
+| [20261213043000](../../apps/api/prisma/migrations/20261213043000_allow_independent_project_team_roles/migration.sql) | Независимые назначения одного сотрудника и частичная уникальность основного исполнителя функции. |
+| [20261213050000](../../apps/api/prisma/migrations/20261213050000_author_task_time_and_reconcile_totals/migration.sql) | Автор внесения времени, ключ повторной команды и согласование прежнего итога с журналом. |
+| [20261213051000](../../apps/api/prisma/migrations/20261213051000_project_budget_and_expenses/migration.sql) | Период бюджета, составные связи проекта и задачи, журнал расходов, источники и проверки суммы. |
+| [20261213052000](../../apps/api/prisma/migrations/20261213052000_key_generated_plan_tasks/migration.sql) | Ключ источника добавленной задачи и уникальность рабочей строки плана. |
+| [20261213052500](../../apps/api/prisma/migrations/20261213052500_set_roadmap_workflow/migration.sql) | Процесс по умолчанию карты и принадлежность рабочей компании. |
+| [20261213052700](../../apps/api/prisma/migrations/20261213052700_archive_brief_templates/migration.sql) | Жизненный цикл шаблонов брифов. |
+| [20261213053000](../../apps/api/prisma/migrations/20261213053000_key_search_queries/migration.sql) | Нормализованный business key фразы, архив исторических дублей, перенос признаков и сохранение измерений. |
+| [20261213053500](../../apps/api/prisma/migrations/20261213053500_preserve_metric_measurements/migration.sql) | Состояние ручных полей, сохранение наблюдений источника и производная месячная проекция. |
+| [20261213054000](../../apps/api/prisma/migrations/20261213054000_publish_report_versions/migration.sql) | Неизменяемый PDF, ключ доставки, связь с выдаваемой ссылкой и фиксация попытки SMTP. |
+| [20261213054500](../../apps/api/prisma/migrations/20261213054500_address_client_approvals/migration.sql) | Адресат согласования, связанная задача, контроль состояния, редакция и история. |
+| [20261213055000](../../apps/api/prisma/migrations/20261213055000_version_briefs_and_track_delivery/migration.sql) | Версии брифа, контроль публичной ссылки, история почтовых попыток. |
+| [20261213055500](../../apps/api/prisma/migrations/20261213055500_share_selected_portal_documents/migration.sql) | Явная выдача отдельных документов клиентскому порталу. |
+| [20261213055700](../../apps/api/prisma/migrations/20261213055700_scope_report_portal_audience/migration.sql) | Привязка опубликованной версии к карточке клиента. |
+| [20261213060000](../../apps/api/prisma/migrations/20261213060000_track_record_lifecycle/migration.sql) | Архив и корзина рабочих моделей, сохранение статуса архивированного проекта и адреса компании. |
+| [20261213061000](../../apps/api/prisma/migrations/20261213061000_scope_and_keep_chat_history/migration.sql) | Уникальность канонической пары в компании, идемпотентность сообщения, удаление с атрибуцией. |
+| [20261213061500](../../apps/api/prisma/migrations/20261213061500_connect_work_calendar_and_notifications/migration.sql) | Срок отчёта, создатель и отмена календарного события, ключ повторной обработки уведомления. |
+| [20261213062000](../../apps/api/prisma/migrations/20261213062000_record_client_report_response/migration.sql) | Отдельная неизменяемая реакция на версию, внешний ключ и причина отклонения. |
+| [20261213063000](../../apps/api/prisma/migrations/20261213063000_preserve_task_plan_origin/migration.sql) | Восстановление месяца по существующей ссылке, неизменяемость даты постановки и первого плана. При старом конфликте ключа генерации исходный ключ сохраняется у первой задачи, остальным назначаются отдельные ключи с исходным суффиксом. Все рабочие строки и связи сохраняются. |

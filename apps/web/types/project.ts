@@ -33,7 +33,7 @@ export interface ProjectMonthlyKpiResponse {
   traffic: ProjectMonthlyKpiMetric
   leads: ProjectMonthlyKpiMetric
   top10: ProjectMonthlyKpiMetric
-  tasks: { done: number; total: number; pct: number | null }
+  tasks: { done: number; total: number; planned: number; pct: number | null }
   hours: { spent: number; limit: number | null; pct: number | null }
 }
 
@@ -44,17 +44,7 @@ export interface FactSaved {
   values: Record<MetricKey, number>
 }
 
-export interface SourceConnected {
-  type: 'metrika' | 'webmaster' | 'gsc' | 'callibri'
-  name: string
-  id: string
-  account: string
-}
 
-export interface TeamPerson {
-  id: string
-  name: string
-}
 
 export interface TeamMember {
   id: string

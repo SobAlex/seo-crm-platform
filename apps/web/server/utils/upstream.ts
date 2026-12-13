@@ -1,4 +1,5 @@
-import { createError, getRequestIP, type H3Event } from 'h3'
+import { createError, getRequestHeader, getRequestIP, sendStream, setResponseHeader, type H3Event } from 'h3'
+import { resolveRateSource } from './rate-source'
 
 export function apiOrigin() {
   return useRuntimeConfig().apiBase
@@ -10,7 +11,8 @@ export function bffHeaders(event: H3Event): HeadersInit {
   const headers: Record<string, string> = {
     'x-crm-bff': secret,
     'x-crm-host': requestHost(event),
-    'x-crm-rate-source': getRequestIP(event, { xForwardedFor: false }) || 'local'
+    'x-crm-rate-source': resolveRateSource(getRequestIP(event, { xForwardedFor: false }),
+      getRequestHeader(event, 'x-crm-client-ip'), process.env.CRM_TRUSTED_PROXY_IPS)
   }
   const session = readSessionCookie(event)
   if (session) headers['x-crm-session'] = session
@@ -43,4 +45,16 @@ export async function upstream<T>(path: string, options: Parameters<typeof $fetc
       : 'Не удалось выполнить запрос'
     throw createError({ statusCode, data: { message: detail } })
   }
+}
+
+export async function upstreamPdf(event: H3Event, path: string) {
+  const response = await fetch(upstreamUrl(path), { headers: bffHeaders(event), redirect: 'error' })
+  if (!response.ok || !response.body) throw createError({ statusCode: response.status })
+  setResponseHeader(event, 'Content-Type', 'application/pdf')
+  setResponseHeader(event, 'Content-Disposition', 'attachment; filename="seo-report.pdf"')
+  setResponseHeader(event, 'Cache-Control', 'private, no-store')
+  setResponseHeader(event, 'Referrer-Policy', 'no-referrer')
+  setResponseHeader(event, 'X-Robots-Tag', 'noindex, nofollow, noarchive')
+  setResponseHeader(event, 'X-Content-Type-Options', 'nosniff')
+  return sendStream(event, response.body)
 }

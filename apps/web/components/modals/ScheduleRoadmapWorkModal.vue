@@ -6,6 +6,7 @@ export interface ScheduleRoadmapTarget {
   title: string
   stageTitle: string
   hours: number
+  suggestedAssigneeId?: string
 }
 
 const open = defineModel<boolean>({ required: true })
@@ -43,7 +44,8 @@ watch(open, (isOpen) => {
   if (!isOpen || !props.item) return
   const currentKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
   planMonth.value = props.defaultMonth || currentKey
-  assigneeId.value = ''
+  const suggested = props.item.suggestedAssigneeId
+  assigneeId.value = suggested && props.members.some(member => member.userId === suggested) ? suggested : ''
   plannedHours.value = String(props.item.hours ?? 0)
 })
 

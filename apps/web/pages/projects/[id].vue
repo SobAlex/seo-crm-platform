@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // project.html → Сетка 2 (Split): шапка проекта, KPI, динамика, табы «Дорожная карта / План месяца / Отчёты / Источники», сайдбар команды и финансов.
-import type { MetricKey, ProjectMetrics, ProjectMonthlyKpiResponse, ProjectMonthlyMetricRow, SourceConnected, TeamPerson } from '~/types/project'
+import type { MetricKey, ProjectMetrics, ProjectMonthlyKpiResponse, ProjectMonthlyMetricRow } from '~/types/project'
 import type { PlanTemplateOption } from '~/components/modals/LoadMonthPlanModal.vue'
 import type { ScheduleRoadmapTarget } from '~/components/modals/ScheduleRoadmapWorkModal.vue'
 import { MONTHS_SHORT } from '~/constants/directory'
@@ -27,6 +27,11 @@ interface ApiTask {
   roadmapStageTitle: string | null
   roadmapItemId: string | null
   monthlyPlanId: string | null
+  originMonth: string
+  isCarryover?: boolean
+  plannedInPeriod?: boolean
+  completedInPeriod?: boolean
+  periodActualHours?: number
   assigneeId: string | null
   assigneeName: string | null
   assigneeInitials: string | null
@@ -38,6 +43,7 @@ interface ApiStageItem {
   sourceTemplateItemId?: string | null
   title: string
   hours: number
+  sortOrder: number
   role?: string
   tasks?: {
     id: string
@@ -54,6 +60,7 @@ interface ApiStage {
   title: string
   monthIndex: number
   periodMonth: string
+  sortOrder: number
   items: ApiStageItem[]
 }
 
@@ -66,7 +73,10 @@ interface ApiMonthlyPlan {
 }
 
 interface ApiMember {
+  id: string
   userId: string
+  isPrimary: boolean
+  isActive: boolean
   name: string
   initials: string
   email: string
@@ -101,6 +111,8 @@ interface ApiProjectResponse {
     ratePerHour: number | null
   } | null
   client: { id: string; name: string } | null
+  pmId: string | null
+  seoId: string | null
   members: ApiMember[]
   roadmapStages: ApiStage[]
   monthlyPlans: ApiMonthlyPlan[]
@@ -120,8 +132,8 @@ const loaded = ref(false)
 const liveTasks = ref<ApiTask[]>([])
 const roadmapStages = ref<ApiStage[]>([])
 const planTemplates = ref<PlanTemplateOption[]>([])
+const activePlans = ref<ApiMonthlyPlan[]>([])
 const projectReports = ref<ApiReport[]>([])
-const hoursLimit = ref<number | null>(null)
 const spentHoursTotal = ref(0)
 const finances = ref<ApiProjectResponse['finances']>(null)
 
@@ -139,7 +151,7 @@ const projectKey = computed(() => {
 
 /* ---------- KPI ---------- */
 const nowDate = new Date()
-const currentYearMonth = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}`
+const currentYearMonth = nowDate.toISOString().slice(0, 7)
 
 /** Переключатель №1: месяц для 5 верхних KPI-карточек (полностью независим от плана месяца и графика). */
 const kpiMonth = ref(currentYearMonth)
@@ -330,7 +342,7 @@ async function loadKpi(targetMonth = kpiMonth.value) {
         } else {
           const pct = data.tasks.pct ?? 0
           const theme = getKpiPlanColor(pct, data.tasks.total)
-          card.note = `${pct}% плана`
+          card.note = `В исходном плане: ${data.tasks.planned}`
           card.tone = theme.text
           card.bar = theme.bar
           card.style = `width: ${Math.min(pct, 100)}%`
@@ -379,30 +391,32 @@ async function onMetricsSaved() {
 }
 
 watch(kpiMonth, (targetMonth) => {
-  if (projectKey.value && loaded.value) loadKpi(targetMonth)
+  if (projectKey.value && loaded.value) {
+    void loadKpi(targetMonth)
+    void loadVisibility(targetMonth)
+  }
 })
+
+async function loadVisibility(month: string) {
+  try {
+    const dashboard = await crmFetch<DashboardPayload>(`/api/projects/${projectKey.value}/analytics/dashboard?month=${month}`)
+    if (kpiMonth.value === month) visibilityTop10.value = dashboard.visibilityTop10
+  } catch {
+    if (kpiMonth.value === month) visibilityTop10.value = null
+  }
+}
 
 async function loadAnalytics() {
   const id = projectKey.value
-  const [dashboard, marker, source] = await Promise.allSettled([
-    crmFetch<DashboardPayload>(`/api/projects/${id}/analytics/dashboard`, { credentials: 'include' }),
-    crmFetch<{ visibilityTop10: number | null; items: MarkerItem[] }>(`/api/projects/${id}/analytics/marker-queries`, { credentials: 'include' }),
-    crmFetch<{ metrikaCounter: string | null; goalIds: string[] }>(`/api/projects/${id}/source`, { credentials: 'include' })
+  const [marker, source] = await Promise.allSettled([
+    crmFetch<{ items: MarkerItem[] }>(`/api/projects/${id}/analytics/marker-queries`),
+    crmFetch<{ metrikaCounter: string | null; goalIds: string[] }>(`/api/projects/${id}/source`),
+    loadVisibility(kpiMonth.value)
   ])
-  if (dashboard.status === 'fulfilled') visibilityTop10.value = dashboard.value.visibilityTop10
-  if (marker.status === 'fulfilled') {
-    markers.value = marker.value.items
-    if (marker.value.items.length && !queriesText.value) {
-      queriesText.value = marker.value.items.map(i => i.targetUrl ? `${i.query}; ${i.targetUrl}` : i.query).join('\n')
-    }
-    if (dashboard.status !== 'fulfilled') visibilityTop10.value = marker.value.visibilityTop10
-  }
+  if (marker.status === 'fulfilled') markers.value = marker.value.items
   if (source.status === 'fulfilled') {
     sourceForm.metrikaCounter = source.value.metrikaCounter ?? ''
     sourceForm.goalIds = source.value.goalIds.join(', ')
-    seoRows.value = source.value.metrikaCounter
-      ? [{ metric: 'Трафик', source: `Метрика · счётчик ${source.value.metrikaCounter}`, value: '—', updated: 'из базы' }]
-      : []
   }
 }
 
@@ -417,9 +431,6 @@ async function saveSource() {
     })
     sourceForm.metrikaCounter = saved.metrikaCounter ?? ''
     sourceForm.goalIds = saved.goalIds.join(', ')
-    seoRows.value = saved.metrikaCounter
-      ? [{ metric: 'Трафик', source: `Метрика · счётчик ${saved.metrikaCounter}`, value: '—', updated: 'только что' }]
-      : []
     notify('Параметры источника сохранены')
     await loadAnalytics()
   } catch (error: unknown) {
@@ -430,14 +441,16 @@ async function saveSource() {
 }
 
 async function saveQueries() {
+  if (!await confirm({ title: 'Заменить список поисковых фраз?', text: 'Фразы вне списка будут архивированы вместе с сохранённой историей позиций.', ok: 'Импортировать' })) return
   queriesSaving.value = true
   try {
-    const result = await crmFetch<{ imported: number }>(`/api/projects/${projectKey.value}/queries/import`, {
+    const result = await crmFetch<{ imported: number; archived: number }>(`/api/projects/${projectKey.value}/queries/import`, {
       method: 'POST',
       body: { rawText: queriesText.value },
       credentials: 'include'
     })
-    notify(`Список запросов сохранён: ${result.imported}`)
+    notify(`Активных фраз ${result.imported} · архивировано ${result.archived}`)
+    queriesText.value = ''
     await loadAnalytics()
   } catch (error: unknown) {
     notify(apiErrorMessage(error), 'error')
@@ -450,12 +463,13 @@ const PROJECT_ROLE_LABEL: Record<ApiProjectRole, string> = {
   SEO_LEAD: 'Рук. SEO',
   PM: 'Менеджер',
   EXECUTOR: 'SEO-специалист',
-  GUEST: 'Подрядчик'
+  GUEST: 'Гость'
 }
 
 interface TeamViewRow {
   id: string
   userId: string
+  isActive: boolean
   name: string
   initials: string
   note: string
@@ -467,6 +481,10 @@ interface TeamViewRow {
 }
 
 const team = ref<TeamViewRow[]>([])
+const teamForTask = computed(() => [...new Map(team.value.filter(member => member.isActive)
+  .map(member => [member.userId, member])).values()])
+const teamRevision = ref(0)
+const responsibleUsers = ref({ pm: '', seo: '' })
 
 async function loadProject() {
   if (!projectKey.value) return
@@ -479,8 +497,9 @@ async function loadProject() {
     clientId.value = row.client?.id ?? null
     projectStart.value = row.startDate ? new Date(row.startDate).toLocaleDateString('ru-RU') : '—'
     liveTasks.value = row.tasks ?? []
-    monthScopedTasks.value = null
+    projectRevision.value++
     roadmapStages.value = row.roadmapStages ?? []
+    activePlans.value = row.monthlyPlans ?? []
     planTemplates.value = row.planTemplates?.length
       ? row.planTemplates
       : (row.monthlyPlans ?? []).map((mp, idx) => ({
@@ -496,18 +515,20 @@ async function loadProject() {
           }))
         }))
     projectReports.value = row.reports ?? []
-    hoursLimit.value = row.hoursLimit ?? null
+    responsibleUsers.value = { pm: row.pmId ?? '', seo: row.seoId ?? '' }
     spentHoursTotal.value = row.spentHoursTotal ?? 0
     finances.value = row.finances ?? null
 
+    teamRevision.value += 1
     team.value = (row.members ?? []).map(m => {
       const label = PROJECT_ROLE_LABEL[m.projectRole] ?? m.projectRole
       return {
-        id: m.userId,
+        id: m.id,
         userId: m.userId,
+        isActive: m.isActive,
         name: m.name,
         initials: m.initials,
-        note: m.email,
+        note: [m.email, m.isPrimary ? 'Ответственный' : '', m.isActive ? '' : 'Доступ отключён'].filter(Boolean).join(' · '),
         role: label,
         projectRole: m.projectRole,
         tone: ROLE_TONE[label] ?? 'bg-zinc-100 text-zinc-700',
@@ -532,7 +553,9 @@ const tab = ref('roadmap')
 const tabOptions = computed(() => [
   { value: 'roadmap', label: 'Дорожная карта' },
   { value: 'month', label: 'План месяца' },
+  { value: 'approvals', label: 'Согласования' },
   { value: 'reports', label: 'Отчёты', disabled: !canAny('report.view', 'portal.view'), tip: TIP_TEAM },
+  { value: 'budget', label: 'Бюджет и расходы', disabled: !can('finance.hours.view'), tip: TIP_TEAM },
   { value: 'sources', label: 'Источники', disabled: hasRole(['contractor']), tip: DENY_TIP }
 ])
 
@@ -555,6 +578,7 @@ const roadmapDirs = computed(() => {
         stageTitle: stage.title,
         title: item.title || 'Работа',
         hours: Number(item.hours) || 0,
+        suggestedAssigneeId: item.role === 'seo' || item.role === 'pm' ? responsibleUsers.value[item.role] : '',
         inPlan: linkedTasks.length > 0,
         primaryTaskId: linkedTasks[0]?.id ?? null,
         tasks: linkedTasks
@@ -583,42 +607,36 @@ const TASK_STATUS_STYLE: Record<string, Status> = {
 }
 
 const selectedPlanMonth = ref(currentYearMonth)
-const monthScopedTasks = ref<ApiTask[] | null>(null)
+const projectRevision = ref(0)
+const monthScopedTasks = ref<ApiTask[]>([])
+const monthLoading = ref(false)
+const monthError = ref('')
 
-watch(selectedPlanMonth, async (targetMonth) => {
-  monthScopedTasks.value = null
-  if (!projectKey.value || !loaded.value) return
+watch([selectedPlanMonth, projectKey, projectRevision, tab], async ([targetMonth, key, revision, activeTab], _, onCleanup) => {
+  if (!key || !revision || activeTab !== 'month') return
+  let current = true
+  onCleanup(() => { current = false })
+  monthScopedTasks.value = []
+  monthLoading.value = true
+  monthError.value = ''
   try {
-    const rows = await crmFetch<ApiTask[]>(`/api/projects/${projectKey.value}/tasks`, {
+    const rows = await crmFetch<ApiTask[]>(`/api/projects/${key}/tasks`, {
       query: { planMonth: targetMonth },
       credentials: 'include'
     })
-    if (selectedPlanMonth.value === targetMonth) {
-      monthScopedTasks.value = rows
-    }
-  } catch { /* фолбэк на liveTasks */ }
-})
+    if (current) monthScopedTasks.value = rows
+  } catch (error) {
+    if (current) monthError.value = apiErrorMessage(error)
+  } finally {
+    if (current) monthLoading.value = false
+  }
+}, { immediate: true })
 
-const monthRawTasks = computed(() =>
-  monthScopedTasks.value ?? liveTasks.value.filter(t => t.planMonth === selectedPlanMonth.value)
-)
-
-const monthSpentHours = computed(() => {
-  const raw = monthRawTasks.value.reduce((sum, t) => sum + (Number(t.actualHours) || 0), 0)
-  return Math.round(raw * 100) / 100
-})
-
-const projectHoursLimit = computed(() => {
-  if (hoursLimit.value != null && hoursLimit.value > 0) return hoursLimit.value
-  const budget = finances.value?.budgetMonthly
-  const rate = finances.value?.ratePerHour
-  return budget && rate && rate > 0 ? Math.round(budget / rate) : null
-})
-
+const projectTime = computed(() => kpis.value.find(card => card.label === 'Часы'))
 const monthTaskCounts = computed<Record<string, number>>(() => {
   const counts: Record<string, number> = {}
   for (const t of liveTasks.value) {
-    if (t.planMonth) counts[t.planMonth] = (counts[t.planMonth] ?? 0) + 1
+    if (t.monthlyPlanId && t.planMonth) counts[t.planMonth] = (counts[t.planMonth] ?? 0) + 1
   }
   return counts
 })
@@ -630,7 +648,7 @@ const selectedMonthLabel = computed(() => {
 
 const monthTitle = computed(() => 'Задачи на ' + (MONTH_NAMES_GEN[Number(selectedPlanMonth.value.split('-')[1]) - 1] ?? selectedPlanMonth.value))
 const monthTasks = computed(() => {
-  return monthRawTasks.value.map(t => ({
+  return monthScopedTasks.value.map(t => ({
     id: t.id,
     title: t.title,
     direction: t.roadmapStageTitle ?? undefined,
@@ -639,59 +657,19 @@ const monthTasks = computed(() => {
       : { id: '', name: 'Не назначен', initials: '—' },
     status: TASK_STATUS_STYLE[t.status] ?? TASK_STATUS_STYLE.PLANNED!,
     due: shortDate(t.deadline),
-    plannedHours: t.plannedHours
+    periodActualHours: t.periodActualHours ?? 0,
+    periodLabel: t.isCarryover ? `Переходящая · с ${formatMetricMonthLabel(t.originMonth, false)}`
+      : !t.monthlyPlanId ? 'Вне плана' : !t.plannedInPeriod ? `План · ${formatMetricMonthLabel(t.originMonth, false)}` : '',
   }))
 })
 const monthSub = computed(() => {
-  const rows = monthRawTasks.value
-  const n = rows.length
-  if (!n) return 'На этот месяц задачи ещё не запланированы'
-  const review = rows.filter(t => t.status === 'ON_REVIEW').length
-  const wait = rows.filter(t => t.status === 'WAITING_CLIENT').length
-  const done = rows.filter(t => t.status === 'DONE').length
-  return `${n} ${plural(n, ['задача', 'задачи', 'задач'])} · ${done} принято${review ? ` · ${review} на проверке` : ''}${wait ? ` · ${wait} ждут клиента` : ''}`
+  const rows = monthScopedTasks.value
+  if (!rows.length) return ''
+  const planned = rows.filter(task => task.plannedInPeriod).length
+  const carried = rows.filter(task => task.isCarryover).length
+  const completed = rows.filter(task => task.completedInPeriod).length
+  return `В плане ${planned} · переходящих ${carried} · всего в месяце ${rows.length} · завершено в месяце ${completed}`
 })
-
-/* ---------- Источники ---------- */
-type IntStatus = 'connected' | 'expired' | 'off'
-const integrations = ref<Record<'yandex' | 'google' | 'callibri', IntStatus>>({ yandex: 'off', google: 'off', callibri: 'off' })
-async function readIntegrations() {
-  try {
-    const rows = await crmFetch<{ service: string; status: string }[]>('/api/integrations', { credentials: 'include' })
-    const map = new Map(rows.map(r => [r.service, r.status]))
-    integrations.value = {
-      yandex: map.get('YANDEX_METRIKA') === 'CONNECTED' ? 'connected' : 'off',
-      google: map.get('GOOGLE_SEARCH_CONSOLE') === 'CONNECTED' ? 'connected' : 'off',
-      callibri: map.get('CALLIBRI') === 'CONNECTED' ? 'connected' : 'off'
-    }
-  } catch { /* ignore */ }
-}
-onMounted(readIntegrations)
-const yandexOn = computed(() => integrations.value.yandex === 'connected')
-const callibriOn = computed(() => integrations.value.callibri === 'connected')
-const gscSource = computed(() => integrations.value.google === 'connected' ? `GSC · ${projectSite.value}` : 'GSC · не подключён')
-
-interface SourceRow { metric: string; source: string; value: string; updated: string; loading?: boolean; isNew?: boolean; gsc?: boolean; callibri?: boolean; synced?: boolean }
-const seoRows = ref<SourceRow[]>([])
-const clientRows = ref<SourceRow[]>([])
-const SOURCE_METRIC: Record<SourceConnected['type'], string> = { metrika: 'Трафик и цели', webmaster: 'Позиции и индексация', gsc: 'Показы и клики', callibri: 'Звонки и заявки' }
-function onSource(s: SourceConnected) {
-  const rows = s.type === 'callibri' ? clientRows : seoRows
-  rows.value.push({ metric: SOURCE_METRIC[s.type], source: `${s.name} · ${s.id}`, value: '', updated: 'только что', loading: true, isNew: true })
-}
-
-const syncing = ref(false)
-const lastExport = ref('сегодня в 04:15')
-function sync() {
-  if (syncing.value) return
-  syncing.value = true
-  setTimeout(() => {
-    syncing.value = false
-    seoRows.value.forEach(r => { if (r.synced) r.updated = 'только что' })
-    lastExport.value = 'только что'
-    notify('Данные за май успешно обновлены из Яндекс.Метрики')
-  }, 900)
-}
 
 /* ---------- Команда ---------- */
 const teamAddOpen = ref(false)
@@ -717,10 +695,10 @@ function openRole(m: TeamViewRow) {
 }
 async function onRoleSaved(projectRole: ApiProjectRole) {
   if (!roleMember.value) return
-  const targetUserId = roleMember.value.userId
+  const assignmentId = roleMember.value.id
   roleMember.value = null
   try {
-    await crmFetch(`/api/projects/${projectKey.value}/members/${targetUserId}`, {
+    await crmFetch(`/api/projects/${projectKey.value}/members/${assignmentId}`, {
       method: 'PATCH',
       credentials: 'include',
       body: { projectRole }
@@ -734,55 +712,22 @@ async function onRoleSaved(projectRole: ApiProjectRole) {
 
 async function removeMember(m: TeamViewRow) {
   if (!(await confirm({
-    title: 'Удалить сотрудника из команды проекта?',
-    text: 'Сотрудник потеряет доступ к задачам и отчётам этого проекта.'
+    title: 'Снять проектное назначение сотрудника?',
+    text: 'Доступ к проекту сохранится, если у сотрудника есть другое подходящее назначение.'
   }))) return
   try {
-    await crmFetch(`/api/projects/${projectKey.value}/members/${m.userId}`, {
+    await crmFetch(`/api/projects/${projectKey.value}/members/${m.id}`, {
       method: 'DELETE',
       credentials: 'include'
     })
-    team.value = team.value.filter(x => x.userId !== m.userId)
-    notify('Сотрудник удалён из команды проекта', 'success')
+    notify('Проектное назначение снято', 'success')
+    await loadProject()
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
   }
-}
-
-const transferOpen = ref(false)
-async function onTransferred({ person }: { person: TeamPerson }) {
-  await onTeamAdded({ userId: person.id, projectRole: 'SEO_LEAD' })
 }
 
 /* ---------- Действия проекта ---------- */
-async function archive() {
-  if (!(await confirm({
-    title: 'Отправить проект в архив?',
-    text: 'Проект уйдёт из активных. Задачи, отчёты и часы сохранятся — вернуть можно из архива.',
-    ok: 'В архив'
-  }))) return
-  try {
-    await crmFetch(`/api/projects/${projectKey.value}/archive`, { method: 'POST', credentials: 'include' })
-    projectStatus.value = 'ARCHIVED'
-    notify('Проект отправлен в архив', 'success')
-  } catch (error) {
-    notify(apiErrorMessage(error), 'error')
-  }
-}
-async function remove() {
-  if (!(await confirm({
-    title: `Удалить проект «${projectTitle.value}»?`,
-    text: 'Удалятся дорожная карта, планы месяцев, задачи и отчёты проекта. Действие нельзя отменить.'
-  }))) return
-  try {
-    await crmFetch(`/api/projects/${projectKey.value}`, { method: 'DELETE', credentials: 'include' })
-    notify('Проект удалён', 'success')
-    await navigateTo('/projects')
-  } catch (error) {
-    notify(apiErrorMessage(error), 'error')
-  }
-}
-
 const editOpen = ref(false)
 async function onUpdated(p: { title?: string; site?: string; kpis: MetricKey[] }) {
   if (p.title) projectTitle.value = p.title
@@ -790,7 +735,6 @@ async function onUpdated(p: { title?: string; site?: string; kpis: MetricKey[] }
   if (p.kpis[0]) metric.value = p.kpis[0]
   await loadProject()
 }
-const sourceOpen = ref(false)
 const loadPlanOpen = ref(false)
 const workOpen = ref(false)
 const scheduleOpen = ref(false)
@@ -816,6 +760,7 @@ async function onWorkCreated() {
 }
 
 const REPORT_STATUS: Record<string, { label: string; cls: string; dot: string }> = {
+  PUBLISHED: { label: 'Опубликован', cls: 'bg-emerald-50 text-emerald-700', dot: 'bg-emerald-600' },
   DRAFT: { label: 'Черновик', cls: 'bg-zinc-100 text-zinc-700', dot: 'bg-zinc-500' },
   ON_REVIEW: { label: 'На проверке', cls: 'bg-amber-50 text-amber-700', dot: 'bg-amber-600' },
   SENT: { label: 'Отправлен', cls: 'bg-emerald-50 text-emerald-700', dot: 'bg-emerald-600' },
@@ -826,9 +771,7 @@ function fmtMoney(v: number | null | undefined, suffix = '₽') {
   return v == null ? '—' : `${v.toLocaleString('ru-RU')} ${suffix}`
 }
 
-const canDelete = computed(() => hasRole(['owner']) && can('project.delete'))
 const canBrief = computed(() => hasRole(['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist']))
-const canSources = computed(() => can('integrations.manage'))
 
 const PILL = 'px-3.5 py-1.5 rounded-full bg-white border border-zinc-200 text-sm font-medium hover:bg-zinc-50 transition disabled:opacity-50 disabled:cursor-not-allowed'
 const TAB_GHOST = 'h-8 lg:h-9 px-3.5 lg:px-4 rounded-full bg-white border border-zinc-200 text-xs font-medium text-zinc-700 hover:bg-zinc-50 transition shrink-0 disabled:opacity-50 disabled:cursor-not-allowed'
@@ -855,7 +798,6 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
         <h2 class="text-2xl lg:text-3xl font-semibold tracking-tight">{{ projectTitle }}</h2>
         <p class="text-sm text-zinc-500 mt-1">{{ projectSite }} · Старт {{ projectStart }}<span v-if="projectStatus === 'ARCHIVED'" class="ml-2 text-amber-700 font-medium">· В архиве</span></p>
         <div class="flex flex-wrap gap-2 mt-3">
-          <NuxtLink to="/audit" class="px-3.5 py-1.5 rounded-full bg-white border border-zinc-200 text-sm font-medium hover:bg-zinc-50 transition">ИИ-аудит</NuxtLink>
           <AccessGate :allowed="canBrief" :tip="TIP_TEAM">
             <NuxtLink
               :to="clientId ? `/brief?client=${clientId}` : '/brief'"
@@ -872,20 +814,8 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
             <button type="button" :disabled="!can('project.update')" :class="PILL" @click="factOpen = true">Внести факт за месяц</button>
           </AccessGate>
           <AccessGate :allowed="can('project.assign_team')" :tip="TIP_TEAM">
-            <button type="button" :disabled="!can('project.assign_team')" :class="PILL" @click="transferOpen = true">Передать проект</button>
           </AccessGate>
-          <AccessGate :allowed="can('project.archive')" :tip="TIP_TEAM">
-            <button type="button" :disabled="!can('project.archive')" :class="PILL" @click="archive">В архив</button>
-          </AccessGate>
-          <AccessGate :allowed="canDelete" tip="Удаление проекта доступно только владельцу компании">
-            <button
-              type="button"
-              :disabled="!canDelete"
-              data-deny-tip="Удаление проекта доступно только владельцу компании"
-              class="px-3.5 py-1.5 rounded-full bg-white border border-zinc-200 text-sm font-medium text-red-600 hover:bg-red-50 transition disabled:opacity-50 disabled:cursor-not-allowed"
-              @click="remove"
-            >Удалить</button>
-          </AccessGate>
+          <SharedLifecycleActions v-if="projectId && can('project.archive')" kind="project" :record-id="projectId" @changed="navigateTo('/projects')" />
         </div>
       </div>
 
@@ -950,6 +880,8 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
         <UiSegmented v-model="tab" :options="tabOptions" :hash="true" aria-label="Разделы проекта" class="min-w-0" />
         <div class="flex items-center gap-2 shrink-0 ml-auto">
           <div v-if="tab === 'roadmap' || tab === 'month'" class="flex items-center gap-2">
+            <UButton v-if="tab === 'month' && can('task.create')" color="white"
+              :to="{ path: '/tasks/new', query: { project: projectId, planMonth: selectedPlanMonth } }">Добавить задачу</UButton>
             <AccessGate :allowed="can('project.update')" :tip="TIP_TEAM">
               <button type="button" :disabled="!can('project.update')" :class="TAB_GHOST" @click="loadPlanOpen = true">Загрузить план</button>
             </AccessGate>
@@ -962,14 +894,22 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
               <UButton to="/reports" :disabled="!can('report.draft')" class="shrink-0">+ Отчёт</UButton>
             </AccessGate>
           </div>
-          <div v-else-if="tab === 'sources'" class="flex items-center gap-2">
-            <AccessGate :allowed="canSources" :tip="TIP_SYSTEM">
-              <UButton :disabled="!canSources" class="shrink-0" @click="sourceOpen = true">+ Источник</UButton>
-            </AccessGate>
-          </div>
         </div>
       </div>
     </template>
+
+    <ProjectPlanningControls
+      v-if="projectId && (tab === 'roadmap' || tab === 'month')"
+      :key="tab"
+      :project-id="projectKey"
+      :mode="tab"
+      :month="selectedPlanMonth"
+      :stages="roadmapStages"
+      :active-plan="activePlans.find(plan => plan.periodMonth.slice(0, 7) === selectedPlanMonth)?.name ?? null"
+      :active-plan-id="activePlans.find(plan => plan.periodMonth.slice(0, 7) === selectedPlanMonth)?.id ?? null"
+      :free-tasks="liveTasks.filter(task => !task.monthlyPlanId)"
+      @changed="loadProject"
+    />
 
     <!-- ДОРОЖНАЯ КАРТА -->
     <div v-if="tab === 'roadmap'" class="space-y-6">
@@ -1014,7 +954,7 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
                     v-else
                     type="button"
                     class="text-xs font-medium text-zinc-600 hover:text-zinc-900 transition whitespace-nowrap"
-                    @click="openScheduleItem({ id: it.id, title: it.title, stageTitle: it.stageTitle, hours: it.hours })"
+                    @click="openScheduleItem({ id: it.id, title: it.title, stageTitle: it.stageTitle, hours: it.hours, suggestedAssigneeId: it.suggestedAssigneeId })"
                   >+ Запланировать</button>
                 </div>
               </li>
@@ -1035,8 +975,13 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
           <UiMonthNav v-model="selectedPlanMonth" />
         </div>
 
-        <div v-if="loaded && !monthTasks.length" class="border-t border-zinc-100 px-4 lg:px-6 py-10 text-center">
-          <div class="text-sm font-medium text-zinc-900">На {{ selectedMonthLabel }} задачи ещё не запланированы</div>
+        <p v-if="monthLoading" role="status" class="border-t border-zinc-100 p-4 text-sm text-zinc-500">Загружаем задачи месяца…</p>
+        <div v-else-if="monthError" class="border-t border-zinc-100 p-4 space-y-2">
+          <p role="alert" class="text-sm text-red-700">{{ monthError }}</p>
+          <UButton size="xs" color="white" @click="projectRevision++">Повторить</UButton>
+        </div>
+        <div v-else-if="loaded && !monthTasks.length" class="border-t border-zinc-100 px-4 lg:px-6 py-10 text-center">
+          <div class="text-sm font-medium text-zinc-900">На {{ selectedMonthLabel }} задач нет</div>
           <div class="text-xs text-zinc-500 mt-1">Загрузите готовый план из шаблона в правом верхнем углу или запланируйте отдельные работы из дорожной карты</div>
         </div>
         <div v-else class="overflow-x-auto border-t border-zinc-100">
@@ -1054,8 +999,9 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
                 <td class="md:px-4 lg:px-6 md:py-3 lg:py-4 col-span-2 md:col-span-1">
                   <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <NuxtLink :to="`/tasks/${t.id}`" class="text-base font-medium hover:underline">{{ t.title }}</NuxtLink>
+                    <SharedStatusBadge v-if="t.periodLabel" :label="t.periodLabel" tone="zinc" />
                   </div>
-                  <div v-if="t.direction" class="text-xs text-zinc-500 mt-0.5">{{ t.direction }}</div>
+                  <div class="text-xs text-zinc-500 mt-0.5">{{ [t.direction, `${t.periodActualHours} ч за месяц`].filter(Boolean).join(' · ') }}</div>
                 </td>
                 <td data-label="Исполнитель" :class="TD">
                   <div class="flex items-center gap-2">
@@ -1075,6 +1021,7 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
     </div>
 
     <!-- ОТЧЁТЫ -->
+    <ProjectBudgetPanel v-else-if="tab === 'budget'" :project-id="projectKey" :default-month="kpiMonth" />
     <div v-else-if="tab === 'reports'" class="space-y-6">
       <section class="bg-white rounded-2xl shadow-card overflow-hidden">
         <div class="px-4 lg:px-6 py-4">
@@ -1127,9 +1074,9 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
         <UButton :loading="queriesSaving" :disabled="queriesSaving" @click="saveQueries">Сохранить список запросов</UButton>
       </section>
 
-      <div v-if="!yandexOn" class="rounded-2xl border border-amber-200 bg-amber-50/70 px-4 py-4 sm:px-5 flex flex-col sm:flex-row sm:items-center gap-3">
+      <div class="rounded-2xl border border-amber-200 bg-amber-50/70 px-4 py-4 sm:px-5 flex flex-col sm:flex-row sm:items-center gap-3">
         <div class="min-w-0 flex-1">
-          <div class="text-sm font-medium text-amber-950">Автоматический сбор данных не настроен</div>
+          <div class="text-sm font-medium text-amber-950">Автоматический сбор данных пока недоступен</div>
           <p class="text-xs text-amber-900/80 mt-1 leading-relaxed">Вы можете вносить фактические показатели вручную в разделе аналитики проекта.</p>
         </div>
         <AccessGate :allowed="can('project.update')" :tip="TIP_TEAM">
@@ -1137,80 +1084,9 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
         </AccessGate>
       </div>
 
-      <section v-if="yandexOn" class="bg-white rounded-2xl shadow-card overflow-hidden">
-        <div class="px-4 lg:px-6 py-4 flex flex-col sm:flex-row sm:items-center gap-3">
-          <div class="flex items-center gap-3 flex-1 min-w-0">
-            <span class="w-2 h-2 rounded-full bg-blue-600 shrink-0" />
-            <div class="min-w-0">
-              <h3 class="text-sm font-semibold tracking-tight">Привязанные счётчики</h3>
-              <p class="text-xs text-zinc-500 mt-0.5">Источники данных проекта «{{ projectTitle }}»</p>
-            </div>
-          </div>
-          <AccessGate :allowed="can('project.sources.link')" :tip="TIP_SYSTEM">
-            <button type="button" :disabled="!can('project.sources.link') || syncing" class="shrink-0 h-9 px-3.5 rounded-full bg-white border border-zinc-200 text-xs font-medium hover:bg-zinc-50 transition inline-flex items-center gap-1.5 disabled:cursor-not-allowed" :class="!can('project.sources.link') && 'opacity-50'" @click="sync">
-              <svg class="w-3.5 h-3.5" :class="syncing && 'animate-spin'" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
-              Синхронизировать данные
-            </button>
-          </AccessGate>
-        </div>
-        <ul class="border-t border-zinc-100 divide-y divide-zinc-100">
-          <li v-if="sourceForm.metrikaCounter" class="px-4 lg:px-6 py-4 flex flex-col sm:flex-row sm:items-center gap-3">
-            <span class="w-10 h-10 rounded-xl bg-red-50 text-red-600 flex items-center justify-center font-bold shrink-0">Я</span>
-            <div class="min-w-0 flex-1">
-              <div class="text-sm font-medium">Яндекс.Метрика</div>
-              <div class="text-xs text-zinc-500 mt-0.5 tabular-nums">ID счётчика <span class="text-zinc-800 font-medium">{{ sourceForm.metrikaCounter }}</span></div>
-            </div>
-            <SharedStatusBadge label="Активен" tone="emerald" />
-          </li>
-          <li v-else class="px-4 lg:px-6 py-8 text-sm text-zinc-500">Счётчики не подключены</li>
-        </ul>
-      </section>
-
-      <section
-        v-for="block in [
-          { key: 'seo', dot: 'bg-blue-600', title: 'SEO-инструменты', sub: 'Метрика, Вебмастер, GSC', rows: seoRows },
-          { key: 'client', dot: 'bg-amber-600', title: 'Клиентские метрики', sub: 'Коллтрекинг и CRM', rows: clientRows }
-        ]"
-        :key="block.key"
-        class="bg-white rounded-2xl shadow-card overflow-hidden"
-      >
-        <div class="px-4 lg:px-6 py-4 flex items-center gap-3">
-          <span class="w-2 h-2 rounded-full shrink-0" :class="block.dot" />
-          <div class="flex-1 min-w-0">
-            <h3 class="text-sm font-semibold tracking-tight">{{ block.title }}</h3>
-            <p class="text-xs text-zinc-500 mt-0.5">{{ block.sub }}</p>
-          </div>
-        </div>
-        <div class="overflow-x-auto border-t border-zinc-100">
-          <table class="w-full block md:table">
-            <thead class="hidden md:table-header-group">
-              <tr class="border-b border-zinc-100">
-                <th class="text-left px-4 lg:px-6" :class="TH">Метрика</th>
-                <th class="text-left px-3" :class="TH">Источник</th>
-                <th class="text-right px-3" :class="TH">Значение</th>
-                <th class="text-right px-4 lg:px-6" :class="TH">Обновлено</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-zinc-100 block md:table-row-group">
-              <template v-for="r in block.rows" :key="r.metric + r.source">
-                <tr v-if="!r.callibri || callibriOn" :class="[ROW, r.isNew && 'bg-accent/5']">
-                  <td class="md:px-4 lg:px-6 md:py-3 lg:py-4 text-sm font-medium col-span-2 md:col-span-1">{{ r.metric }}</td>
-                  <td data-label="Источник" :class="TD" class="text-zinc-500">{{ r.gsc ? gscSource : r.source }}</td>
-                  <td data-label="Значение" :class="TD" class="md:text-right tabular-nums">
-                    <span v-if="r.loading" class="text-xs font-medium text-blue-700">загружается</span>
-                    <template v-else>{{ r.value }}</template>
-                  </td>
-                  <td data-label="Обновлено" :class="TD_END" class="md:text-right text-zinc-500 tabular-nums whitespace-nowrap">{{ r.updated }}</td>
-                </tr>
-              </template>
-            </tbody>
-          </table>
-        </div>
-        <div v-if="block.key === 'client' && !callibriOn" class="px-4 lg:px-6 py-5 text-sm text-zinc-500 border-t border-zinc-100">
-          Callibri не подключён на уровне компании — лиды из звонков можно внести вручную через «Внести факт».
-        </div>
-      </section>
     </div>
+
+    <ProjectApprovalsPanel v-if="projectId && tab === 'approvals'" :project-id="projectId" @changed="loadProject" />
 
     <template #aside>
       <section class="bg-white rounded-2xl shadow-card p-5">
@@ -1222,7 +1098,7 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
         </div>
         <p v-if="loaded && !team.length" class="px-5 py-6 -mx-5 border-t border-zinc-100 text-sm text-zinc-500">Команда пока не назначена</p>
         <ul v-else class="divide-y divide-zinc-100 -mx-5 border-t border-zinc-100">
-          <li v-for="m in team" :key="m.userId" class="px-5 py-3 flex items-center gap-3" :class="m.isNew && 'bg-accent/5'">
+          <li v-for="m in team" :key="m.id" class="px-5 py-3 flex items-center gap-3" :class="m.isNew && 'bg-accent/5'">
             <span class="w-8 h-8 rounded-full text-[10px] font-semibold flex items-center justify-center shrink-0" :class="m.avatar">{{ m.initials }}</span>
             <div class="min-w-0 flex-1"><div class="text-sm font-medium">{{ m.name }}</div><div class="text-xs text-zinc-500">{{ m.note }}</div></div>
             <AccessGate :allowed="can('project.assign_team')" :tip="TIP_SYSTEM">
@@ -1235,6 +1111,7 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
             </AccessGate>
           </li>
         </ul>
+        <ProjectTeamHistory v-if="projectId" :project-id="projectId" :revision="teamRevision" />
       </section>
 
       <section v-if="can('finance.fee.view')" class="bg-white rounded-2xl shadow-card p-5">
@@ -1252,8 +1129,7 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
             <dt class="text-xs text-zinc-500 whitespace-nowrap mb-0.5">Время</dt>
             <dd
               class="text-sm sm:text-base font-semibold tabular-nums whitespace-nowrap"
-              :class="projectHoursLimit != null && monthSpentHours > projectHoursLimit && 'text-red-600'"
-            >{{ projectHoursLimit != null ? `${monthSpentHours} / ${projectHoursLimit} ч` : `${monthSpentHours} ч` }}</dd>
+            >{{ projectTime?.value ?? '—' }} ч</dd>
           </div>
         </dl>
       </section>
@@ -1262,12 +1138,10 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
     <ModalsProjectEdit v-model="editOpen" @updated="onUpdated" />
     <ModalsProjectMetricsPlanModal v-model="metricsPlanOpen" :project-id="projectKey" :project-name="projectTitle" :monthly-metrics="monthlyMetrics" :initial-year="Number(kpiMonth.slice(0, 4))" @saved="onMetricsSaved" />
     <ModalsProjectMetricFactModal v-model="factOpen" :project-id="projectKey" :project-name="projectTitle" :monthly-metrics="monthlyMetrics" :default-month="kpiMonth" @saved="onMetricsSaved" />
-    <ModalsSource v-model="sourceOpen" @connected="onSource" />
-    <ModalsTeamAdd v-model="teamAddOpen" :project="projectTitle" :existing-ids="team.map(t => t.userId)" @added="onTeamAdded" />
+    <ModalsTeamAdd v-model="teamAddOpen" :project="projectTitle" :assignments="team" @added="onTeamAdded" />
     <ModalsTeamRole v-model="teamRoleOpen" :name="roleMember?.name" :current="roleMember?.projectRole" @saved="onRoleSaved" />
-    <ModalsTransfer v-model="transferOpen" @transferred="onTransferred" />
     <ModalsLoadMonthPlanModal v-model="loadPlanOpen" :project-id="projectKey" :plans="planTemplates" :month-task-counts="monthTaskCounts" :default-month="selectedPlanMonth" @applied="onPlanApplied" />
-    <ModalsScheduleRoadmapWorkModal v-model="scheduleOpen" :project-id="projectKey" :item="scheduleTarget" :members="team" :month-task-counts="monthTaskCounts" :default-month="selectedPlanMonth" @scheduled="onItemScheduled" />
-    <ProjectWorkModal v-model="workOpen" :project-id="projectKey" :stages="roadmapStages" :members="team" :month-task-counts="monthTaskCounts" :default-month="selectedPlanMonth" @created="onWorkCreated" />
+    <ModalsScheduleRoadmapWorkModal v-model="scheduleOpen" :project-id="projectKey" :item="scheduleTarget" :members="teamForTask" :month-task-counts="monthTaskCounts" :default-month="selectedPlanMonth" @scheduled="onItemScheduled" />
+    <ProjectWorkModal v-model="workOpen" :project-id="projectKey" :stages="roadmapStages" :members="teamForTask" :month-task-counts="monthTaskCounts" :default-month="selectedPlanMonth" @created="onWorkCreated" />
   </PageSplit>
 </template>

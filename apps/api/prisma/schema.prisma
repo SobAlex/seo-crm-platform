@@ -53,6 +53,7 @@ enum BriefStatus {
   DRAFT
   SENT
   COMPLETED
+  CLOSED
 }
 
 enum ClientStatus {
@@ -100,6 +101,7 @@ enum TaskLifecycleStatus {
 enum ReportStatus {
   DRAFT
   ON_REVIEW
+  PUBLISHED
   SENT
   APPROVED
 }
@@ -125,12 +127,21 @@ enum NotificationType {
   TASK_DONE
   TASK_COMMENT
   REPORT_READY
+  CLIENT_APPROVAL
+  TASK_PARTICIPANTS
+  TASK_DEADLINE
+  TASK_REASSIGNMENT
+  BRIEF_COMPLETED
+  CHAT_MESSAGE
+  CALENDAR_REMINDER
 }
 
 enum ApprovalStatus {
   PENDING
   APPROVED
   REJECTED
+  DRAFT
+  REVOKED
 }
 
 // --- 1. Организация и пользователи ---
@@ -199,7 +210,9 @@ model User {
   assignedTasks      Task[]              @relation("TaskPrimaryAssignee")
   taskAssignments    TaskAssignee[]
   comments           TaskComment[]
-  timeLogs           TaskTimeLog[]
+  timeLogs           TaskTimeLog[] @relation("TaskTimeAuthor")
+  enteredTimeLogs    TaskTimeLog[] @relation("TaskTimeEnteredBy")
+  projectExpenses    ProjectExpense[]
   statusChanges      TaskStatusHistory[]
   notifications      Notification[]
   requestedApprovals ClientApproval[]    @relation("ApprovalRequester")
@@ -235,6 +248,7 @@ model CompanyMember {
   workspaceSessions           WorkspaceSession[]
   workspaceCodes              WorkspaceCode[]
   portalCard                  Client?                   @relation("ClientPortalMembership")
+  receivedApprovals            ClientApproval[]          @relation("ApprovalRecipient")
 
   @@unique([companyId, userId])
   @@index([userId])
@@ -307,6 +321,7 @@ model ProjectType {
 
 model WorkflowCategory {
   id        String @id @default(cuid())
+  archivedAt DateTime?
   companyId String
   name      String
   color     String
@@ -316,6 +331,7 @@ model WorkflowCategory {
   statuses               WorkflowStatus[]
   tasks                  Task[]
   taskScopedCategoryRefs Task[]           @relation("TaskScopedCategory")
+  projectRoadmaps        ProjectRoadmap[]
 
   @@unique([companyId, id])
   @@index([companyId, sortOrder])
@@ -323,6 +339,7 @@ model WorkflowCategory {
 
 model WorkflowStatus {
   id         String  @id @default(cuid())
+  archivedAt DateTime?
   categoryId String
   name       String
   sortOrder  Int     @default(0)
@@ -415,6 +432,7 @@ model BriefTemplate {
   companyId String
   title     String
   createdAt DateTime @default(now())
+  archivedAt DateTime?
 
   company   Company                 @relation(fields: [companyId], references: [id], onDelete: Cascade)
   questions BriefQuestionTemplate[]
@@ -470,6 +488,8 @@ model Client {
   documents               ClientDocument[]
   comments                ClientComment[]
   projectScopedClientRefs Project[]        @relation("ProjectScopedClient")
+  approvals               ClientApproval[]
+  reportPublications      ReportPublication[]
   calendarEvents          CalendarEvent[]
 
   @@unique([companyId, id])
@@ -494,6 +514,7 @@ model ClientComment {
 }
 
 model ClientDocument {
+  portalVisible Boolean @default(false)
   id           String   @id @default(cuid())
   clientId     String
   uploadedById String?
@@ -529,18 +550,29 @@ model ClientContact {
 model ClientBrief {
   id              String      @id @default(cuid())
   archivedAt      DateTime?
+  trashedAt       DateTime?
   clientId        String
   briefTemplateId String?
   status          BriefStatus @default(DRAFT)
   publicToken     String      @unique
   createdAt       DateTime    @default(now())
   completedAt     DateTime?
+  title           String?
+  revision        Int @default(1)
+  priorBriefId    String? @unique
+  linkNonce       String? @db.Uuid
+  linkDigest      String? @unique
+  linkExpiresAt   DateTime?
+  linkRevokedAt   DateTime?
+  controlledLink  Boolean @default(false)
 
   client           Client                 @relation(fields: [clientId], references: [id], onDelete: Restrict)
   briefTemplate    BriefTemplate?         @relation(fields: [briefTemplateId], references: [id], onDelete: SetNull)
   questions        ClientBriefQuestion[]
   answers          BriefAnswer[]
   deliveryAttempts BriefDeliveryAttempt[]
+  priorBrief       ClientBrief? @relation("ClientBriefRevisions", fields: [priorBriefId], references: [id], onDelete: Restrict)
+  nextBrief        ClientBrief? @relation("ClientBriefRevisions")
 
   @@index([clientId])
   @@index([briefTemplateId])
@@ -598,6 +630,7 @@ model Project {
   name              String
   domain            String?
   status            ProjectStatus @default(ACTIVE)
+  statusBeforeArchive ProjectStatus?
   startDate         DateTime?     @db.Date
   monthlyBudget     Decimal?      @db.Decimal(12, 2)
   hourlyRate        Decimal?      @db.Decimal(10, 2)
@@ -631,6 +664,7 @@ model Project {
   reportCompanyProjectRefs         Report[]                     @relation("ReportCompanyProject")
   clientApprovalCompanyProjectRefs ClientApproval[]             @relation("ClientApprovalCompanyProject")
   workingRoadmaps                  ProjectRoadmap[]
+  budgetPeriods                    ProjectBudgetPeriod[]
   metricRevisions                  ProjectMetricRevision[]
   calendarEvents                   CalendarEvent[]
   integrationResources             ProjectIntegrationResource[]
@@ -730,13 +764,14 @@ model ProjectMember {
   projectId   String
   userId      String
   projectRole ProjectRole
+  isPrimary   Boolean     @default(false)
 
   project        Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
   user           User          @relation(fields: [userId], references: [id], onDelete: Cascade)
   companyProject Project       @relation("ProjectMemberCompanyProject", fields: [companyId, projectId], references: [companyId, id], onDelete: NoAction, onUpdate: NoAction, map: "ProjectMemberCompanyProject_fk")
   membership     CompanyMember @relation("ProjectMemberMembership", fields: [companyId, userId], references: [companyId, userId], onDelete: NoAction, onUpdate: NoAction, map: "ProjectMemberMembership_fk")
 
-  @@unique([projectId, userId])
+  @@unique([projectId, userId, projectRole])
   @@index([userId])
   @@index([projectId, projectRole])
   @@index([companyId, userId])
@@ -768,6 +803,7 @@ model ProjectMetricFact {
   acceptedTasksCount Int       @default(0)
   spentHours         Decimal   @default(0) @db.Decimal(8, 2)
   isManualInput      Boolean   @default(true)
+  manualFields       String[]  @default([])
 
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
@@ -858,6 +894,8 @@ model SearchQuery {
   projectId String
   project   Project               @relation(fields: [projectId], references: [id], onDelete: Cascade)
   query     String
+  normalizedKey String?
+  archivedAt DateTime?
   targetUrl String?
   frequency Int?
   isMarker  Boolean               @default(false)
@@ -866,6 +904,7 @@ model SearchQuery {
 
   @@index([projectId])
   @@index([projectId, isMarker])
+  @@unique([projectId, normalizedKey])
 }
 
 model SearchQueryPosition {
@@ -891,17 +930,20 @@ model Task {
   roadmapStageId   String?
   roadmapItemId    String?
   monthlyPlanId    String?
+  planSourceKey    String?
   planMonth        String?
   categoryId       String?
   workflowStatusId String?
   creatorId        String?
+  requestId        String?             @db.Uuid
   assigneeId       String?
   parentTaskId     String?
   title            String
   description      String?             @db.Text
   lifecycleStatus  TaskLifecycleStatus @default(PLANNED)
   plannedHours     Decimal             @default(0) @db.Decimal(8, 2)
-  actualHours      Decimal             @default(0) @db.Decimal(8, 2)
+  actualHours      Decimal             @default(0) @db.Decimal(12, 2)
+  legacyActualHours Decimal?            @db.Decimal(8, 2)
   deadline         DateTime?
   isInReport       Boolean             @default(false)
   reportNote       String?             @db.Text
@@ -942,9 +984,12 @@ model Task {
   reportTaskProjectTaskRefs     ReportTask[]             @relation("ReportTaskProjectTask")
   clientApprovalProjectTaskRefs ClientApproval[]         @relation("ClientApprovalProjectTask")
   participantHistory            TaskParticipantHistory[]
+  projectExpenses               ProjectExpense[]
 
   @@unique([projectId, id])
   @@unique([companyId, id])
+  @@unique([companyId, creatorId, requestId])
+  @@unique([projectId, planMonth, planSourceKey])
   @@index([projectId, lifecycleStatus])
   @@index([projectId, planMonth])
   @@index([roadmapStageId])
@@ -981,6 +1026,7 @@ model TaskComment {
   id           String   @id @default(cuid())
   taskId       String
   authorId     String?
+  requestId    String?  @db.Uuid
   text         String   @db.Text
   isInternal   Boolean  @default(true)
   isReportNote Boolean  @default(false)
@@ -993,22 +1039,27 @@ model TaskComment {
   @@index([taskId, createdAt])
   @@index([authorId])
   @@index([isReportNote])
+  @@unique([taskId, authorId, requestId])
 }
 
 model TaskTimeLog {
   id        String   @id @default(cuid())
   taskId    String
   userId    String?
+  enteredById String?
+  requestId String?  @db.Uuid
   hours     Decimal  @db.Decimal(8, 2)
   comment   String?
   loggedAt  DateTime
   createdAt DateTime @default(now())
 
   task Task  @relation(fields: [taskId], references: [id], onDelete: Restrict)
-  user User? @relation(fields: [userId], references: [id], onDelete: Restrict)
+  user User? @relation("TaskTimeAuthor", fields: [userId], references: [id], onDelete: Restrict)
+  enteredBy User? @relation("TaskTimeEnteredBy", fields: [enteredById], references: [id], onDelete: Restrict)
 
   @@index([taskId, loggedAt])
   @@index([userId])
+  @@unique([taskId, userId, requestId])
 }
 
 model TaskStatusHistory {
@@ -1032,8 +1083,10 @@ model TaskStatusHistory {
 model Report {
   id          String       @id @default(cuid())
   archivedAt  DateTime?
+  trashedAt   DateTime?
   projectId   String
   companyId   String
+  authorId    String?
   periodMonth DateTime     @db.Date
   /// Отчётный месяц, формат «2026-05».
   month       String
@@ -1046,6 +1099,7 @@ model Report {
   sentAt      DateTime?
   sentToEmail String?
   approvedAt  DateTime?
+  dueAt       DateTime? @db.Timestamptz(3)
   createdAt   DateTime     @default(now())
   updatedAt   DateTime     @updatedAt
 
@@ -1086,6 +1140,10 @@ model Notification {
   title     String
   message   String
   link      String?
+  eventKey  String?
+  actorId   String?
+  category  String?
+  objectId  String?
   isRead    Boolean          @default(false)
   createdAt DateTime         @default(now())
 
@@ -1096,6 +1154,7 @@ model Notification {
   @@index([type])
   @@index([companyId, userId, isRead])
   @@index([userId, createdAt])
+  @@unique([companyId, userId, eventKey])
 }
 
 model ClientApproval {
@@ -1103,6 +1162,15 @@ model ClientApproval {
   companyId     String
   projectId     String
   taskId        String?
+  clientId      String?
+  recipientUserId String?
+  priorApprovalId String? @unique
+  version       Int @default(1)
+  materials     Json @default("[]")
+  readyAt       DateTime?
+  readyById     String?
+  sentAt        DateTime?
+  revokedAt     DateTime?
   requestedById String?
   respondedById String?
   title         String
@@ -1121,10 +1189,15 @@ model ClientApproval {
   respondedBy    User?   @relation("ApprovalResponder", fields: [respondedById], references: [id], onDelete: SetNull)
   companyProject Project @relation("ClientApprovalCompanyProject", fields: [companyId, projectId], references: [companyId, id], onDelete: NoAction, onUpdate: NoAction, map: "ClientApprovalCompanyProject_fk")
   projectTask    Task?   @relation("ClientApprovalProjectTask", fields: [projectId, taskId], references: [projectId, id], onDelete: NoAction, onUpdate: NoAction, map: "ClientApprovalProjectTask_fk")
+  previous       ClientApproval? @relation("ApprovalVersions", fields: [priorApprovalId], references: [id], onDelete: Restrict)
+  next           ClientApproval? @relation("ApprovalVersions")
+  targetClient   Client? @relation(fields: [companyId, clientId], references: [companyId, id], onDelete: NoAction, onUpdate: NoAction)
+  recipient      CompanyMember? @relation("ApprovalRecipient", fields: [companyId, recipientUserId], references: [companyId, userId], onDelete: NoAction, onUpdate: NoAction)
 
   @@index([companyId, status])
   @@index([projectId, status])
   @@index([taskId])
+  @@index([companyId, clientId, recipientUserId])
 }
 
 model ActivityLog {
@@ -1165,6 +1238,7 @@ model ChatRoom {
   id          String       @id @default(cuid())
   companyId   String
   type        ChatRoomType @default(DIRECT)
+  directKey   String?
   title       String?
   createdById String?
   createdAt   DateTime     @default(now())
@@ -1176,6 +1250,7 @@ model ChatRoom {
   messages  ChatMessage[]
 
   @@index([companyId, updatedAt])
+  @@unique([companyId, directKey])
 }
 
 model ChatMember {
@@ -1196,6 +1271,9 @@ model ChatMessage {
   id          String   @id @default(cuid())
   roomId      String
   senderId    String?
+  requestId   String? @db.Uuid
+  deletedAt   DateTime?
+  deletedById String?
   text        String   @db.Text
   attachments Json?
   createdAt   DateTime @default(now())
@@ -1205,6 +1283,7 @@ model ChatMessage {
 
   @@index([roomId, createdAt])
   @@index([senderId])
+  @@unique([roomId, senderId, requestId])
 }
 
 enum TaskParticipantRole {
@@ -1238,14 +1317,17 @@ model ProjectRoadmap {
   id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   projectId        String
   sourceTemplateId String?
+  defaultWorkflowId String?
   archivedAt       DateTime?
   trashedAt        DateTime?
   createdAt        DateTime  @default(now())
 
   project Project               @relation(fields: [projectId], references: [id], onDelete: Restrict)
   stages  ProjectRoadmapStage[]
+  defaultWorkflow WorkflowCategory? @relation(fields: [defaultWorkflowId], references: [id], onDelete: SetNull)
 
   @@unique([projectId, id])
+  @@index([defaultWorkflowId])
 }
 
 enum MetricRevisionKind {
@@ -1270,6 +1352,7 @@ model ProjectMetricRevision {
 
 enum DeliveryStatus {
   QUEUED
+  SENDING
   ACCEPTED
   DELIVERED
   FAILED
@@ -1280,6 +1363,11 @@ enum ReportDeliveryChannel {
   PDF
 }
 
+enum ReportClientResponse {
+  APPROVED
+  REJECTED
+}
+
 model ReportPublication {
   id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   reportId    String
@@ -1288,12 +1376,31 @@ model ReportPublication {
   pdfRef      String?
   publishedAt DateTime @default(now())
   publisherId String?
+  audienceClientId String?
 
   report     Report                  @relation(fields: [reportId], references: [id], onDelete: Restrict)
   links      ReportPublicationLink[]
   deliveries ReportDeliveryAttempt[]
+  pdf ReportPublicationPdf?
+  response ReportPublicationResponse?
+  audienceClient Client? @relation(fields: [audienceClientId], references: [id], onDelete: Restrict)
 
   @@unique([reportId, version])
+}
+
+model ReportPublicationResponse {
+  publicationId String @id @db.Uuid
+  status ReportClientResponse
+  comment String?
+  respondedAt DateTime @default(now()) @db.Timestamptz(3)
+  respondedById String
+  publication ReportPublication @relation(fields: [publicationId], references: [id], onDelete: Restrict)
+}
+
+model ReportPublicationPdf {
+  publicationId String @id @db.Uuid
+  bytes         Bytes
+  publication   ReportPublication @relation(fields: [publicationId], references: [id], onDelete: Restrict)
 }
 
 model ReportPublicationLink {
@@ -1305,6 +1412,7 @@ model ReportPublicationLink {
   createdAt     DateTime  @default(now())
 
   publication ReportPublication @relation(fields: [publicationId], references: [id], onDelete: Restrict)
+  deliveries ReportDeliveryAttempt[]
 
   @@index([publicationId])
 }
@@ -1317,12 +1425,17 @@ model ReportDeliveryAttempt {
   status        DeliveryStatus        @default(QUEUED)
   actorId       String?
   queuedAt      DateTime              @default(now())
+  startedAt     DateTime?
   resolvedAt    DateTime?
   failureCode   String?
+  linkId        String?                @db.Uuid
+  requestId     String?                @db.Uuid
 
   publication ReportPublication @relation(fields: [publicationId], references: [id], onDelete: Restrict)
+  link ReportPublicationLink? @relation(fields: [linkId], references: [id], onDelete: Restrict)
 
   @@index([publicationId, queuedAt])
+  @@unique([publicationId, requestId])
 }
 
 model BriefDeliveryAttempt {
@@ -1332,12 +1445,16 @@ model BriefDeliveryAttempt {
   status      DeliveryStatus @default(QUEUED)
   actorId     String?
   queuedAt    DateTime       @default(now())
+  startedAt   DateTime?
   resolvedAt  DateTime?
   failureCode String?
+  requestId   String? @db.Uuid
+  linkNonce   String? @db.Uuid
 
   brief ClientBrief @relation(fields: [briefId], references: [id], onDelete: Restrict)
 
   @@index([briefId, queuedAt])
+  @@unique([briefId, requestId])
 }
 
 enum CalendarEventKind {
@@ -1360,6 +1477,8 @@ model CalendarEvent {
   durationMin Int
   remindAt    DateTime?         @db.Timestamptz(3)
   createdAt   DateTime          @default(now())
+  createdById String?
+  canceledAt  DateTime? @db.Timestamptz(3)
 
   company      Company               @relation(fields: [companyId], references: [id], onDelete: Restrict)
   project      Project?              @relation(fields: [companyId, projectId], references: [companyId, id], onDelete: Restrict, onUpdate: NoAction)
@@ -1523,9 +1642,20 @@ model IntegrationSyncRun {
   failureCode  String?
 
   resource ProjectIntegrationResource @relation(fields: [resourceId], references: [id], onDelete: Restrict)
+  observation ProjectMetricObservation?
 
   @@unique([resourceId, operationKey])
   @@index([resourceId, queuedAt])
+}
+
+model ProjectMetricObservation {
+  runId       String   @id @db.Uuid
+  periodMonth DateTime @db.Date
+  observedAt  DateTime
+  traffic     Int?
+  leads       Int?
+
+  run IntegrationSyncRun @relation(fields: [runId], references: [id], onDelete: Restrict)
 }
 
 enum AnalysisKind {
@@ -1651,14 +1781,82 @@ model AuthRateLimit {
   @@index([windowStart])
 }
 
+enum ProjectExpenseCategory {
+  DEVELOPMENT
+  COPYWRITING
+  PROMOTION
+  SERVICES
+  DESIGN
+  OTHER
+}
+
+enum ProjectExpenseSource {
+  PROJECT_BUDGET
+  CLIENT_SEPARATE
+}
+
+model ProjectBudgetPeriod {
+  companyId   String
+  projectId   String
+  periodMonth DateTime @db.Date
+  budget      Decimal? @db.Decimal(12, 2)
+  hourlyRate  Decimal? @db.Decimal(10, 2)
+  currency    String   @default("RUB") @db.Char(3)
+  createdAt   DateTime @default(now())
+
+  project  Project          @relation(fields: [companyId, projectId], references: [companyId, id], onDelete: Restrict, onUpdate: NoAction)
+  expenses ProjectExpense[]
+
+  @@id([companyId, projectId, periodMonth])
+}
+
+model ProjectExpense {
+  id           String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId    String
+  projectId    String
+  periodMonth  DateTime               @db.Date
+  taskId       String?
+  incurredOn   DateTime               @db.Date
+  category     ProjectExpenseCategory
+  source       ProjectExpenseSource
+  description  String
+  amount       Decimal                @db.Decimal(12, 2)
+  attachment   Json?
+  authorId     String
+  requestId    String?                @db.Uuid
+  voidedAt     DateTime?
+  createdAt    DateTime               @default(now())
+
+  period ProjectBudgetPeriod @relation(fields: [companyId, projectId, periodMonth], references: [companyId, projectId, periodMonth], onDelete: Restrict, onUpdate: NoAction)
+  task   Task?               @relation(fields: [projectId, taskId], references: [projectId, id], onDelete: Restrict, onUpdate: NoAction)
+  author User                @relation(fields: [authorId], references: [id], onDelete: Restrict)
+
+  @@index([companyId, projectId, periodMonth, incurredOn])
+  @@index([projectId, taskId])
+  @@unique([companyId, authorId, requestId])
+}
+
+enum WorkspaceFileScope {
+  TASK
+  CLIENT
+  CHAT
+  EXPENSE
+  APPROVAL
+}
+
 model WorkspaceFile {
-  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  name       String   @unique
-  companyId  String
-  company    Company  @relation(fields: [companyId], references: [id], onDelete: Restrict)
-  uploaderId String?
-  uploader   User?    @relation(fields: [uploaderId], references: [id], onDelete: SetNull)
-  createdAt  DateTime @default(now())
+  id           String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name         String              @unique
+  companyId    String
+  company      Company             @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  uploaderId   String?
+  uploader     User?               @relation(fields: [uploaderId], references: [id], onDelete: SetNull)
+  scopeKind    WorkspaceFileScope?
+  scopeId      String?
+  originalName String?
+  contentType  String?
+  size         Int?
+  createdAt    DateTime            @default(now())
 
   @@index([companyId])
 }

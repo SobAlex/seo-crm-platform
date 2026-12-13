@@ -1,6 +1,17 @@
 import { Injectable, Logger } from '@nestjs/common';
 import nodemailer from 'nodemailer';
 
+export type MailResult = { accepted: true } | { accepted: false; failureCode: string };
+
+interface OutgoingMail {
+  to: string;
+  subject: string;
+  text: string;
+  html: string;
+  logContext: string;
+  attachment?: { filename: string; content: Buffer };
+}
+
 export interface InviteMail {
   inviteUrl: string;
   inviterName: string;
@@ -26,9 +37,7 @@ export class MailService {
       subject: `Приглашение в «${data.companyName}»`,
       text: this.inviteText(data),
       html: this.inviteHtml(data),
-      fallbackUrl: data.inviteUrl,
       logContext: 'приглашение',
-      confidential: true,
     });
   }
 
@@ -37,9 +46,7 @@ export class MailService {
     return this.sendHtmlMail({
       to, subject, text: `${subject}: ${url}`,
       html: this.cardLayout(`<p><a href="${link}">${escapeHtml(subject)}</a></p>`),
-      fallbackUrl: url,
       logContext: 'доступ к аккаунту',
-      confidential: true,
     });
   }
 
@@ -59,12 +66,15 @@ export class MailService {
       subject: title,
       text: `${companyName} отправил отчёт «${title}».\n\nОткрыть: ${reportUrl}`,
       html,
-      fallbackUrl: reportUrl,
       logContext: 'отчёт',
     });
   }
 
   async sendBriefLink(to: string, data: BriefLinkMail): Promise<boolean> {
+    return (await this.deliverBrief(to, data)).accepted;
+  }
+
+  async deliverBrief(to: string, data: BriefLinkMail): Promise<MailResult> {
     const url = escapeHtml(data.briefUrl);
     const html = this.cardLayout(
       `<p style="margin:0 0 12px;font-size:16px;font-weight:600;">${escapeHtml(data.briefTitle)}</p>
@@ -75,67 +85,64 @@ export class MailService {
        </p>
        <p style="margin:0;font-size:12px;line-height:1.5;color:#6b7280;">Если кнопка не открывается, перейдите по ссылке:<br><a href="${url}" style="color:#0071e3;">${url}</a></p>`,
     );
-    return this.sendHtmlMail({
+    return this.transmit({
       to,
       subject: `${data.briefTitle} — ${data.companyName}`,
       text: `Агентство «${data.companyName}» просит заполнить бриф.\n\nЗаполнить бриф: ${data.briefUrl}`,
       html,
-      fallbackUrl: data.briefUrl,
       logContext: 'бриф',
     });
   }
 
-  private async sendHtmlMail(params: {
-    to: string;
-    subject: string;
-    text: string;
-    html: string;
-    fallbackUrl: string;
-    logContext: string;
-    confidential?: boolean;
-  }): Promise<boolean> {
+  async deliverReport(to: string, details: {
+    title: string; companyName: string; url?: string; pdf?: Buffer;
+  }): Promise<MailResult> {
+    const url = details.url ? escapeHtml(details.url) : null;
+    const text = `${details.companyName} · ${details.title}`;
+    return this.transmit({
+      to, subject: details.title, logContext: 'отчёт',
+      text: url ? `${text}\n\nОткрыть отчёт: ${details.url}` : `${text}\n\nОтчёт во вложении.`,
+      html: this.cardLayout(`<p>${escapeHtml(text)}</p>${url ? `<p><a href="${url}">Открыть отчёт</a></p>` : '<p>Отчёт во вложении.</p>'}`),
+      attachment: details.pdf ? { filename: 'seo-report.pdf', content: details.pdf } : undefined,
+    });
+  }
+
+  private async sendHtmlMail(params: OutgoingMail): Promise<boolean> {
+    return (await this.transmit(params)).accepted;
+  }
+
+  private async transmit(params: OutgoingMail): Promise<MailResult> {
     const host = process.env.SMTP_HOST?.trim();
     const user = process.env.SMTP_USER?.trim();
     const isolatedSink = process.env.CRM_DEPLOYMENT === 'isolated-test' &&
       (host === '127.0.0.1' || host === 'localhost' || host === '::1');
     if (!host || (!user && !isolatedSink)) {
       this.logger.warn(`SMTP не настроен (${params.logContext})`);
-      if (!params.confidential) this.devLog(params.to, params.fallbackUrl, params.logContext);
-      return false;
+      return { accepted: false, failureCode: 'SMTP_UNAVAILABLE' };
     }
 
     try {
       const port = Number(process.env.SMTP_PORT) || 465;
       const secure = process.env.SMTP_SECURE === 'true';
       const transporter = nodemailer.createTransport({
-        host,
-        port,
-        secure,
-        auth: user ? { user, pass: process.env.SMTP_PASS ?? '' } : undefined,
-        connectionTimeout: 8000,
-        greetingTimeout: 8000,
-        socketTimeout: 8000,
+        host, port, secure, auth: user ? { user, pass: process.env.SMTP_PASS ?? '' } : undefined,
+        connectionTimeout: 8000, greetingTimeout: 8000, socketTimeout: 8000,
       });
       const from = process.env.SMTP_FROM?.trim() || user || 'crm@example.test';
-      await transporter.sendMail({
-        from,
-        to: params.to,
-        subject: params.subject,
-        text: params.text,
-        html: params.html,
+      const sent = await transporter.sendMail({
+        from, to: params.to, subject: params.subject, text: params.text, html: params.html,
+        attachments: params.attachment ? [{ ...params.attachment, contentType: 'application/pdf' }] : [],
       });
+      if (sent.accepted.length !== 1 || sent.rejected.length) return { accepted: false, failureCode: 'SMTP_REJECTED' };
       this.logger.log(`SMTP принял письмо (${params.logContext})`);
-      return true;
+      return { accepted: true };
     } catch (error) {
-      const code = (error as { code?: string })?.code ?? 'SMTP_ERROR';
-      this.logger.error(`Ошибка SMTP (${params.logContext}): ${code}`);
-      if (!params.confidential) this.devLog(params.to, params.fallbackUrl, params.logContext);
-      return false;
+      const response = (error as { responseCode?: number })?.responseCode;
+      const failureCode = response && Number.isInteger(response) && response >= 400 && response <= 599
+        ? `SMTP_${response}` : 'SMTP_ERROR';
+      this.logger.error(`Ошибка SMTP (${params.logContext}): ${failureCode}`);
+      return { accepted: false, failureCode };
     }
-  }
-
-  private devLog(to: string, url: string, context: string) {
-    console.log(`[MailerDev] (${context}) Отправка на ${to}, ссылка: ${url}`);
   }
 
   private inviteText(data: InviteMail): string {

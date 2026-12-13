@@ -108,6 +108,7 @@ interface ClientDocRow {
   size: number
   mimeType: string
   createdAt: string
+  portalVisible: boolean
 }
 const docs = ref<ClientDocRow[]>([])
 
@@ -198,57 +199,79 @@ function onUpdated(c: ClientUpdated) {
 }
 
 // Бриф клиента из PostgreSQL (ClientBrief).
-const origin = useRequestURL().origin
+const { centralUrl } = useAuth()
 const clientBrief = ref<ClientBriefSummary>({ id: null, status: null, state: 'none', publicToken: null })
 const briefCreating = ref(false)
 const briefSendingEmail = ref(false)
+const briefTemplates = ref<{ id: string; title: string }[]>([])
+const briefTemplateId = ref('')
+const briefRecipient = ref('')
+const briefManualEmail = ref('')
+const briefRequestId = ref('')
+const briefContactOptions = computed(() => [{ label: 'Основной контакт', value: '' },
+  ...contacts.value.filter(contact => !contact.isPrimary && contact.email).map(contact => ({ label: `${contact.name} · ${contact.email}`, value: contact.id })),
+  { label: 'Ввести email вручную', value: 'manual' }
+])
+watch([briefRecipient, briefManualEmail, () => clientBrief.value.id], () => { briefRequestId.value = '' })
+onMounted(async () => {
+  if (can('client.manage')) {
+    try { briefTemplates.value = await crmFetch('/api/templates/briefs') } catch { briefTemplates.value = [] }
+  }
+})
 const primaryContact = computed(() => contacts.value.find(c => c.isPrimary) || contacts.value[0] || null)
 const primaryEmail = computed(() => primaryContact.value?.email?.trim() || '')
 const briefLink = computed(() =>
-  clientBrief.value.publicToken ? `${origin}/brief-form/${clientBrief.value.publicToken}` : ''
+  clientBrief.value.publicToken ? centralUrl(`/brief-form/${clientBrief.value.publicToken}`) : ''
 )
 const briefCompletedLabel = computed(() => {
   if (!clientBrief.value.completedAt) return clientBrief.value.fullDate || clientBrief.value.date || ''
   return fmtDate(clientBrief.value.completedAt, '')
 })
 
+type BriefResult = { id: string; status: NonNullable<ClientBriefSummary['status']>; publicToken: string | null; revision: number }
+
+function setBrief(result: BriefResult) {
+  const state = { DRAFT: 'draft', SENT: 'sent', COMPLETED: 'filled', CLOSED: 'closed' } as const
+  clientBrief.value = { ...result, state: state[result.status] }
+}
+
+async function briefCommand(command: 'send' | 'close' | 'reopen' | 'link/revoke' | 'link/replace') {
+  if (!clientBrief.value.id) return
+  if (command === 'close' && !await confirm({ title: 'Закрыть анкету?', ok: 'Закрыть' })) return
+  if (command === 'link/revoke' && !await confirm({ title: 'Отозвать ссылку на анкету?', ok: 'Отозвать' })) return
+  try {
+    const result = await crmFetch<BriefResult>(`/api/briefs/${clientBrief.value.id}/${command}`, { method: 'POST' })
+    setBrief(result)
+  } catch (error) { notify(apiErrorMessage(error), 'error') }
+}
+
 async function copyBriefLink() {
+  if (!briefLink.value) await briefCommand('send')
   if (!briefLink.value) return
-  try { await navigator.clipboard?.writeText(briefLink.value) } catch { /* ignore */ }
-  if (clientBrief.value.id && clientBrief.value.status === 'DRAFT') {
-    try {
-      await crmFetch(`/api/briefs/${clientBrief.value.id}/send`, { method: 'POST', credentials: 'include' })
-      clientBrief.value.status = 'SENT'
-      clientBrief.value.state = 'sent'
-    } catch { /* ignore */ }
-  }
-  notify('Ссылка на анкету скопирована', 'success')
+  try {
+    await navigator.clipboard.writeText(briefLink.value)
+    notify('Ссылка на анкету скопирована', 'success')
+  } catch { notify('Выделите и скопируйте ссылку в поле анкеты', 'warning') }
 }
 
 async function sendBriefByEmail() {
-  if (!clientBrief.value.id || !can('client.manage')) return
-  if (!primaryEmail.value) {
-    notify('Укажите email основного контакта клиента', 'error')
+  if (!clientBrief.value.id || briefSendingEmail.value) return
+  if (briefRecipient.value === 'manual' && !briefManualEmail.value.trim()) {
+    notify('Укажите email получателя', 'error')
     return
   }
   briefSendingEmail.value = true
+  briefRequestId.value ||= crypto.randomUUID()
   try {
-    const res = await crmFetch<{ status: 'DRAFT' | 'SENT' | 'COMPLETED'; sentToEmail: string }>(
-      `/api/briefs/${clientBrief.value.id}/send-email`,
-      {
-        method: 'POST',
-        credentials: 'include',
-        body: { email: primaryEmail.value }
-      }
-    )
-    clientBrief.value.status = res.status
-    clientBrief.value.state = res.status === 'COMPLETED' ? 'filled' : 'sent'
-    notify('Ссылка на бриф отправлена', 'success')
-  } catch (error) {
-    notify(apiErrorMessage(error), 'error')
-  } finally {
-    briefSendingEmail.value = false
-  }
+    const result = await crmFetch<BriefResult>(`/api/briefs/${clientBrief.value.id}/send-email`, {
+      method: 'POST', body: { requestId: briefRequestId.value,
+        ...(briefRecipient.value === 'manual' ? { email: briefManualEmail.value } : briefRecipient.value ? { contactId: briefRecipient.value } : {}) }
+    })
+    setBrief(result)
+    briefRequestId.value = ''
+    notify('Письмо добавлено в очередь', 'success')
+  } catch (error) { notify(apiErrorMessage(error), 'error') }
+  finally { briefSendingEmail.value = false }
 }
 
 async function createClientBrief() {
@@ -256,22 +279,22 @@ async function createClientBrief() {
   briefCreating.value = true
   try {
     const id = client.value.id || String(route.params.id)
-    const created = await crmFetch<{ id: string; status: 'DRAFT' | 'SENT' | 'COMPLETED'; publicToken: string }>(
-      `/api/briefs/client/${id}`,
-      { method: 'POST', credentials: 'include' }
-    )
-    clientBrief.value = {
-      id: created.id,
-      status: created.status,
-      state: 'sent',
-      publicToken: created.publicToken
-    }
-    notify('Персональный бриф создан из шаблона агентства', 'success')
-  } catch (error) {
-    notify(apiErrorMessage(error), 'error')
-  } finally {
-    briefCreating.value = false
-  }
+    const created = await crmFetch<BriefResult>(`/api/briefs/client/${id}`, {
+      method: 'POST', body: { templateId: briefTemplateId.value || undefined }
+    })
+    setBrief(created)
+    notify('Создана рабочая анкета', 'success')
+  } catch (error) { notify(apiErrorMessage(error), 'error') }
+  finally { briefCreating.value = false }
+}
+
+async function shareDocument(document: ClientDocRow) {
+  const portalVisible = !document.portalVisible
+  if (portalVisible && !await confirm({ title: 'Открыть клиенту доступ к документу?', ok: 'Открыть доступ' })) return
+  try {
+    await crmFetch(`/api/clients/${client.value.id}/documents/${document.id}/visibility`, { method: 'PATCH', body: { portalVisible } })
+    document.portalVisible = portalVisible
+  } catch (error) { notify(apiErrorMessage(error), 'error') }
 }
 
 import type { UploadedFilePayload } from '~/composables/useFileUpload'
@@ -328,6 +351,7 @@ const DOC_ICON = 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01
     </template>
 
     <template #actions>
+      <SharedLifecycleActions v-if="client.id && can('client.manage')" kind="client" :record-id="client.id" @changed="navigateTo('/clients')" />
       <AccessGate :allowed="can('users.invite')" :tip="INVITE_TIP">
         <UButton color="white" class="rounded-full hidden md:inline-flex" :disabled="!can('users.invite')" :data-deny-tip="INVITE_TIP" @click="inviteOpen = true">Пригласить в портал</UButton>
       </AccessGate>
@@ -416,37 +440,32 @@ const DOC_ICON = 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01
           <h3 class="text-sm font-semibold tracking-tight">Бриф клиента</h3>
         </div>
         <div class="px-4 lg:px-6 pb-5 space-y-4 border-t border-zinc-100 pt-4">
-          <div v-if="clientBrief.status === 'COMPLETED' && clientBrief.id" class="space-y-3">
-            <div class="flex items-center justify-between gap-2">
-              <SharedStatusBadge label="Заполнен" tone="emerald" />
-              <span v-if="briefCompletedLabel" class="text-xs text-zinc-500 tabular-nums">{{ briefCompletedLabel }}</span>
+          <div v-if="clientBrief.id" class="space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <SharedStatusBadge :label="{ DRAFT: 'Черновик', SENT: 'Выдан', COMPLETED: 'Заполнен', CLOSED: 'Закрыт' }[clientBrief.status || 'DRAFT']" />
+              <span class="text-xs text-zinc-500">Редакция {{ clientBrief.revision || 1 }}<template v-if="briefCompletedLabel"> · {{ briefCompletedLabel }}</template></span>
             </div>
-            <UButton :to="`/brief/${clientBrief.id}`" color="black" block class="rounded-full">Посмотреть ответы</UButton>
-          </div>
-          <div v-else-if="(clientBrief.status === 'DRAFT' || clientBrief.status === 'SENT') && clientBrief.publicToken" class="space-y-3">
-            <div class="flex items-center justify-between gap-2">
-              <SharedStatusBadge
-                :label="clientBrief.status === 'SENT' ? 'Отправлен' : 'Черновик'"
-                :tone="clientBrief.status === 'SENT' ? 'amber' : 'zinc'"
-              />
-              <NuxtLink :to="`/brief-form/${clientBrief.publicToken}`" target="_blank" class="text-xs text-accent hover:underline">Открыть анкету ↗</NuxtLink>
-            </div>
-            <UInput :model-value="briefLink" readonly aria-label="Ссылка на бриф" input-class="bg-zinc-50 text-zinc-600 font-mono text-xs truncate" />
-            <p v-if="primaryEmail" class="text-[11px] text-zinc-500 truncate">Контакт: {{ primaryEmail }}</p>
-            <div class="grid grid-cols-1 gap-2">
-              <AccessGate :allowed="can('client.manage') && Boolean(primaryEmail)" :tip="primaryEmail ? MANAGE_TIP : 'Укажите email контакта клиента'" block>
-                <UButton color="black" block class="rounded-full" :loading="briefSendingEmail" :disabled="!can('client.manage') || !primaryEmail" @click="sendBriefByEmail">
-                  Отправить на почту
-                </UButton>
-              </AccessGate>
-              <UButton color="white" block class="rounded-full" @click="copyBriefLink">Скопировать ссылку на анкету</UButton>
-            </div>
+            <UButton :to="`/brief/${clientBrief.id}`" color="white" block>Ответы и история</UButton>
+            <template v-if="can('client.manage') && (clientBrief.status === 'DRAFT' || clientBrief.status === 'SENT')">
+              <UInput v-if="briefLink" :model-value="briefLink" readonly aria-label="Ссылка на бриф" />
+              <UiField label="Получатель"><USelect v-model="briefRecipient" :options="briefContactOptions" /></UiField>
+              <UiField v-if="briefRecipient === 'manual'" label="Email"><UInput v-model="briefManualEmail" type="email" /></UiField>
+              <UButton block :loading="briefSendingEmail" @click="sendBriefByEmail">Отправить на почту</UButton>
+              <UButton color="white" block @click="copyBriefLink">{{ briefLink ? 'Скопировать ссылку' : 'Выдать и скопировать ссылку' }}</UButton>
+              <div class="flex flex-wrap gap-2">
+                <UButton v-if="briefLink" color="white" size="xs" @click="briefCommand('link/replace')">Заменить ссылку</UButton>
+                <UButton v-if="briefLink" color="white" size="xs" @click="briefCommand('link/revoke')">Отозвать ссылку</UButton>
+                <UButton color="white" size="xs" @click="briefCommand('close')">Закрыть</UButton>
+              </div>
+            </template>
+            <UButton v-else-if="can('client.manage')" color="white" block @click="briefCommand('reopen')">Открыть новую редакцию</UButton>
           </div>
           <div v-else class="space-y-3">
-            <p class="text-xs text-zinc-500">Персональный бриф ещё не создан для этого клиента.</p>
-            <AccessGate :allowed="can('client.manage')" :tip="MANAGE_TIP" block>
-              <UButton color="white" block class="rounded-full" :loading="briefCreating" :disabled="!can('client.manage')" :data-deny-tip="MANAGE_TIP" @click="createClientBrief">Создать бриф из шаблона</UButton>
-            </AccessGate>
+            <p class="text-xs text-zinc-500">Персональный бриф ещё не создан.</p>
+            <UiField v-if="can('client.manage') && briefTemplates.length" label="Шаблон">
+              <USelect v-model="briefTemplateId" :options="[{ value: '', label: 'Шаблон по умолчанию' }, ...briefTemplates.map(item => ({ value: item.id, label: item.title }))]" />
+            </UiField>
+            <UButton v-if="can('client.manage')" color="white" block :loading="briefCreating" @click="createClientBrief">Создать бриф из шаблона</UButton>
           </div>
         </div>
       </section>
@@ -511,6 +530,7 @@ const DOC_ICON = 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01
             </div>
             <div class="flex items-center gap-2 shrink-0 text-xs text-zinc-400">
               <a :href="d.url" target="_blank" :download="d.originalName" class="hover:text-zinc-900 transition">Скачать</a>
+              <UButton v-if="can('client.manage')" color="white" size="xs" @click="shareDocument(d)">{{ d.portalVisible ? 'Скрыть из портала' : 'Открыть в портале' }}</UButton>
               <button v-if="can('client.manage')" type="button" class="hover:text-red-600 transition" @click="removeDoc(d.id)">Удал.</button>
             </div>
           </li>

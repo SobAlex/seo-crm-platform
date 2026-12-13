@@ -1,7 +1,13 @@
 <script setup lang="ts">
 // Публичная форма заполнения персонального брифа клиента по publicToken.
 definePageMeta({ layout: 'public' })
-useHead({ title: 'Заполнение брифа — SEO Control' })
+useHead({ title: 'Заполнение брифа — SEO Control', meta: [{ name: 'robots', content: 'noindex, nofollow, noarchive' },
+  { name: 'referrer', content: 'no-referrer' }] })
+if (import.meta.server) {
+  useResponseHeader('Cache-Control').value = 'private, no-store'
+  useResponseHeader('Referrer-Policy').value = 'no-referrer'
+  useResponseHeader('X-Robots-Tag').value = 'noindex, nofollow, noarchive'
+}
 
 type BriefFieldType = 'TEXT' | 'CHECKBOX' | 'RADIO'
 

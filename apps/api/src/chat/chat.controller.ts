@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { AuthPayload } from '../auth/auth.types';
 import { WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
 import { ChatService } from './chat.service';
@@ -44,8 +44,8 @@ export class ChatController {
   }
 
   @Get('rooms/:id/messages')
-  getMessages(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
-    return this.chat.getMessages(req.user, id);
+  getMessages(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Query('before') before?: string) {
+    return this.chat.getMessages(req.user, id, before);
   }
 
   @Post('rooms/:id/messages')
@@ -55,5 +55,10 @@ export class ChatController {
     @Body() dto: CreateChatMessageDto,
   ) {
     return this.chat.sendMessage(req.user, id, dto);
+  }
+
+  @Delete('rooms/:id/messages/:messageId')
+  removeMessage(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Param('messageId') messageId: string) {
+    return this.chat.removeMessage(req.user, id, messageId);
   }
 }

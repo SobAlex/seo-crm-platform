@@ -46,6 +46,11 @@ export class TemplatesController {
     return this.templates.deleteType(req.user, id);
   }
 
+  @Post('types/:id/duplicate')
+  duplicateType(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
+    return this.templates.duplicateType(req.user, id);
+  }
+
   @Get('roadmaps')
   roadmaps(@Req() req: { user: AuthPayload }) {
     return this.templates.roadmaps(req.user);
@@ -96,6 +101,11 @@ export class TemplatesController {
     return this.templates.deleteStage(req.user, id);
   }
 
+  @Post('stages/:id/duplicate')
+  duplicateStage(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
+    return this.templates.duplicateStage(req.user, id);
+  }
+
   @Post('stages/:id/works')
   addWork(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Body() dto: WorkDto) {
     return this.templates.addWork(req.user, id, dto);
@@ -114,6 +124,11 @@ export class TemplatesController {
   @Delete(['works/:id', 'roadmaps/works/:id'])
   deleteWork(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
     return this.templates.deleteWork(req.user, id);
+  }
+
+  @Post('works/:id/duplicate')
+  duplicateWork(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
+    return this.templates.duplicateWork(req.user, id);
   }
 
   @Get('plans')
@@ -181,9 +196,44 @@ export class TemplatesController {
     return this.templates.deleteWorkflow(req.user, id);
   }
 
+  @Post('workflows/:id/duplicate')
+  duplicateWorkflow(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
+    return this.templates.duplicateWorkflow(req.user, id);
+  }
+
   @Get('brief')
   brief(@Req() req: { user: AuthPayload }) {
     return this.templates.brief(req.user);
+  }
+
+  @Get('briefs')
+  briefs(@Req() req: { user: AuthPayload }) {
+    return this.templates.briefTemplates(req.user);
+  }
+
+  @Get('briefs/:id')
+  readBrief(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
+    return this.templates.brief(req.user, id);
+  }
+
+  @Post('briefs')
+  createBrief(@Req() req: { user: AuthPayload }, @Body() dto: SaveBriefDto) {
+    return this.templates.saveBrief(req.user, dto, undefined, true);
+  }
+
+  @Put('briefs/:id')
+  updateBrief(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Body() dto: SaveBriefDto) {
+    return this.templates.saveBrief(req.user, dto, id);
+  }
+
+  @Post('briefs/:id/duplicate')
+  duplicateBrief(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
+    return this.templates.duplicateBrief(req.user, id);
+  }
+
+  @Delete('briefs/:id')
+  archiveBrief(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
+    return this.templates.archiveBrief(req.user, id);
   }
 
   @Put('brief')

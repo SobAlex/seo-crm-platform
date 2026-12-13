@@ -36,6 +36,12 @@ export const ACTIONS = [
   'time.view',
   'time.approve',
   'finance.fee.view',
+  'finance.rate.view',
+  'finance.hours.view',
+  'finance.expense.view',
+  'finance.expense.write',
+  'finance.expense.correct',
+  'finance.budget.manage',
   'finance.cost.view',
   'finance.payout.manage',
   'finance.payout.view',
@@ -43,6 +49,7 @@ export const ACTIONS = [
   'report.draft',
   'report.review',
   'report.publish',
+  'report.send',
   'brief.manage',
   'brief.respond',
   'portal.view',
@@ -85,7 +92,7 @@ const ownerOnly: Grant = grant('deny', 'deny', 'deny', 'deny');
 
 const clientOnly: Grant = grant('deny', 'deny', 'deny', 'deny', 'deny', 'deny', 'portal');
 
-/** Матрица из struktura_dostupov.json v1.3.0. Всё, чего здесь нет, — deny. */
+/** Матрица из struktura_dostupov.json v1.5.0. Всё, чего здесь нет, — deny. */
 export const GRANTS: Readonly<Record<Action, Grant>> = {
   'dashboard.view': staffAll('member'),
   'company.profile.manage': ownerOnly,
@@ -121,6 +128,12 @@ export const GRANTS: Readonly<Record<Action, Grant>> = {
   'time.view': staffAll('member', 'assigned'),
   'time.approve': staffAll('setter'),
   'finance.fee.view': grant('workspace', 'workspace', 'deny', 'member'),
+  'finance.rate.view': grant('workspace', 'workspace', 'deny', 'member'),
+  'finance.hours.view': staffAll('member'),
+  'finance.expense.view': grant('workspace', 'workspace', 'deny', 'member'),
+  'finance.expense.write': grant('workspace', 'workspace', 'member', 'member'),
+  'finance.expense.correct': grant('workspace', 'workspace', 'deny', 'member'),
+  'finance.budget.manage': grant('workspace', 'workspace', 'deny', 'member'),
   'finance.cost.view': ownerOnly,
   'finance.payout.manage': grant('workspace', 'workspace', 'deny', 'member'),
   'finance.payout.view': staffAll('member', 'assigned'),
@@ -128,6 +141,7 @@ export const GRANTS: Readonly<Record<Action, Grant>> = {
   'report.draft': staffAll('member'),
   'report.review': grant('workspace', 'workspace', 'deny', 'member'),
   'report.publish': grant('deny', 'workspace', 'deny', 'member'),
+  'report.send': grant('deny', 'workspace', 'deny', 'member'),
   'brief.manage': grant('workspace', 'workspace', 'deny', 'member'),
   'brief.respond': clientOnly,
   'portal.view': clientOnly,

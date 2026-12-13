@@ -31,6 +31,15 @@ export interface ChatRoomRow {
   } | null
 }
 
+interface ChatMessageResponse extends ApiCommentPayload {
+  senderId: string | null
+  deletedAt: string | null
+}
+
+export interface ChatFeedMessage extends TaskComment {
+  canRemove: boolean
+}
+
 export function fmtChatMsgTime(iso?: string): string {
   if (!iso) return ''
   const d = new Date(iso)
@@ -43,6 +52,12 @@ export function fmtChatMsgTime(iso?: string): string {
 
 export function useChat() {
   const { user } = useRole()
+  const auth = useAuth()
+  const requestIds = new WeakMap<CommentDraft, string>()
+  const present = (message: ChatMessageResponse): ChatFeedMessage => ({
+    ...mapApiCommentRow(message, user.value.name),
+    canRemove: !message.deletedAt && message.senderId === auth.user.value?.id
+  })
 
   const fetchUnreadCount = async (): Promise<number> => {
     const data = await crmFetch<{ unreadCount: number }>('/api/chat/unread-count', { credentials: 'include' })
@@ -74,30 +89,35 @@ export function useChat() {
       body: payload
     })
 
-  const fetchRoomMessages = async (roomId: string): Promise<{ room: ChatRoomRow; messages: TaskComment[] }> => {
-    const res = await crmFetch<{ room: ChatRoomRow; messages: ApiCommentPayload[] }>(
+  const fetchRoomMessages = async (roomId: string, before?: string | null) => {
+    const res = await crmFetch<{ room: ChatRoomRow; messages: ChatMessageResponse[]; before: string | null }>(
       `/api/chat/rooms/${encodeURIComponent(roomId)}/messages`,
-      { credentials: 'include' }
+      { credentials: 'include', query: { before: before || undefined } }
     )
     return {
       room: res.room,
-      messages: res.messages.map(m => mapApiCommentRow(m, user.value.name))
+      messages: res.messages.map(present), before: res.before
     }
   }
 
-  const sendRoomMessage = async (roomId: string, d: CommentDraft): Promise<TaskComment | null> => {
+  const sendRoomMessage = async (roomId: string, d: CommentDraft): Promise<ChatFeedMessage | null> => {
     const text = (d.html || '').trim() || commentDraftToText(d, d.files.length ? 'Вложение' : '')
     const attachments = d.files
       .filter(f => f.url)
       .map(f => ({ name: f.name, url: f.url!, size: f.size, mimeType: f.mimeType }))
     if (!text && !attachments.length) return null
-    const saved = await crmFetch<ApiCommentPayload>(`/api/chat/rooms/${encodeURIComponent(roomId)}/messages`, {
+    const requestId = requestIds.get(d) ?? crypto.randomUUID()
+    requestIds.set(d, requestId)
+    const saved = await crmFetch<ChatMessageResponse>(`/api/chat/rooms/${encodeURIComponent(roomId)}/messages`, {
       method: 'POST',
       credentials: 'include',
-      body: { text, attachments }
+      body: { text, attachments, requestId }
     })
-    return mapApiCommentRow(saved, user.value.name)
+    return present(saved)
   }
+
+  const removeRoomMessage = (roomId: string, id: string) =>
+    crmFetch(`/api/chat/rooms/${encodeURIComponent(roomId)}/messages/${encodeURIComponent(id)}`, { method: 'DELETE' })
 
   const notifyChatRefresh = () => {
     if (typeof window !== 'undefined') window.dispatchEvent(new Event('chat:refresh'))
@@ -112,6 +132,7 @@ export function useChat() {
     updateGroupRoom,
     fetchRoomMessages,
     sendRoomMessage,
+    removeRoomMessage,
     notifyChatRefresh
   }
 }

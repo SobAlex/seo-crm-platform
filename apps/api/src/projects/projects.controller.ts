@@ -1,25 +1,31 @@
+import { LifecycleService } from '../lifecycle/lifecycle.service';
 import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { AuthPayload } from '../auth/auth.types';
 import { WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
 import {
   AddRoadmapItemDto,
   ApplyMonthlyPlanDto,
+  AttachPlanTaskDto,
   CreateProjectDto,
+  CreateWorkingRoadmapDto,
   LoadPlanTemplateDto,
   ProjectMemberDto,
   ProjectMetricFactDto,
+  RoadmapWorkflowDto,
   ScheduleRoadmapItemDto,
   UpdateProjectDto,
   UpdateProjectMemberDto,
   UpsertMetricFactsDto,
   UpsertMetricPlansDto,
+  WorkingRoadmapStageDto,
+  WorkingRoadmapItemDto,
 } from './dto';
 import { ProjectsService } from './projects.service';
 
 @Controller('api/projects')
 @UseGuards(WorkspaceAuthGuard)
 export class ProjectsController {
-  constructor(private readonly projects: ProjectsService) {}
+  constructor(private readonly projects: ProjectsService, private readonly lifecycle: LifecycleService) {}
 
   @Get()
   list(
@@ -68,17 +74,22 @@ export class ProjectsController {
 
   @Post(':id/archive')
   archive(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
-    return this.projects.archive(req.user, id);
+    return this.lifecycle.change(req.user, id, { kind: 'project', operation: 'archive' });
   }
 
   @Delete(':id')
   remove(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
-    return this.projects.remove(req.user, id);
+    return this.lifecycle.change(req.user, id, { kind: 'project', operation: 'trash' });
   }
 
   @Post(':id/members')
   addMember(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Body() dto: ProjectMemberDto) {
     return this.projects.addMember(req.user, id, dto);
+  }
+
+  @Get(':id/members/history')
+  history(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Query('before') before?: string) {
+    return this.projects.teamHistory(req.user, id, before);
   }
 
   @Patch(':id/members/:userId')
@@ -166,6 +177,59 @@ export class ProjectsController {
     return this.projects.loadPlanTemplate(req.user, id, dto);
   }
 
+  @Post(':id/monthly-plans/:month/tasks')
+  attachTask(
+    @Req() req: { user: AuthPayload }, @Param('id') id: string, @Param('month') month: string, @Body() dto: AttachPlanTaskDto,
+  ) {
+    return this.projects.attachPlanTask(req.user, id, month, dto);
+  }
+
+  @Get(':id/monthly-plans/:month/hours')
+  planHours(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Param('month') month: string) {
+    return this.projects.planHours(req.user, id, month);
+  }
+
+  @Get(':id/roadmap')
+  roadmap(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
+    return this.projects.roadmapState(req.user, id);
+  }
+
+  @Post(':id/roadmap')
+  configureRoadmap(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Body() dto: CreateWorkingRoadmapDto) {
+    return this.projects.configureRoadmap(req.user, id, dto);
+  }
+
+  @Post(':id/roadmap/:roadmapId/archive')
+  archiveRoadmap(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Param('roadmapId') roadmapId: string) {
+    return this.projects.setRoadmapArchive(req.user, id, roadmapId, false);
+  }
+
+  @Post(':id/roadmap/:roadmapId/restore')
+  restoreRoadmap(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Param('roadmapId') roadmapId: string) {
+    return this.projects.setRoadmapArchive(req.user, id, roadmapId, true);
+  }
+
+  @Patch(':id/roadmap/:roadmapId/workflow')
+  setRoadmapWorkflow(
+    @Req() req: { user: AuthPayload }, @Param('id') id: string, @Param('roadmapId') roadmapId: string,
+    @Body() dto: RoadmapWorkflowDto,
+  ) {
+    return this.projects.setRoadmapWorkflow(req.user, id, roadmapId, dto);
+  }
+
+  @Post(':id/roadmap-stages')
+  addStage(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Body() dto: WorkingRoadmapStageDto) {
+    return this.projects.saveWorkingStage(req.user, id, dto);
+  }
+
+  @Patch(':id/roadmap-stages/:stageId')
+  updateStage(
+    @Req() req: { user: AuthPayload }, @Param('id') id: string, @Param('stageId') stageId: string,
+    @Body() dto: WorkingRoadmapStageDto,
+  ) {
+    return this.projects.saveWorkingStage(req.user, id, dto, stageId);
+  }
+
   @Post(':id/roadmap-items')
   addRoadmapItem(
     @Req() req: { user: AuthPayload },
@@ -183,5 +247,13 @@ export class ProjectsController {
     @Body() dto: ScheduleRoadmapItemDto,
   ) {
     return this.projects.scheduleRoadmapItem(req.user, id, itemId, dto);
+  }
+
+  @Patch(':id/roadmap-items/:itemId')
+  updateRoadmapItem(
+    @Req() req: { user: AuthPayload }, @Param('id') id: string, @Param('itemId') itemId: string,
+    @Body() dto: WorkingRoadmapItemDto,
+  ) {
+    return this.projects.updateRoadmapItem(req.user, id, itemId, dto);
   }
 }

@@ -2,9 +2,9 @@
 // Плавающий виджет командного чата (Apple Sheet стиль) в правом нижнем углу.
 // Поддерживает список диалогов/групп, быстрое создание 1-на-1 и групповых чатов,
 // переписку через единые CommonFeedMessage + CommonRichComposer и разворот в /chat.
-import { fmtChatMsgTime, type ChatPeer, type ChatRoomRow } from '~/composables/useChat'
+import { fmtChatMsgTime, type ChatPeer, type ChatFeedMessage, type ChatRoomRow } from '~/composables/useChat'
 import { isChatPath } from '~/composables/useChatWidget'
-import { initialsOf, type CommentDraft, type TaskComment } from '~/types/task'
+import { initialsOf, type CommentDraft } from '~/types/task'
 
 const route = useRoute()
 const notify = useNotify()
@@ -17,6 +17,7 @@ const {
   createGroupRoom,
   fetchRoomMessages,
   sendRoomMessage,
+  removeRoomMessage,
   notifyChatRefresh
 } = useChat()
 
@@ -29,7 +30,11 @@ const unreadCount = ref(0)
 const rooms = ref<ChatRoomRow[]>([])
 const peers = ref<ChatPeer[]>([])
 const loadedRoomId = ref<string | null>(null)
-const messages = ref<TaskComment[]>([])
+const messages = ref<ChatFeedMessage[]>([])
+const unsent = shallowRef<{ roomId: string; draft: CommentDraft } | null>(null)
+const sending = ref(false)
+const messageError = ref('')
+const { confirm } = useConfirm()
 const loadingRooms = ref(false)
 const loadingMessages = ref(false)
 const search = ref('')
@@ -96,6 +101,7 @@ async function enterRoom(roomId: string, silent = false) {
   const roomChanged = loadedRoomId.value !== roomId || screen.value !== 'room'
   if (loadedRoomId.value !== roomId) {
     messages.value = []
+    messageError.value = ''
   }
   activeRoomId.value = roomId
   screen.value = 'room'
@@ -105,6 +111,8 @@ async function enterRoom(roomId: string, silent = false) {
     const wasNearBottom = !feedEl.value
       || (feedEl.value.scrollHeight - feedEl.value.scrollTop - feedEl.value.clientHeight) < 80
     const res = await fetchRoomMessages(roomId)
+    if (activeRoomId.value !== roomId || screen.value !== 'room') return
+    messageError.value = ''
     const idx = rooms.value.findIndex(r => r.id === roomId)
     if (idx >= 0) rooms.value[idx] = res.room
     messages.value = res.messages
@@ -116,7 +124,7 @@ async function enterRoom(roomId: string, silent = false) {
     notifyChatRefresh()
     await refreshUnread()
   } catch (err) {
-    if (!silent) notify(apiErrorMessage(err), 'error')
+    if (activeRoomId.value === roomId) messageError.value = apiErrorMessage(err)
   } finally {
     loadingMessages.value = false
   }
@@ -163,17 +171,37 @@ async function submitGroup() {
   }
 }
 
-async function sendMessage(d: CommentDraft) {
-  if (!activeRoomId.value) return
+async function removeMessage(id: string) {
+  if (!activeRoomId.value || !await confirm({ title: 'Удалить своё сообщение?', ok: 'Удалить', toast: false })) return
   try {
-    const msg = await sendRoomMessage(activeRoomId.value, d)
+    const roomId = activeRoomId.value
+    if (!roomId) return
+    await removeRoomMessage(roomId, id)
+    messages.value = (await fetchRoomMessages(roomId)).messages
+    await refreshRooms(true)
+    notifyChatRefresh()
+  } catch (error) { notify(apiErrorMessage(error), 'error') }
+}
+
+async function sendMessage(d: CommentDraft) {
+  const roomId = activeRoomId.value
+  if (!roomId || sending.value) return
+  sending.value = true
+  try {
+    const msg = await sendRoomMessage(roomId, d)
+    if (unsent.value?.draft === d) unsent.value = null
     if (!msg) return
-    messages.value.push(msg)
-    scrollToBottom()
+    if (activeRoomId.value === roomId) {
+      if (!messages.value.some(row => row.id === msg.id)) messages.value.push(msg)
+      scrollToBottom()
+    }
     await refreshRooms(true)
     notifyChatRefresh()
   } catch (err) {
+    unsent.value = { roomId, draft: d }
     notify(apiErrorMessage(err), 'error')
+  } finally {
+    sending.value = false
   }
 }
 
@@ -291,7 +319,7 @@ onBeforeUnmount(() => {
       <section
         v-if="panelOpen"
         aria-label="Чат команды"
-        class="fixed bottom-36 lg:bottom-20 left-3 right-3 sm:left-auto sm:right-5 z-50 w-auto sm:w-[420px] h-[560px] max-h-[72vh] sm:max-h-[80vh] bg-white rounded-3xl shadow-pop border border-black/10 flex flex-col overflow-hidden"
+        class="fixed bottom-36 lg:bottom-20 left-3 right-3 sm:left-auto sm:right-5 z-50 w-auto sm:w-[420px] h-[560px] max-h-[calc(100dvh-10rem)] bg-white rounded-3xl shadow-pop border border-black/10 flex flex-col overflow-hidden"
       >
         <!-- Шапка виджета -->
         <header class="px-4 py-3 border-b border-zinc-100 bg-zinc-50/70 flex items-center justify-between gap-2 shrink-0">
@@ -468,17 +496,24 @@ onBeforeUnmount(() => {
         <!-- Экран 2: Активная переписка -->
         <template v-else>
           <div ref="feedEl" class="flex-1 overflow-y-auto overscroll-contain [scrollbar-width:thin]">
+            <div v-if="messageError && activeRoomId" class="p-2 text-xs text-red-700" role="alert">
+              {{ messageError }} <UButton variant="link" size="xs" @click="enterRoom(activeRoomId)">Повторить</UButton>
+            </div>
             <div v-if="loadingMessages" class="p-6 text-xs text-zinc-400">Загрузка сообщений…</div>
             <div v-else-if="!messages.length" class="p-6 text-center text-xs text-zinc-400">
               Напишите сообщение или прикрепите файл / ссылку на комментарий
             </div>
             <ul v-else class="divide-y divide-zinc-100">
-              <CommonFeedMessage v-for="m in messages" :key="m.id" :c="m" />
+              <CommonFeedMessage v-for="m in messages" :key="m.id" :c="m" :can-remove="m.canRemove" @remove="removeMessage" />
             </ul>
           </div>
 
+          <div v-if="unsent?.roomId === activeRoomId" class="flex items-center gap-2 px-4 py-2 text-xs text-red-700" role="alert">
+            Сообщение не отправлено.
+            <UButton color="white" size="xs" :disabled="sending" @click="sendMessage(unsent.draft)">Повторить</UButton>
+          </div>
           <CommonRichComposer
-            :can-write="Boolean(activeRoomId)"
+            :can-write="Boolean(activeRoomId) && !sending && unsent?.roomId !== activeRoomId"
             :show-report-toggle="false"
             :show-time="false"
             :compact="true"

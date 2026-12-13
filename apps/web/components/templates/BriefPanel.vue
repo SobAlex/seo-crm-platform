@@ -36,19 +36,28 @@ const FIELD_HINTS: Record<FieldType, string> = {
 }
 
 const questions = ref<BriefQuestionRow[]>([])
+const templates = ref<{ id: string; title: string }[]>([])
+const templateId = ref('')
 const templateTitle = ref('Шаблон брифа агентства')
 const loading = ref(true)
 const saving = ref(false)
 const list = ref<HTMLElement | null>(null)
 
-async function loadBrief() {
+async function loadBrief(id?: string) {
   loading.value = true
   try {
+    templates.value = await crmFetch<typeof templates.value>('/api/templates/briefs')
+    templateId.value = id ?? templates.value[0]?.id ?? ''
+    if (!templateId.value) {
+      templateTitle.value = ''
+      questions.value = []
+      return
+    }
     const res = await crmFetch<{
       id: string
       title: string
       questions: { id: string; question: string; description: string; fieldType: string; options: string[]; isRequired: boolean }[]
-    }>('/api/templates/brief', { credentials: 'include' })
+    }>('/api/templates/briefs/' + templateId.value, { credentials: 'include' })
     templateTitle.value = res.title || 'Шаблон брифа агентства'
     questions.value = res.questions.map(q => ({
       id: q.id,
@@ -65,7 +74,29 @@ async function loadBrief() {
   }
 }
 
-onMounted(loadBrief)
+onMounted(() => loadBrief())
+
+async function duplicateBrief() {
+  if (!templateId.value) return
+  try {
+    const copy = await crmFetch<{ id: string }>('/api/templates/briefs/' + templateId.value + '/duplicate', { method: 'POST' })
+    await loadBrief(copy.id)
+    notify('Создана копия шаблона', 'success')
+  } catch (error) {
+    notify(apiErrorMessage(error), 'error')
+  }
+}
+
+async function archiveBrief() {
+  if (!templateId.value || !await confirm({ title: 'Архивировать шаблон?', ok: 'Архивировать' })) return
+  try {
+    await crmFetch('/api/templates/briefs/' + templateId.value, { method: 'DELETE' })
+    await loadBrief()
+    notify('Шаблон архивирован', 'success')
+  } catch (error) {
+    notify(apiErrorMessage(error), 'error')
+  }
+}
 
 function needsOptions(type: FieldType) {
   return type !== 'TEXT'
@@ -121,24 +152,18 @@ async function saveBrief() {
   saving.value = true
   try {
     const saved = await crmFetch<{
+      id: string
       title: string
       questions: { id: string; question: string; description: string; fieldType: string; options: string[]; isRequired: boolean }[]
-    }>('/api/templates/brief', {
-      method: 'PUT',
+    }>('/api/templates/briefs' + (templateId.value ? '/' + templateId.value : ''), {
+      method: templateId.value ? 'PUT' : 'POST',
       credentials: 'include',
       body: {
         title: templateTitle.value.trim() || 'Шаблон брифа агентства',
         questions: normalized
       }
     })
-    questions.value = saved.questions.map(q => ({
-      id: q.id,
-      question: q.question,
-      description: q.description || '',
-      fieldType: normalizeFieldType(q.fieldType),
-      options: (q.options || []).map(value => ({ id: newId('o'), value })),
-      isRequired: Boolean(q.isRequired)
-    }))
+    await loadBrief(saved.id)
     notify('Шаблон брифа сохранён', 'success')
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
@@ -153,11 +178,21 @@ async function saveBrief() {
     <div class="mb-4 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
       <div class="min-w-0">
         <h2 class="text-sm font-semibold tracking-tight text-ink">Шаблон брифа агентства</h2>
-        <p class="text-sm text-zinc-500 mt-1 max-w-2xl">Универсальный список вопросов. При создании нового клиента вопросы копируются в его персональный бриф. Редактирование здесь не меняет уже отправленные брифы клиентов.</p>
       </div>
       <AccessGate :allowed="can('brief.manage')" :tip="TIP_MANAGE">
         <UButton size="xs" class="rounded-full px-4 shrink-0" :loading="saving" :disabled="!can('brief.manage') || loading" @click="saveBrief">Сохранить шаблон</UButton>
       </AccessGate>
+    </div>
+    <div v-if="!loading" class="mb-4 flex flex-wrap items-end gap-2">
+      <UiField label="Шаблон">
+        <USelect :model-value="templateId" :options="[{ value: '', label: 'Новый шаблон' }, ...templates.map(item => ({ value: item.id, label: item.title }))]"
+          :disabled="saving" @update:model-value="value => loadBrief(String(value))" />
+      </UiField>
+      <UiField label="Название"><UInput v-model="templateTitle" :disabled="!can('brief.manage')" /></UiField>
+      <template v-if="templateId && can('brief.manage')">
+        <UButton color="white" :disabled="saving" @click="duplicateBrief">Дублировать</UButton>
+        <UButton color="white" :disabled="saving" @click="archiveBrief">В архив</UButton>
+      </template>
     </div>
     <p v-if="loading" class="px-4 py-8 rounded-2xl bg-white shadow-card text-sm text-zinc-500">Загрузка шаблона брифа…</p>
     <div v-else ref="list" class="flex flex-col gap-4">

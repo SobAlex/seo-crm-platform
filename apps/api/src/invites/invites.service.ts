@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
-import { can, canGrantRole } from '@crm/access';
+import { can, canGrantRole, ROLES } from '@crm/access';
 import { Prisma } from '@prisma/client';
 import { AccountTokensService, hashPassword, lockAccount } from '../auth/account-tokens.service';
 import { authLifetime, centralHost, centralOrigin, digest, minute, normalizeEmail, token, tokenPattern, workspaceHost } from '../auth/auth-config';
@@ -9,7 +9,7 @@ import type { RegisterByInviteDto } from '../auth/dto';
 import { currentActor, lockCompany } from '../auth/membership-policy';
 import { roleLabel, toDbRole } from '../auth/role-map';
 import { SessionService } from '../auth/session.service';
-import { BillingService } from '../billing/billing.service';
+import { BillingService, countsAsStaff } from '../billing/billing.service';
 import { MailService } from '../mail/mail.service';
 import { PrismaService } from '../prisma/prisma.service';
 import type { CreateInviteDto } from './dto';
@@ -52,7 +52,7 @@ export class InvitesService {
         where: { companyId: company.id, email, status: 'PENDING' },
         data: { status: 'REVOKED', revokedAt: now },
       });
-      if (role !== 'client' && role !== 'contractor') await this.billing.assertMemberCapacity(company.id, tx);
+      if (countsAsStaff(role)) await this.billing.assertMemberCapacity(company.id, tx);
       const invite = await tx.invitation.create({
         data: {
           companyId: company.id, email, role, firstName: dto.firstName?.trim() || null,
@@ -82,10 +82,14 @@ export class InvitesService {
 
   async list(actor: TenantContext) {
     if (!can(actor.role, 'users.invite')) throw new ForbiddenException();
+    const visibleRoles = ROLES.filter((role) => canGrantRole(actor.role, role));
     const rows = await this.prisma.invitation.findMany({
-      where: { companyId: actor.companyId }, orderBy: { createdAt: 'desc' }, take: 100, select: invitationSummary,
+      where: { companyId: actor.companyId, role: { in: visibleRoles } },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+      select: invitationSummary,
     });
-    return rows.filter((row) => canGrantRole(actor.role, row.role)).map((row) => ({
+    return rows.map((row) => ({
       ...row, status: row.status === 'PENDING' && row.expiresAt <= new Date() ? 'EXPIRED' : row.status,
     }));
   }
@@ -156,6 +160,7 @@ export class InvitesService {
           throw new ForbiddenException('Доступ к компании может восстановить её руководитель');
         }
         if (!existing) {
+          if (countsAsStaff(invite.role)) await this.billing.assertMemberCapacity(invite.companyId, tx, invite.id);
           await tx.companyMember.create({ data: { companyId: invite.companyId, userId, role: invite.role } });
           if (invite.role === 'client') {
             const target = await tx.client.updateMany({

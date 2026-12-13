@@ -4,6 +4,8 @@ import {
   IsArray,
   IsOptional,
   IsString,
+  IsUUID,
+  MaxLength,
   MinLength,
   ValidateIf,
   ValidateNested,
@@ -40,9 +42,14 @@ export class UpdateGroupRoomDto {
 }
 
 export class CreateChatMessageDto {
+  @IsOptional()
+  @IsUUID('4')
+  requestId?: string;
+
   @ValidateIf((dto: CreateChatMessageDto) => !dto.attachments?.length)
   @IsString()
   @MinLength(1, { message: 'Напишите сообщение' })
+  @MaxLength(20000)
   text?: string;
 
   @IsOptional()

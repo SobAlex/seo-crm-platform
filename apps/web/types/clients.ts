@@ -3,9 +3,10 @@ import type { CLIENTS } from '~/constants/directory'
 /** Краткая сводка персонального брифа клиента из БД. */
 export interface ClientBriefSummary {
   id: string | null
-  status: 'DRAFT' | 'SENT' | 'COMPLETED' | null
-  state: 'filled' | 'sent' | 'draft' | 'none'
+  status: 'DRAFT' | 'SENT' | 'COMPLETED' | 'CLOSED' | null
+  state: 'filled' | 'sent' | 'draft' | 'closed' | 'none'
   publicToken: string | null
+  revision?: number
   date?: string
   fullDate?: string
   completedAt?: string | null
