@@ -300,6 +300,24 @@ class Profile:
         )
         return env
 
+    def mail_env(self):
+        selected = load_private(self.path / "smtp.json")
+        if not selected or selected.get("mode") == "capture":
+            return {"CRM_RUNTIME_SMTP_MODE": "capture"}
+        recipients = selected.get("recipients")
+        address = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*\.[A-Za-z]{2,63}")
+        if selected.get("mode") != "real" or not isinstance(recipients, list) or not recipients or any(
+            not isinstance(value, str) or not address.fullmatch(value) for value in recipients
+        ):
+            raise LaunchError("Для настоящей почты укажите список одиночных адресов в smtp.json.")
+        parsed = execute(["node", ROOT / "scripts/local-crm/read-smtp.cjs", API / ".env"],
+                         cwd=ROOT, env=self.clean_env(), capture=True, check=False)
+        if parsed.returncode:
+            raise LaunchError("Настройте шесть SMTP-переменных в apps/api/.env по локальной инструкции.")
+        env = json.loads(parsed.stdout)
+        env.update(CRM_RUNTIME_SMTP_MODE="real", CRM_SMTP_ALLOWED_RECIPIENTS=",".join(recipients))
+        return env
+
     def prisma(self, *args):
         env = self.env(self.migrator)
         # Prisma emits database names and migration diagnostics, never an input URL.
@@ -399,6 +417,7 @@ class Profile:
         if load_private(self.build_path) != {"profile": self.name, "revision": revision}:
             raise LaunchError(f"Сначала соберите текущий commit: pnpm {self.name}:update")
         self.certificate()
+        mail_mode = self.mail_env()["CRM_RUNTIME_SMTP_MODE"]
         for port in (self.api, self.web, self.https, self.smtp):
             free_port(port)
         token = secrets.token_hex(24)
@@ -414,7 +433,7 @@ class Profile:
                 if process.poll() is not None:
                     break
                 if self.ready():
-                    print(f"{self.name.upper()} готов: {self.origin}")
+                    print(f"{self.name.upper()} готов: {self.origin}. SMTP: {mail_mode}.")
                     return
                 time.sleep(0.25)
             raise LaunchError(f"CRM не запустилась. Проверьте журналы {self.path / 'logs'}.")
@@ -453,8 +472,10 @@ class Profile:
         web_env.update(CRM_CENTRAL_ORIGIN=self.origin, CRM_WORKSPACE_ZONE=self.zone,
                        CRM_BFF_SECRET=self.config["bff"], NUXT_API_BASE=f"http://127.0.0.1:{self.api}",
                        NITRO_HOST="127.0.0.1", NITRO_PORT=str(self.web))
+        api_env = self.env(self.app)
+        api_env.update(self.mail_env())
         commands = (
-            ("api", ["node", API / "dist/main.js"], API, self.env(self.app)),
+            ("api", ["node", API / "dist/main.js"], API, api_env),
             ("web", ["node", WEB / ".output/server/index.mjs"], WEB, web_env),
             ("proxy", [sys.executable, PROXY, "--cert", cert, "--key", key, "--inbox", self.path / "mail",
                        "--zone", self.zone, "--https-port", self.https, "--web-port", self.web,

@@ -50,7 +50,7 @@ export class MailService {
     });
   }
 
-  /** true, если SMTP принял письмо; при отсутствии SMTP или ошибке пишет [MailerDev] и возвращает false. */
+  /** true, если SMTP принял письмо. */
   async sendReportLink(to: string, reportUrl: string, title: string, companyName: string): Promise<boolean> {
     const url = escapeHtml(reportUrl);
     const html = this.cardLayout(
@@ -116,6 +116,15 @@ export class MailService {
     const user = process.env.SMTP_USER?.trim();
     const isolatedSink = process.env.CRM_DEPLOYMENT === 'isolated-test' &&
       (host === '127.0.0.1' || host === 'localhost' || host === '::1');
+    const mode = process.env.CRM_RUNTIME_SMTP_MODE;
+    const allowed = (process.env.CRM_SMTP_ALLOWED_RECIPIENTS ?? '').toLowerCase().split(',');
+    const recipient = params.to.trim().toLowerCase();
+    const captureBlocked = mode === 'capture' && (!isolatedSink || !/^[^\s@,<>]+@(?:[^\s@,<>.]+\.)+test$/.test(recipient));
+    const realBlocked = mode === 'real' && (!allowed.includes(recipient) || !recipient || /[\s,<>]/.test(recipient));
+    if (captureBlocked || realBlocked) {
+      this.logger.warn(`Адресат или сервер SMTP не разрешён профилем (${params.logContext})`);
+      return { accepted: false, failureCode: 'SMTP_PROFILE_BLOCKED' };
+    }
     if (!host || (!user && !isolatedSink)) {
       this.logger.warn(`SMTP не настроен (${params.logContext})`);
       return { accepted: false, failureCode: 'SMTP_UNAVAILABLE' };
@@ -125,7 +134,7 @@ export class MailService {
       const port = Number(process.env.SMTP_PORT) || 465;
       const secure = process.env.SMTP_SECURE === 'true';
       const transporter = nodemailer.createTransport({
-        host, port, secure, auth: user ? { user, pass: process.env.SMTP_PASS ?? '' } : undefined,
+        host, port, secure, requireTLS: mode === 'real' && !secure, auth: user ? { user, pass: process.env.SMTP_PASS ?? '' } : undefined,
         connectionTimeout: 8000, greetingTimeout: 8000, socketTimeout: 8000,
       });
       const from = process.env.SMTP_FROM?.trim() || user || 'crm@example.test';
