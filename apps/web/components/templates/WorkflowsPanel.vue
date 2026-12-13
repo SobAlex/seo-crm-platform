@@ -28,6 +28,7 @@ const emit = defineEmits<{
   edit: [workflow: WorkflowItem]
   configure: [workflow: WorkflowItem]
   remove: [workflow: WorkflowItem]
+  duplicate: [id: string]
 }>()
 
 const { can } = useRole()
@@ -38,12 +39,12 @@ function hexColor(raw?: string) {
   return raw.startsWith('#') ? raw : (NAMED_HEX[raw] ?? '#64748b')
 }
 
-const edge = (i: number, n: number) => (i === 0 ? '↔ В работе' : i === n - 1 ? '↔ Принята' : '')
+const edge = (i: number, n: number) => (i === 0 ? 'Начальный' : i === n - 1 ? 'Завершающий' : '')
 
 async function askRemove(wf: WorkflowItem) {
   if (!(await confirm({
     title: `Удалить бизнес-процесс «${wf.name}»?`,
-    text: 'Процесс исчезнет из шаблонов. У связанных задач связь с процессом будет сброшена без удаления самих задач.',
+    text: 'Если процесс используют задачи, сначала назначьте им другой процесс.',
     ok: 'Удалить'
   }))) return
   emit('remove', wf)
@@ -55,7 +56,6 @@ async function askRemove(wf: WorkflowItem) {
     <div class="mb-4 rounded-2xl bg-white shadow-card px-4 lg:px-5 py-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-zinc-500">
       <span class="font-medium text-zinc-900">Глобальный цикл задачи</span>
       <span class="inline-flex items-center gap-1.5 flex-wrap">Запланирована <span aria-hidden="true">→</span> <b class="font-medium text-zinc-700">В работе</b> <span aria-hidden="true">→</span> На проверке <span aria-hidden="true">→</span> <b class="font-medium text-zinc-700">Принята</b></span>
-      <span class="w-full sm:w-auto sm:ml-auto">Первый этап процесса = «В работе», последний = «Принята»</span>
     </div>
 
     <div class="flex flex-col gap-3">
@@ -72,8 +72,9 @@ async function askRemove(wf: WorkflowItem) {
             <h3 class="text-sm font-semibold tracking-tight truncate">{{ wf.name }}</h3>
             <span class="text-xs text-zinc-500 tabular-nums shrink-0">{{ count(wf.statuses.length, ['этап', 'этапа', 'этапов']) }}</span>
           </div>
-          <div class="flex items-center gap-3 text-xs shrink-0">
+          <div class="flex flex-wrap items-center gap-3 text-xs">
             <TemplatesAct :allowed="can('workflows.manage')" :tip="TIP_MANAGE" class="text-zinc-500 hover:text-zinc-900 transition" @click="emit('edit', wf)">Редактировать</TemplatesAct>
+            <TemplatesAct :allowed="can('workflows.manage')" :tip="TIP_MANAGE" class="text-zinc-500 hover:text-zinc-900 transition" @click="emit('duplicate', wf.id)">Дублировать</TemplatesAct>
             <TemplatesAct :allowed="can('workflows.manage')" :tip="TIP_DELETE" class="text-zinc-500 hover:text-red-600 transition" @click="askRemove(wf)">Удалить</TemplatesAct>
             <TemplatesAct :allowed="can('workflows.manage')" :tip="TIP_MANAGE" class="px-3.5 py-1.5 rounded-full bg-white border border-zinc-200 text-sm font-medium text-zinc-900 hover:bg-zinc-50 transition" @click="emit('configure', wf)">Настроить</TemplatesAct>
           </div>

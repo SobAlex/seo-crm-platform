@@ -635,6 +635,78 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
     expect(corrected.history).toHaveLength(2);
   });
 
+  it('keeps working maps independent and planned work unique while preserving history', async () => {
+    const tenant = await register('working-plan');
+    const period = '2027-01';
+    const type = await prisma.projectType.create({ data: { companyId: tenant.id, name: 'Рабочий тип' } });
+    const template = await prisma.roadmapTemplate.create({
+      data: { projectTypeId: type.id, name: 'Шаблон карты', stages: { create: {
+        monthIndex: 1, title: 'Старт', tasks: { create: { title: 'Аудит сайта', defaultHours: 4, assigneeRole: 'seo' } },
+      } } },
+      include: { stages: { include: { tasks: true } } },
+    });
+    const { body: project } = await call('post', '/api/projects', tenant.workspace, tenant.host)
+      .send({ name: 'Рабочий проект', projectTypeId: type.id, startMonth: period }).expect(201);
+    const path = '/api/projects/' + project.id;
+    const { body: workingMap } = await call('post', path + '/roadmap', tenant.workspace, tenant.host)
+      .send({ templateId: template.id }).expect(201);
+    const get = async () => (await call('get', path, tenant.workspace, tenant.host).expect(200)).body;
+    const initial = await get();
+    const stage = initial.roadmapStages[0];
+    expect(stage.items[0].title).toBe('Аудит сайта');
+    const process = await prisma.workflowCategory.create({ data: {
+      companyId: tenant.id, name: 'Процесс карты', color: 'violet',
+      statuses: { create: { name: 'Первый этап', isInitial: true } },
+    }, include: { statuses: true } });
+    await call('patch', path + '/roadmap/' + workingMap.id + '/workflow', tenant.workspace, tenant.host)
+      .send({ workflowId: process.id }).expect(200);
+    await prisma.roadmapTaskTemplate.update({
+      where: { id: template.stages[0].tasks[0].id }, data: { title: 'Изменение шаблона' },
+    });
+    expect((await get()).roadmapStages[0].items[0].title).toBe('Аудит сайта');
+    const load = () => call('post', path + '/load-plan-template', tenant.workspace, tenant.host)
+      .send({ templateStageId: stage.id, planMonth: period }).expect(201);
+    const loads = await Promise.all([load(), load()]);
+    expect(loads.map(({ body }) => body.createdCount).sort()).toEqual([0, 1]);
+    const loadedTask = loads.find(({ body }) => body.createdCount === 1)!.body.createdTaskIds[0];
+    expect(await prisma.task.findUniqueOrThrow({ where: { id: loadedTask } })).toMatchObject({
+      categoryId: process.id, workflowStatusId: process.statuses[0].id,
+    });
+    await call('patch', path + '/roadmap-items/' + stage.items[0].id, tenant.workspace, tenant.host)
+      .send({ title: 'Рабочий аудит', hours: 3, sortOrder: 2 }).expect(200);
+    expect((await get()).roadmapStages[0].items[0]).toMatchObject({ title: 'Рабочий аудит', hours: 3, sortOrder: 2 });
+    await call('get', path + '/monthly-plans/' + period + '/hours', tenant.workspace, tenant.host).expect(200)
+      .expect(({ body }) => expect(body).toMatchObject({ plannedHours: '4.00', availableHours: null, spentHours: '0.00' }));
+
+    await call('post', path + '/roadmap', tenant.workspace, tenant.host).send({ replace: true }).expect(201);
+    expect((await get()).roadmapStages).toHaveLength(0);
+    expect((await get()).tasks.map(({ id }: { id: string }) => id)).toContain(loadedTask);
+    expect((await prisma.projectRoadmap.findUniqueOrThrow({ where: { id: workingMap.id } })).archivedAt).toBeInstanceOf(Date);
+    const { body: newTask } = await call('post', '/api/tasks/' + loadedTask + '/duplicate', tenant.workspace, tenant.host)
+      .send({ requestId: randomUUID() }).expect(201);
+    await call('post', path + '/monthly-plans/' + period + '/tasks', tenant.workspace, tenant.host)
+      .send({ taskId: newTask.id }).expect(201);
+    expect(await prisma.task.findUniqueOrThrow({ where: { id: newTask.id } })).toMatchObject({
+      planMonth: period, deadline: null, reportNote: null, assigneeId: null, lifecycleStatus: 'PLANNED',
+    });
+    expect(await prisma.projectMonthlyPlan.count({
+      where: { projectId: project.id, archivedAt: null, trashedAt: null },
+    })).toBe(1);
+
+    const question = { question: 'Цель проекта', fieldType: 'TEXT' };
+    const { body: sourceBrief } = await call('post', '/api/templates/briefs', tenant.workspace, tenant.host)
+      .send({ title: 'Вводный бриф', questions: [question] }).expect(201);
+    const { body: newBrief } = await call('post', '/api/templates/briefs/' + sourceBrief.id + '/duplicate', tenant.workspace, tenant.host)
+      .expect(201);
+    expect(newBrief.questions[0].id).not.toBe(sourceBrief.questions[0].id);
+    await call('put', '/api/templates/briefs/' + newBrief.id, tenant.workspace, tenant.host)
+      .send({ questions: [{ ...question, question: 'Новый вопрос' }] }).expect(200);
+    await call('get', '/api/templates/briefs/' + sourceBrief.id, tenant.workspace, tenant.host).expect(200)
+      .expect(({ body }) => expect(body.questions[0].question).toBe('Цель проекта'));
+    await call('delete', '/api/templates/briefs/' + sourceBrief.id, tenant.workspace, tenant.host).expect(200);
+    await call('get', '/api/templates/briefs/' + sourceBrief.id, tenant.workspace, tenant.host).expect(404);
+  });
+
   it('keeps the internal plan unlimited and session lifetimes independent', async () => {
     delete process.env.CRM_DEPLOYMENT;
     process.env.CRM_REGISTRATION_PLAN = 'internal-test';

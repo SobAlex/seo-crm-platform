@@ -173,8 +173,8 @@ export class BriefsService {
     }
 
     const template = await this.prisma.briefTemplate.findFirst({
-      where: { companyId: actor.companyId },
-      orderBy: { createdAt: 'asc' },
+      where: { companyId: actor.companyId, archivedAt: null, questions: { some: {} } },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       include: { questions: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } },
     });
     if (!template || !template.questions.length) {

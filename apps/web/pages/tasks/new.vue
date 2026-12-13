@@ -36,6 +36,8 @@ const responsible = ref({ pm: '', seo: '' })
 const qWork = typeof route.query.work === 'string' && route.query.work in WORKS ? route.query.work : ''
 const qProject = typeof route.query.project === 'string' ? route.query.project : ''
 const qParent = typeof route.query.parentId === 'string' ? route.query.parentId : ''
+const qMonth = typeof route.query.planMonth === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(route.query.planMonth)
+  ? route.query.planMonth : undefined
 const defaultDue = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10)
 const form = reactive({
   project: '',
@@ -50,7 +52,7 @@ const form = reactive({
   co: [] as string[],
   watchers: [] as string[],
   estimate: '',
-  due: defaultDue,
+  due: qMonth ? '' : defaultDue,
   report: false,
   reportNote: ''
 })
@@ -139,6 +141,7 @@ async function submit() {
         description: form.description.trim(),
         projectId: form.project,
         parentId: form.parent || undefined,
+        planMonth: qMonth,
         categoryId: form.categoryId || undefined,
         roadmapStageId: form.roadmap || undefined,
         assigneeId: form.executor || undefined,

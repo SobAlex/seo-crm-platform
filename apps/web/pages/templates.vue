@@ -200,6 +200,16 @@ async function duplicateRoadmap(rm: Roadmap) {
     notify(apiErrorMessage(error), 'error')
   }
 }
+
+async function duplicateTemplate(kind: 'types' | 'stages' | 'works' | 'workflows', id: string) {
+  try {
+    await crmFetch(`/api/templates/${kind}/${id}/duplicate`, { method: 'POST', credentials: 'include' })
+    await refreshLibrary()
+    notify('Создана копия', 'success')
+  } catch (error) {
+    notify(apiErrorMessage(error), 'error')
+  }
+}
 function openRoadmapEdit(rm: Roadmap) {
   target.value = { roadmap: rm }
   roadmapEditOpen.value = true
@@ -539,7 +549,8 @@ async function removeRow(p: MonthPlan, rowId: string) {
 
     <!-- ============ ТИПЫ ПРОЕКТОВ ============ -->
     <div v-show="tab === 'types'">
-      <TemplatesTypesPanel :types="types" :counts="counts" @create="typeOpen = true" @edit="openTypeEdit" @remove="removeType" />
+      <TemplatesTypesPanel :types="types" :counts="counts" @create="typeOpen = true" @edit="openTypeEdit" @remove="removeType"
+        @duplicate="duplicateTemplate('types', $event)" />
     </div>
 
     <!-- ============ ДОРОЖНЫЕ КАРТЫ ============ -->
@@ -557,8 +568,10 @@ async function removeRow(p: MonthPlan, rowId: string) {
           @remove="removeRoadmap(rm)"
           @edit-direction="openDirectionEdit(rm, $event)"
           @remove-direction="removeDirection(rm, $event)"
+          @duplicate-direction="duplicateTemplate('stages', $event)"
           @edit-work="(dirId, w) => openWorkEdit(rm, dirId, w)"
           @remove-work="(dirId, workId) => removeWork(rm, dirId, workId)"
+          @duplicate-work="duplicateTemplate('works', $event)"
           @add-work="openWork(rm, $event)"
           @add-direction="openDirection(rm)"
           @workflow="openWorkflow"
@@ -607,6 +620,7 @@ async function removeRow(p: MonthPlan, rowId: string) {
         @edit="openWorkflowEdit"
         @configure="openWorkflow"
         @remove="removeWorkflow"
+        @duplicate="duplicateTemplate('workflows', $event)"
       />
     </div>
 

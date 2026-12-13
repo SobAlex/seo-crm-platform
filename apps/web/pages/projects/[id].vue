@@ -38,6 +38,7 @@ interface ApiStageItem {
   sourceTemplateItemId?: string | null
   title: string
   hours: number
+  sortOrder: number
   role?: string
   tasks?: {
     id: string
@@ -54,6 +55,7 @@ interface ApiStage {
   title: string
   monthIndex: number
   periodMonth: string
+  sortOrder: number
   items: ApiStageItem[]
 }
 
@@ -125,6 +127,7 @@ const loaded = ref(false)
 const liveTasks = ref<ApiTask[]>([])
 const roadmapStages = ref<ApiStage[]>([])
 const planTemplates = ref<PlanTemplateOption[]>([])
+const activePlans = ref<ApiMonthlyPlan[]>([])
 const projectReports = ref<ApiReport[]>([])
 const hoursLimit = ref<number | null>(null)
 const spentHoursTotal = ref(0)
@@ -490,6 +493,7 @@ async function loadProject() {
     liveTasks.value = row.tasks ?? []
     monthScopedTasks.value = null
     roadmapStages.value = row.roadmapStages ?? []
+    activePlans.value = row.monthlyPlans ?? []
     planTemplates.value = row.planTemplates?.length
       ? row.planTemplates
       : (row.monthlyPlans ?? []).map((mp, idx) => ({
@@ -957,6 +961,8 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
         <UiSegmented v-model="tab" :options="tabOptions" :hash="true" aria-label="Разделы проекта" class="min-w-0" />
         <div class="flex items-center gap-2 shrink-0 ml-auto">
           <div v-if="tab === 'roadmap' || tab === 'month'" class="flex items-center gap-2">
+            <UButton v-if="tab === 'month' && can('task.create')" color="white"
+              :to="{ path: '/tasks/new', query: { project: projectId, planMonth: selectedPlanMonth } }">Добавить задачу</UButton>
             <AccessGate :allowed="can('project.update')" :tip="TIP_TEAM">
               <button type="button" :disabled="!can('project.update')" :class="TAB_GHOST" @click="loadPlanOpen = true">Загрузить план</button>
             </AccessGate>
@@ -977,6 +983,18 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
         </div>
       </div>
     </template>
+
+    <ProjectPlanningControls
+      v-if="projectId && (tab === 'roadmap' || tab === 'month')"
+      :key="tab"
+      :project-id="projectKey"
+      :mode="tab"
+      :month="selectedPlanMonth"
+      :stages="roadmapStages"
+      :active-plan="activePlans.find(plan => plan.periodMonth.slice(0, 7) === selectedPlanMonth)?.name ?? null"
+      :free-tasks="liveTasks.filter(task => !task.monthlyPlanId)"
+      @changed="loadProject"
+    />
 
     <!-- ДОРОЖНАЯ КАРТА -->
     <div v-if="tab === 'roadmap'" class="space-y-6">

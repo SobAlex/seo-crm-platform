@@ -11,6 +11,7 @@ const emit = defineEmits<{
   create: []
   edit: [type: ProjectType]
   remove: [id: string]
+  duplicate: [id: string]
 }>()
 
 const { can } = useRole()
@@ -31,7 +32,7 @@ async function remove(t: ProjectType) {
     <div class="bg-white rounded-2xl shadow-card overflow-hidden">
       <p v-if="!types.length" class="px-4 lg:px-6 py-8 text-sm text-zinc-500">Нет созданных типов проектов</p>
       <ul v-else class="divide-y divide-zinc-100">
-        <li v-for="t in types" :key="t.id" class="px-4 lg:px-6 py-4 flex items-center justify-between gap-3">
+        <li v-for="t in types" :key="t.id" class="px-4 lg:px-6 py-4 flex flex-wrap items-center justify-between gap-3">
           <div class="flex items-center gap-3 lg:gap-4 min-w-0">
             <TemplatesTypeDot :color="t.color" class="w-2.5 h-2.5" />
             <div class="min-w-0">
@@ -40,6 +41,7 @@ async function remove(t: ProjectType) {
             </div>
           </div>
           <div class="flex items-center gap-3 text-xs shrink-0">
+            <TemplatesAct :allowed="can('templates.manage')" :tip="TIP_MANAGE" class="text-zinc-500 hover:text-zinc-900 transition" @click="emit('duplicate', t.id)">Дублировать</TemplatesAct>
             <TemplatesAct :allowed="can('templates.manage')" :tip="TIP_MANAGE" class="text-zinc-500 hover:text-zinc-900 transition" @click="emit('edit', t)">Редактировать</TemplatesAct>
             <span class="text-zinc-300">·</span>
             <TemplatesAct :allowed="can('templates.manage')" :tip="TIP_DELETE" class="text-zinc-500 hover:text-red-600 transition" @click="remove(t)">Удалить</TemplatesAct>

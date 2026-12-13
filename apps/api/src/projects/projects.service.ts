@@ -12,6 +12,11 @@ import { PrismaService } from '../prisma/prisma.service';
 import {
   AddRoadmapItemDto,
   ApplyMonthlyPlanDto,
+  AttachPlanTaskDto,
+  CreateWorkingRoadmapDto,
+  RoadmapWorkflowDto,
+  WorkingRoadmapItemDto,
+  WorkingRoadmapStageDto,
   CreateProjectDto,
   LoadPlanTemplateDto,
   ProjectMemberDto,
@@ -56,6 +61,16 @@ function normalizeMonthParam(raw?: string): string {
   const now = new Date();
   return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
 }
+
+type PlanWork = {
+  key: string;
+  title: string;
+  hours: number;
+  description?: string;
+  role?: string | null;
+  roadmapItemId?: string | null;
+  roadmapTaskTemplateId?: string | null;
+};
 
 @Injectable()
 export class ProjectsService {
@@ -282,9 +297,11 @@ export class ProjectsService {
           },
         },
         roadmapStages: {
+          where: this.liveStages(),
           orderBy: [{ monthIndex: 'asc' }, { sortOrder: 'asc' }],
           include: {
             roadmapItems: {
+              where: { archivedAt: null, trashedAt: null },
               orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
               include: {
                 tasks: {
@@ -303,7 +320,7 @@ export class ProjectsService {
             },
           },
         },
-        monthlyPlans: { orderBy: [{ monthIndex: 'asc' }, { sortOrder: 'asc' }] },
+        monthlyPlans: { where: { archivedAt: null, trashedAt: null }, orderBy: [{ monthIndex: 'asc' }, { sortOrder: 'asc' }] },
         metricPlans: { orderBy: { periodMonth: 'asc' } },
         metricFacts: { orderBy: { periodMonth: 'asc' } },
         reports: { where: reportWhere(actor, 'report.view'), orderBy: { periodMonth: 'desc' }, select: { id: true, month: true, title: true, status: true, sentAt: true, sentToEmail: true, createdAt: true } },
@@ -412,12 +429,14 @@ export class ProjectsService {
         title: stage.title,
         monthIndex: stage.monthIndex,
         periodMonth: stage.periodMonth,
+        sortOrder: stage.sortOrder,
         items: stage.roadmapItems.map((item) => ({
           id: item.id,
           stageId: item.stageId,
           sourceTemplateItemId: item.sourceTemplateItemId,
           title: item.title,
           hours: Number(item.hours),
+          sortOrder: item.sortOrder,
           role: item.role ?? 'seo',
           tasks: item.tasks.map((t) => ({
             id: t.id,
@@ -535,9 +554,7 @@ export class ProjectsService {
         ? await this.copyRoadmapAndSpawnTasks(tx, actor, project.id, start, resolvedRoadmap)
         : 0;
 
-      const monthlyPlanCount = projectTypeId
-        ? await this.copyMonthlyPlans(tx, actor.companyId, project.id, start, projectTypeId)
-        : 0;
+      const monthlyPlanCount = 0;
 
       if (dto.targetTraffic !== undefined || dto.targetLeads !== undefined) {
         await tx.projectMetricPlan.create({
@@ -1000,282 +1017,432 @@ export class ProjectsService {
     }));
   }
 
-  async loadPlanTemplate(actor: AuthPayload, id: string, dto: LoadPlanTemplateDto) {
-    const project = await this.ownedProject(actor, id, 'project.update');
-    await this.ensureProjectRoadmapItems(project.id);
-
-    type SourceWork = {
-      key: string;
-      roadmapItemId?: string | null;
-      roadmapTaskTemplateId?: string | null;
-      title: string;
-      hours: number;
-      description?: string | null;
-      monthlyPlanId?: string | null;
+  async planHours(actor: AuthPayload, id: string, month: string) {
+    const project = await this.ownedProject(actor, id, 'project.view');
+    const [budget, estimate] = await Promise.all([
+      this.budget.read(actor, project.id, month, undefined, true),
+      this.prisma.task.aggregate({
+        where: { ...taskViewWhere(actor), projectId: project.id, planMonth: month, archivedAt: null },
+        _sum: { plannedHours: true },
+      }),
+    ]);
+    const planned = estimate._sum.plannedHours ?? new Prisma.Decimal(0);
+    return {
+      plannedHours: planned.toFixed(2), availableHours: budget.availableHours,
+      spentHours: budget.spentHours, remainingHours: budget.remainingHours,
+      exceedsBudget: budget.availableHours === null ? null : planned.gt(budget.availableHours),
     };
-    const sourceItems: SourceWork[] = [];
+  }
 
+  async loadPlanTemplate(actor: AuthPayload, id: string, dto: LoadPlanTemplateDto) {
+    if (dto.planTemplateId && dto.templateStageId) throw new BadRequestException('Выберите один источник плана');
+    const authorized = await this.ownedProject(actor, id, 'project.update');
+    await this.ensureProjectRoadmapItems(authorized.id);
+    return this.planning(actor, id, async (tx, liveActor, project) => {
+      const source = await this.planSource(tx, project, dto);
+      const selectable = new Set(source.items.map((item) => item.key));
+      if (dto.selectedItemIds?.some((item) => !selectable.has(item))) {
+        throw new BadRequestException('Выбрана работа вне источника плана');
+      }
+      const selection = dto.selectedItemIds?.length
+        ? source.items.filter((item) => dto.selectedItemIds!.includes(item.key))
+        : source.items;
+      const plan = await this.workingPlan(tx, project.id, dto.planMonth, {
+        name: dto.name?.trim() || source.name,
+        replace: dto.mode === 'replace',
+        sourceTemplateId: source.templateId,
+      });
+      const createdIds = await this.materializePlanTasks(tx, liveActor, plan, selection);
+      return { monthlyPlanId: plan.id, createdCount: createdIds.length, planMonth: dto.planMonth, createdTaskIds: createdIds };
+    });
+  }
+
+  private async planSource(
+    tx: Prisma.TransactionClient,
+    project: { id: string; companyId: string; projectTypeId: string | null },
+    dto: LoadPlanTemplateDto,
+  ): Promise<{ name?: string; templateId?: string; items: PlanWork[] }> {
     if (dto.planTemplateId) {
-      const tpl = await this.prisma.monthlyPlanTemplate.findFirst({
-        where: { id: dto.planTemplateId, projectType: { companyId: actor.companyId } },
-        include: { tasks: { orderBy: { sortOrder: 'asc' } } },
+      const template = await tx.monthlyPlanTemplate.findFirst({
+        where: { id: dto.planTemplateId, projectType: { companyId: project.companyId },
+          ...(project.projectTypeId && { projectTypeId: project.projectTypeId }) },
+        include: { tasks: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } },
       });
-      if (tpl) {
-        for (const t of tpl.tasks) {
-          sourceItems.push({
-            key: t.id,
-            roadmapTaskTemplateId: t.roadmapTaskTemplateId,
-            title: t.title,
-            hours: Number(t.defaultHours),
-            description: tpl.name,
-          });
-        }
-      } else {
-        const projectPlan = await this.prisma.projectMonthlyPlan.findFirst({
-          where: { id: dto.planTemplateId, projectId: project.id },
-        });
-        if (!projectPlan) throw new NotFoundException('Шаблон плана не найден');
-        const rawList = Array.isArray(projectPlan.items)
-          ? (projectPlan.items as Array<{ id?: string; roadmapTaskTemplateId?: string | null; title?: string; hours?: number }>)
-          : [];
-        rawList.forEach((raw, idx) => {
-          if (!raw?.title) return;
-          sourceItems.push({
-            key: raw.id || `${projectPlan.id}__${idx}`,
-            roadmapTaskTemplateId: raw.roadmapTaskTemplateId ?? null,
-            title: raw.title,
-            hours: Number(raw.hours) || 0,
-            description: projectPlan.name,
-            monthlyPlanId: projectPlan.id,
-          });
-        });
+      if (template) {
+        return {
+          name: template.name,
+          templateId: template.id,
+          items: template.tasks.map((item) => ({
+            key: item.id, roadmapTaskTemplateId: item.roadmapTaskTemplateId, title: item.title,
+            hours: Number(item.defaultHours), description: template.name, role: item.assigneeRole,
+          })),
+        };
       }
-    } else if (dto.templateStageId) {
-      const projectStage = await this.prisma.projectRoadmapStage.findFirst({
-        where: { id: dto.templateStageId, projectId: project.id },
-        include: { roadmapItems: { orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }] } },
+      const plan = await tx.projectMonthlyPlan.findFirst({
+        where: { id: dto.planTemplateId, projectId: project.id, archivedAt: null, trashedAt: null },
       });
-      if (projectStage) {
-        for (const item of projectStage.roadmapItems) {
-          sourceItems.push({
-            key: item.id,
-            roadmapItemId: item.id,
-            roadmapTaskTemplateId: item.sourceTemplateItemId,
-            title: item.title,
-            hours: Number(item.hours),
-            description: projectStage.title,
-          });
-        }
-      } else {
-        const tplStage = await this.prisma.roadmapStageTemplate.findFirst({
-          where: { id: dto.templateStageId, template: { projectType: { companyId: actor.companyId } } },
-          include: { tasks: { orderBy: { sortOrder: 'asc' } } },
-        });
-        if (!tplStage) throw new NotFoundException('Этап шаблона не найден');
-        for (const work of tplStage.tasks) {
-          sourceItems.push({
-            key: work.id,
-            roadmapTaskTemplateId: work.id,
-            title: work.title,
-            hours: Number(work.defaultHours),
-            description: tplStage.title,
-          });
-        }
-      }
+      if (!plan) throw new NotFoundException('Шаблон или план не найден');
+      const legacy = Array.isArray(plan.items) ? plan.items as unknown as Array<Partial<PlanWork> & { id?: string }> : [];
+      return {
+        name: plan.name, templateId: plan.monthlyPlanTemplateId ?? undefined,
+        items: legacy.flatMap((item, index) => item?.title ? [{
+          key: item.id || item.key || plan.id + '__' + index,
+          title: item.title, hours: Number(item.hours) || 0, description: plan.name,
+          roadmapTaskTemplateId: item.roadmapTaskTemplateId, role: item.role,
+        }] : []),
+      };
     }
+    if (dto.templateStageId) {
+      const stage = await tx.projectRoadmapStage.findFirst({
+        where: { id: dto.templateStageId, projectId: project.id, ...this.liveStages() },
+        include: { roadmapItems: { where: { archivedAt: null, trashedAt: null }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } },
+      });
+      if (stage) return { name: stage.title, items: this.worksOf(stage) };
+      const templateStage = await tx.roadmapStageTemplate.findFirst({
+        where: { id: dto.templateStageId, template: { projectType: { companyId: project.companyId },
+          ...(project.projectTypeId && { projectTypeId: project.projectTypeId }) } },
+        include: { tasks: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } },
+      });
+      if (!templateStage) throw new NotFoundException('Этап шаблона не найден');
+      return {
+        name: templateStage.title,
+        items: templateStage.tasks.map((item) => ({
+          key: item.id, roadmapTaskTemplateId: item.id, title: item.title, hours: Number(item.defaultHours),
+          role: item.assigneeRole, description: templateStage.title,
+        })),
+      };
+    }
+    return { items: [] };
+  }
 
-    const selected = dto.selectedItemIds?.length
-      ? sourceItems.filter((item) => dto.selectedItemIds!.includes(item.key))
-      : sourceItems;
+  private async workingPlan(
+    tx: Prisma.TransactionClient,
+    projectId: string,
+    month: string,
+    options: { name?: string; replace?: boolean; sourceTemplateId?: string } = {},
+  ) {
+    const periodMonth = monthDate(month);
+    const current = await tx.projectMonthlyPlan.findFirst({ where: { projectId, periodMonth, archivedAt: null, trashedAt: null } });
+    if (current && !options.replace) return current;
+    if (current) await tx.projectMonthlyPlan.update({ where: { id: current.id }, data: { archivedAt: new Date() } });
+    return tx.projectMonthlyPlan.create({
+      data: { projectId, periodMonth, monthIndex: 1, name: options.name || 'План ' + month,
+        monthlyPlanTemplateId: options.sourceTemplateId },
+    });
+  }
 
-    const projectRoadmapItems = await this.prisma.projectRoadmapItem.findMany({
-      where: { projectId: project.id },
-      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+  private async materializePlanTasks(
+    tx: Prisma.TransactionClient, actor: AuthPayload,
+    plan: { id: string; projectId: string; periodMonth: Date; items: Prisma.JsonValue },
+    items: PlanWork[],
+  ) {
+    const month = toPlanMonth(plan.periodMonth)!;
+    const workflow = await this.defaultRoadmapWorkflow(tx, plan.projectId);
+    const works = await tx.projectRoadmapItem.findMany({
+      where: { projectId: plan.projectId, archivedAt: null, trashedAt: null, stage: this.liveStages() },
       select: { id: true, stageId: true, sourceTemplateItemId: true },
     });
-
-    const deadline = monthEndDate(dto.planMonth);
-    const createdIds = await this.prisma.$transaction(async (tx) => {
-      const ids: string[] = [];
-      for (const work of selected) {
-        const matched = this.matchRoadmapItem(projectRoadmapItems, work);
-        const created = await tx.task.create({
-          data: {
-            projectId: project.id,
-            creatorId: actor.sub,
-            roadmapItemId: matched?.id ?? null,
-            roadmapStageId: matched?.stageId ?? null,
-            monthlyPlanId: work.monthlyPlanId ?? null,
-            planMonth: dto.planMonth,
-            title: work.title.trim(),
-            description: work.description ?? null,
-            plannedHours: work.hours,
-            deadline,
-            lifecycleStatus: TaskLifecycleStatus.PLANNED,
-            isInReport: true,
-          },
-        });
-        ids.push(created.id);
-      }
-      return ids;
+    const ids: string[] = [];
+    const keys = new Set<string>();
+    const snapshot = [...(Array.isArray(plan.items) ? plan.items : [])];
+    for (const item of items) {
+      const matched = this.matchRoadmapItem(works, item);
+      const key = matched ? 'work:' + matched.id : 'source:' + item.key;
+      if (keys.has(key)) continue;
+      keys.add(key);
+      const existing = await tx.task.findFirst({
+        where: {
+          projectId: plan.projectId, planMonth: month,
+          OR: [{ planSourceKey: key }, ...(matched ? [{ roadmapItemId: matched.id }] : [])],
+        },
+        select: { id: true },
+      });
+      if (existing) continue;
+      const created = await tx.task.create({
+        data: {
+          projectId: plan.projectId, creatorId: actor.sub, reporterId: actor.sub,
+          roadmapItemId: matched?.id ?? null, roadmapStageId: matched?.stageId ?? null,
+          monthlyPlanId: plan.id, planMonth: month, planSourceKey: key,
+          title: item.title, description: item.description,
+          ...workflow,
+          plannedHours: item.hours, deadline: monthEndDate(month),
+          isInReport: true,
+          statusHistory: { create: { changedById: actor.sub, newStatus: 'PLANNED' } },
+        },
+      });
+      snapshot.push({ id: item.key, title: item.title, hours: item.hours, role: item.role ?? 'seo',
+        roadmapTaskTemplateId: item.roadmapTaskTemplateId ?? null });
+      ids.push(created.id);
+    }
+    if (ids.length) await tx.projectMonthlyPlan.update({
+      where: { id: plan.id }, data: { items: snapshot as Prisma.InputJsonValue },
     });
+    return ids;
+  }
 
-    return { createdCount: createdIds.length, planMonth: dto.planMonth, createdTaskIds: createdIds };
+  private worksOf(stage: { title: string; roadmapItems: Array<{ id: string; title: string; hours: Prisma.Decimal; role: string | null; sourceTemplateItemId: string | null }> }) {
+    return stage.roadmapItems.map((item): PlanWork => ({
+      key: item.id, title: item.title, description: stage.title, roadmapItemId: item.id,
+      roadmapTaskTemplateId: item.sourceTemplateItemId, hours: Number(item.hours), role: item.role,
+    }));
+  }
+
+  private liveStages(): Prisma.ProjectRoadmapStageWhereInput {
+    return { archivedAt: null, trashedAt: null,
+      OR: [{ roadmapId: null }, { roadmap: { archivedAt: null, trashedAt: null } }] };
+  }
+
+  private planning<T>(
+    actor: AuthPayload, id: string,
+    work: (tx: Prisma.TransactionClient, actor: AuthPayload, project: Awaited<ReturnType<ProjectsService['ownedProject']>>) => Promise<T>,
+    action: Parameters<typeof assertCanWithContext>[1] = 'project.update',
+  ): Promise<T> {
+    return this.prisma.$transaction(async (tx) => {
+      await lockCompany(tx, actor.companyId);
+      const activeActor = await currentActor(tx, actor);
+      const project = await this.ownedProject(activeActor, id, action, tx);
+      if (project.archivedAt || project.status === 'ARCHIVED') throw new ConflictException('Проект находится в архиве');
+      return work(tx, activeActor, project);
+    });
   }
 
   async addRoadmapItem(actor: AuthPayload, id: string, dto: AddRoadmapItemDto) {
-    const project = await this.ownedProject(actor, id, 'task.create');
-    await this.ensureProjectRoadmapItems(project.id);
-
-    if (dto.assigneeId) {
-      const member = await this.prisma.companyMember.findFirst({
-        where: { companyId: actor.companyId, userId: dto.assigneeId, isActive: true },
-        select: { userId: true },
+    const title = dto.title.trim();
+    if (!title) throw new BadRequestException('Укажите название работы');
+    return this.planning(actor, id, async (tx, liveActor, project) => {
+      if (dto.assigneeId) await this.validateTaskAssignee(tx, liveActor, dto.assigneeId);
+      const stage = await this.resolveOrCreateStage(tx, project.id, dto.stageId, dto.newStageTitle);
+      const lastOrder = await tx.projectRoadmapItem.aggregate({ where: { stageId: stage.id }, _max: { sortOrder: true } });
+      const item = await tx.projectRoadmapItem.create({
+        data: { projectId: project.id, stageId: stage.id, title, hours: dto.hours ?? 0, sortOrder: (lastOrder._max.sortOrder ?? 0) + 1 },
       });
-      if (!member) throw new NotFoundException('Сотрудник не найден');
-    }
-
-    const stage = await this.resolveOrCreateStage(project.id, dto.stageId, dto.newStageTitle);
-    const lastOrder = await this.prisma.projectRoadmapItem.aggregate({
-      where: { stageId: stage.id },
-      _max: { sortOrder: true },
-    });
-
-    const item = await this.prisma.projectRoadmapItem.create({
-      data: {
-        projectId: project.id,
-        stageId: stage.id,
-        title: dto.title.trim(),
-        hours: dto.hours ?? 0,
-        sortOrder: (lastOrder._max.sortOrder ?? 0) + 1,
-      },
-    });
-
-    let taskId: string | null = null;
-    if (dto.planMonth) {
-      const task = await this.prisma.task.create({
-        data: {
-          projectId: project.id,
-          creatorId: actor.sub,
-          assigneeId: dto.assigneeId || null,
-          roadmapStageId: stage.id,
-          roadmapItemId: item.id,
-          planMonth: dto.planMonth,
-          title: item.title,
-          description: stage.title,
-          plannedHours: item.hours,
-          deadline: monthEndDate(dto.planMonth),
-          lifecycleStatus: TaskLifecycleStatus.PLANNED,
-          isInReport: true,
-        },
-      });
-      taskId = task.id;
-    }
-
-    return {
-      item: {
-        id: item.id,
-        stageId: item.stageId,
-        title: item.title,
-        hours: Number(item.hours),
-      },
-      taskId,
-    };
+      let taskId: string | null = null;
+      if (dto.planMonth) {
+        const plan = await this.workingPlan(tx, project.id, dto.planMonth);
+        const workflow = await this.defaultRoadmapWorkflow(tx, project.id);
+        const task = await tx.task.create({
+          data: {
+            projectId: project.id, creatorId: liveActor.sub, reporterId: liveActor.sub, assigneeId: dto.assigneeId || null,
+            roadmapStageId: stage.id, roadmapItemId: item.id, monthlyPlanId: plan.id, planSourceKey: 'work:' + item.id,
+            planMonth: dto.planMonth, title, description: stage.title, plannedHours: item.hours,
+            ...workflow,
+            deadline: monthEndDate(dto.planMonth), isInReport: true,
+            statusHistory: { create: { changedById: liveActor.sub, newStatus: 'PLANNED' } },
+          },
+        });
+        taskId = task.id;
+      }
+      return { item: { id: item.id, stageId: item.stageId, title, hours: Number(item.hours) }, taskId };
+    }, 'task.create');
   }
 
   async scheduleRoadmapItem(actor: AuthPayload, id: string, itemId: string, dto: ScheduleRoadmapItemDto) {
-    const project = await this.ownedProject(actor, id, 'task.create');
-    await this.ensureProjectRoadmapItems(project.id);
-
-    const item = await this.prisma.projectRoadmapItem.findFirst({
-      where: { id: itemId, projectId: project.id },
-      include: { stage: { select: { id: true, title: true } } },
-    });
-    if (!item) throw new NotFoundException('Пункт дорожной карты не найден');
-
-    if (dto.assigneeId) {
-      const member = await this.prisma.companyMember.findFirst({
-        where: { companyId: actor.companyId, userId: dto.assigneeId, isActive: true },
-        select: { userId: true },
+    const authorized = await this.ownedProject(actor, id, 'task.create');
+    await this.ensureProjectRoadmapItems(authorized.id);
+    return this.planning(actor, id, async (tx, liveActor, project) => {
+      const item = await tx.projectRoadmapItem.findFirst({
+        where: { id: itemId, projectId: project.id, archivedAt: null, trashedAt: null, stage: this.liveStages() },
+        include: { stage: { select: { id: true, title: true } } },
       });
-      if (!member) throw new NotFoundException('Сотрудник не найден');
-    }
+      if (!item) throw new NotFoundException('Пункт дорожной карты не найден');
+      const previous = await tx.task.findFirst({
+        where: { projectId: project.id, planMonth: dto.planMonth, roadmapItemId: item.id },
+      });
+      if (previous?.trashedAt) throw new ConflictException('Работа уже связана с задачей в корзине');
+      if (dto.assigneeId && !previous) await this.validateTaskAssignee(tx, liveActor, dto.assigneeId);
+      const plan = previous ? null : await this.workingPlan(tx, project.id, dto.planMonth);
+      const workflow = previous ? {} : await this.defaultRoadmapWorkflow(tx, project.id);
+      const task = previous ?? await tx.task.create({
+        data: {
+          projectId: project.id, creatorId: liveActor.sub, reporterId: liveActor.sub,
+          assigneeId: dto.assigneeId || null, roadmapStageId: item.stageId, roadmapItemId: item.id,
+          monthlyPlanId: plan!.id, planMonth: dto.planMonth, planSourceKey: 'work:' + item.id,
+          title: item.title, description: item.stage.title, plannedHours: dto.plannedHours ?? item.hours,
+          ...workflow,
+          deadline: dto.dueDate ? new Date(dto.dueDate) : monthEndDate(dto.planMonth), isInReport: true,
+          statusHistory: { create: { changedById: liveActor.sub, newStatus: 'PLANNED' } },
+        },
+      });
+      return { id: task.id, title: task.title, status: task.lifecycleStatus, planMonth: task.planMonth,
+        roadmapItemId: task.roadmapItemId, roadmapStageId: task.roadmapStageId };
+    }, 'task.create');
+  }
 
-    const task = await this.prisma.task.create({
-      data: {
-        projectId: project.id,
-        creatorId: actor.sub,
-        assigneeId: dto.assigneeId || null,
-        roadmapStageId: item.stageId,
-        roadmapItemId: item.id,
-        planMonth: dto.planMonth,
-        title: item.title,
-        description: item.stage.title,
-        plannedHours: dto.plannedHours ?? item.hours,
-        deadline: dto.dueDate ? new Date(dto.dueDate) : monthEndDate(dto.planMonth),
-        lifecycleStatus: TaskLifecycleStatus.PLANNED,
-        isInReport: true,
-      },
+  async updateRoadmapItem(actor: AuthPayload, id: string, itemId: string, dto: WorkingRoadmapItemDto) {
+    const title = dto.title.trim();
+    if (!title) throw new BadRequestException('Укажите название работы');
+    return this.planning(actor, id, async (tx, _, project) => {
+      const item = await tx.projectRoadmapItem.findFirst({
+        where: { id: itemId, projectId: project.id, archivedAt: null, trashedAt: null, stage: this.liveStages() },
+        select: { id: true },
+      });
+      if (!item) throw new NotFoundException('Действующая работа карты не найдена');
+      return tx.projectRoadmapItem.update({ where: { id: item.id }, data: { ...dto, title } });
     });
+  }
 
+  private async defaultRoadmapWorkflow(tx: Prisma.TransactionClient, projectId: string) {
+    const roadmap = await tx.projectRoadmap.findFirst({
+      where: { projectId, archivedAt: null, trashedAt: null },
+      select: { defaultWorkflow: { select: { id: true, statuses: {
+        orderBy: [{ isInitial: 'desc' }, { sortOrder: 'asc' }, { id: 'asc' }], take: 1, select: { id: true },
+      } } } },
+    });
     return {
-      id: task.id,
-      title: task.title,
-      status: task.lifecycleStatus,
-      planMonth: task.planMonth,
-      roadmapItemId: task.roadmapItemId,
-      roadmapStageId: task.roadmapStageId,
+      categoryId: roadmap?.defaultWorkflow?.id ?? null,
+      workflowStatusId: roadmap?.defaultWorkflow?.statuses[0]?.id ?? null,
     };
+  }
+
+  private async validateTaskAssignee(tx: Prisma.TransactionClient, actor: AuthPayload, id: string) {
+    if (!await tx.companyMember.findFirst({
+      where: { companyId: actor.companyId, userId: id, isActive: true, blockedAt: null,
+        role: { not: 'client' }, user: { blockedAt: null } },
+      select: { id: true },
+    })) throw new NotFoundException('Сотрудник не найден');
+  }
+
+  async configureRoadmap(actor: AuthPayload, id: string, dto: CreateWorkingRoadmapDto) {
+    return this.planning(actor, id, async (tx, liveActor, project) => {
+      const active = await tx.projectRoadmap.findFirst({
+        where: { projectId: project.id, archivedAt: null, trashedAt: null },
+      });
+      if (active && !dto.replace) {
+        if (active.sourceTemplateId === (dto.templateId ?? null)) return { id: active.id, created: false };
+        throw new ConflictException('Подтвердите замену рабочей карты');
+      }
+      const template = dto.templateId ? await this.ownedRoadmap(tx, actor.companyId, dto.templateId) : null;
+      if (template && project.projectTypeId !== null && project.projectTypeId !== template.projectTypeId) {
+        throw new BadRequestException('Шаблон должен соответствовать типу проекта');
+      }
+      if (active) {
+        await tx.projectRoadmap.update({ where: { id: active.id }, data: { archivedAt: new Date() } });
+      }
+      if (template) {
+        await this.copyRoadmapAndSpawnTasks(tx, liveActor, project.id, project.startDate ?? monthDate(), template, false);
+      } else {
+        await tx.projectRoadmap.create({ data: { projectId: project.id } });
+      }
+      const roadmap = await tx.projectRoadmap.findFirstOrThrow({ where: { projectId: project.id, archivedAt: null, trashedAt: null } });
+      await tx.activityLog.create({ data: {
+        companyId: actor.companyId, projectId: project.id, actorId: actor.sub, action: 'project.roadmap.created',
+        entity: 'ProjectRoadmap', entityId: roadmap.id, summary: 'Создана рабочая карта',
+        metadata: { previousRoadmapId: active?.id ?? null, templateId: dto.templateId ?? null },
+      }});
+      return { id: roadmap.id, created: true };
+    }, 'project.apply_template');
+  }
+
+  async roadmapState(actor: AuthPayload, id: string) {
+    const project = await this.ownedProject(actor, id, 'project.view');
+    return this.prisma.projectRoadmap.findMany({
+      where: { projectId: project.id, trashedAt: null },
+      select: { id: true, sourceTemplateId: true, defaultWorkflowId: true, createdAt: true, archivedAt: true, _count: { select: { stages: true } } },
+      orderBy: [{ archivedAt: { sort: 'desc', nulls: 'first' } }, { createdAt: 'desc' }, { id: 'desc' }],
+    });
+  }
+
+  async setRoadmapWorkflow(actor: AuthPayload, id: string, roadmapId: string, dto: RoadmapWorkflowDto) {
+    return this.planning(actor, id, async (tx, liveActor, project) => {
+      const roadmap = await tx.projectRoadmap.findFirst({
+        where: { id: roadmapId, projectId: project.id, archivedAt: null, trashedAt: null },
+      });
+      if (!roadmap) throw new NotFoundException('Действующая карта не найдена');
+      const workflowId = dto.workflowId || null;
+      if (workflowId && !await tx.workflowCategory.findFirst({
+        where: { id: workflowId, companyId: liveActor.companyId }, select: { id: true },
+      })) throw new NotFoundException('Бизнес-процесс не найден');
+      if (roadmap.defaultWorkflowId !== workflowId) {
+        await tx.projectRoadmap.update({ where: { id: roadmap.id }, data: { defaultWorkflowId: workflowId } });
+        await tx.activityLog.create({ data: {
+          companyId: liveActor.companyId, projectId: project.id, actorId: liveActor.sub, entity: 'ProjectRoadmap', entityId: roadmap.id,
+          action: 'project.roadmap.workflow', summary: 'Изменён процесс рабочей карты',
+          metadata: { previous: roadmap.defaultWorkflowId, workflowId },
+        } });
+      }
+      return { id: roadmap.id, defaultWorkflowId: workflowId };
+    });
+  }
+
+  async setRoadmapArchive(actor: AuthPayload, id: string, roadmapId: string, restore: boolean) {
+    return this.planning(actor, id, async (tx, liveActor, project) => {
+      const roadmap = await tx.projectRoadmap.findFirst({ where: { id: roadmapId, projectId: project.id, trashedAt: null } });
+      if (!roadmap) throw new NotFoundException('Карта не найдена');
+      if (restore) {
+        const existing = await tx.projectRoadmap.findFirst({
+          where: { projectId: project.id, id: { not: roadmapId }, archivedAt: null, trashedAt: null }, select: { id: true },
+        });
+        if (existing) throw new ConflictException('Сначала архивируйте действующую карту');
+      }
+      const saved = await tx.projectRoadmap.update({
+        where: { id: roadmapId }, data: { archivedAt: restore ? null : roadmap.archivedAt ?? new Date() },
+      });
+      if (Boolean(roadmap.archivedAt) !== Boolean(saved.archivedAt)) await tx.activityLog.create({ data: {
+        companyId: actor.companyId, projectId: project.id, actorId: liveActor.sub, entity: 'ProjectRoadmap', entityId: roadmap.id,
+        action: restore ? 'project.roadmap.restored' : 'project.roadmap.archived', summary: restore ? 'Карта восстановлена' : 'Карта архивирована',
+      }});
+      return { id: saved.id, archivedAt: saved.archivedAt };
+    }, 'project.apply_template');
+  }
+
+  async saveWorkingStage(actor: AuthPayload, id: string, dto: WorkingRoadmapStageDto, stageId?: string) {
+    const title = dto.title.trim();
+    if (!title) throw new BadRequestException('Укажите название этапа');
+    return this.planning(actor, id, async (tx, _, project) => {
+      const periodMonth = monthDate(dto.month);
+      const start = project.startDate ?? periodMonth;
+      const monthIndex = Math.max(1, (periodMonth.getUTCFullYear() - start.getUTCFullYear()) * 12
+        + periodMonth.getUTCMonth() - start.getUTCMonth() + 1);
+      if (stageId) {
+        const stage = await tx.projectRoadmapStage.findFirst({ where: { id: stageId, projectId: project.id, ...this.liveStages() } });
+        if (!stage) throw new NotFoundException('Действующий этап карты не найден');
+        return tx.projectRoadmapStage.update({ where: { id: stageId }, data: { title, periodMonth, monthIndex, sortOrder: dto.sortOrder } });
+      }
+      const roadmap = await this.workingRoadmap(tx, project.id);
+      const order = await tx.projectRoadmapStage.aggregate({ where: { roadmapId: roadmap.id }, _max: { sortOrder: true } });
+      return tx.projectRoadmapStage.create({
+        data: { projectId: project.id, roadmapId: roadmap.id, title, periodMonth, monthIndex,
+          sortOrder: dto.sortOrder ?? (order._max.sortOrder ?? 0) + 1 },
+      });
+    });
+  }
+
+  private async workingRoadmap(tx: Prisma.TransactionClient, projectId: string) {
+    const scope = { projectId, archivedAt: null, trashedAt: null };
+    return await tx.projectRoadmap.findFirst({ where: scope }) ?? tx.projectRoadmap.create({ data: { projectId } });
   }
 
   async applyMonthlyPlan(actor: AuthPayload, id: string, dto: ApplyMonthlyPlanDto) {
     if (dto.monthlyPlanId) {
-      const res = await this.loadPlanTemplate(actor, id, {
-        planTemplateId: dto.monthlyPlanId,
-        planMonth: dto.month,
-      });
-      return { createdCount: res.createdCount };
+      return this.loadPlanTemplate(actor, id, { planTemplateId: dto.monthlyPlanId, planMonth: dto.month });
     }
     const project = await this.ownedProject(actor, id, 'project.update');
     await this.ensureProjectRoadmapItems(project.id);
-    const targetMonth = monthDate(dto.month);
-    const monthlyPlan = await this.prisma.projectMonthlyPlan.findFirst({
-      where: { projectId: project.id, periodMonth: targetMonth, archivedAt: null, trashedAt: null },
-    });
-    if (monthlyPlan) {
-      const res = await this.loadPlanTemplate(actor, id, {
-        planTemplateId: monthlyPlan.id,
-        planMonth: dto.month,
+    return this.planning(actor, id, async (tx, activeActor, current) => {
+      const plan = await this.workingPlan(tx, current.id, dto.month);
+      const stages = await tx.projectRoadmapStage.findMany({
+        where: { projectId: current.id, periodMonth: plan.periodMonth, ...this.liveStages() },
+        orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+        include: { roadmapItems: { where: { archivedAt: null, trashedAt: null }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } },
       });
-      return { createdCount: res.createdCount };
-    }
-    const stages = await this.prisma.projectRoadmapStage.findMany({
-      where: { projectId: project.id, periodMonth: targetMonth },
-      orderBy: { sortOrder: 'asc' },
-      include: { roadmapItems: { orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }] } },
+      const ids = await this.materializePlanTasks(tx, activeActor, plan, stages.flatMap((stage) => this.worksOf(stage)));
+      return { monthlyPlanId: plan.id, createdCount: ids.length, planMonth: dto.month };
     });
-    let createdCount = 0;
-    for (const stage of stages) {
-      for (const item of stage.roadmapItems) {
-        await this.prisma.task.create({
-          data: {
-            projectId: project.id,
-            roadmapStageId: stage.id,
-            roadmapItemId: item.id,
-            planMonth: dto.month,
-            creatorId: actor.sub,
-            title: item.title,
-            description: stage.title,
-            plannedHours: item.hours,
-            deadline: monthEndDate(dto.month),
-            lifecycleStatus: TaskLifecycleStatus.PLANNED,
-            isInReport: true,
-          },
-        });
-        createdCount += 1;
-      }
-    }
-    return { createdCount };
+  }
+
+  async attachPlanTask(actor: AuthPayload, id: string, month: string, dto: AttachPlanTaskDto) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new BadRequestException('Укажите месяц плана');
+    return this.planning(actor, id, async (tx, liveActor, project) => {
+      const task = await tx.task.findFirst({
+        where: { ...taskViewWhere(liveActor), id: dto.taskId, projectId: project.id, archivedAt: null },
+      });
+      if (!task) throw new NotFoundException('Задача не найдена');
+      const plan = await this.workingPlan(tx, project.id, month);
+      if (task.monthlyPlanId === plan.id) return { id: task.id, monthlyPlanId: plan.id, planMonth: month };
+      if (task.monthlyPlanId) throw new ConflictException('Задача уже прикреплена к рабочему плану');
+      return tx.task.update({ where: { id: task.id }, data: { monthlyPlanId: plan.id, planMonth: month },
+        select: { id: true, monthlyPlanId: true, planMonth: true } });
+    });
   }
 
   private matchRoadmapItem(
@@ -1290,28 +1457,30 @@ export class ProjectsService {
     return candidates.length === 1 ? candidates[0] : undefined;
   }
 
-  private async resolveOrCreateStage(projectId: string, stageId?: string, newStageTitle?: string) {
+  private async resolveOrCreateStage(tx: Prisma.TransactionClient, projectId: string, stageId?: string, newStageTitle?: string) {
     if (stageId) {
-      const found = await this.prisma.projectRoadmapStage.findFirst({
-        where: { id: stageId, projectId },
+      const found = await tx.projectRoadmapStage.findFirst({
+        where: { id: stageId, projectId, ...this.liveStages() },
         select: { id: true, title: true },
       });
       if (!found) throw new NotFoundException('Направление дорожной карты не найдено');
       return found;
     }
-    const firstExisting = await this.prisma.projectRoadmapStage.findFirst({
-      where: { projectId },
+    const roadmap = await this.workingRoadmap(tx, projectId);
+    const firstExisting = await tx.projectRoadmapStage.findFirst({
+      where: { projectId, roadmapId: roadmap.id, ...this.liveStages() },
       orderBy: [{ monthIndex: 'asc' }, { sortOrder: 'asc' }],
       select: { id: true, title: true },
     });
     if (firstExisting && !newStageTitle?.trim()) return firstExisting;
-    const lastStage = await this.prisma.projectRoadmapStage.aggregate({
-      where: { projectId },
+    const lastStage = await tx.projectRoadmapStage.aggregate({
+      where: { projectId, roadmapId: roadmap.id, ...this.liveStages() },
       _max: { monthIndex: true, sortOrder: true },
     });
-    return this.prisma.projectRoadmapStage.create({
+    return tx.projectRoadmapStage.create({
       data: {
         projectId,
+        roadmapId: roadmap.id,
         title: newStageTitle?.trim() || 'Дополнительные работы',
         monthIndex: Math.max(1, lastStage._max.monthIndex ?? 1),
         periodMonth: monthDate(),
@@ -1323,7 +1492,7 @@ export class ProjectsService {
 
   private async ensureProjectRoadmapItems(projectId: string) {
     const stages = await this.prisma.projectRoadmapStage.findMany({
-      where: { projectId },
+      where: { projectId, ...this.liveStages() },
       include: { _count: { select: { roadmapItems: true } } },
     });
     for (const stage of stages) {
@@ -1381,8 +1550,8 @@ export class ProjectsService {
     projectId: string,
     start: Date,
     template: Awaited<ReturnType<ProjectsService['ownedRoadmap']>>,
+    spawn = true,
   ) {
-    if (!template.stages.length) return 0;
     const roadmap = await tx.projectRoadmap.create({
       data: { projectId, sourceTemplateId: template.id },
       select: { id: true },
@@ -1424,12 +1593,15 @@ export class ProjectsService {
             sortOrder: idx + 1,
           },
         });
-        if (stage.monthIndex === firstMonth) {
+        if (spawn && stage.monthIndex === firstMonth && planMonthStr) {
+          const plan = await this.workingPlan(tx, projectId, planMonthStr);
           await tx.task.create({
             data: {
               projectId,
               roadmapStageId: createdStage.id,
               roadmapItemId: createdItem.id,
+              monthlyPlanId: plan.id,
+              planSourceKey: 'work:' + createdItem.id,
               planMonth: planMonthStr,
               creatorId: actor.sub,
               title: work.title,
@@ -1438,6 +1610,7 @@ export class ProjectsService {
               deadline: planMonthStr ? monthEndDate(planMonthStr) : null,
               lifecycleStatus: TaskLifecycleStatus.PLANNED,
               isInReport: true,
+              statusHistory: { create: { changedById: actor.sub, newStatus: 'PLANNED' } },
             },
           });
           count += 1;
@@ -1447,44 +1620,4 @@ export class ProjectsService {
     return count;
   }
 
-  /** Копирует все месячные планы типа проекта в ProjectMonthlyPlan с привязкой к дате старта. */
-  private async copyMonthlyPlans(
-    tx: Prisma.TransactionClient,
-    companyId: string,
-    projectId: string,
-    start: Date,
-    projectTypeId: string,
-  ) {
-    const templates = await tx.monthlyPlanTemplate.findMany({
-      where: { projectTypeId, projectType: { companyId } },
-      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-      include: { tasks: { orderBy: { sortOrder: 'asc' } } },
-    });
-    let count = 0;
-    for (let idx = 0; idx < templates.length; idx++) {
-      const plan = templates[idx]!;
-      const monthIndex = idx + 1;
-      const periodMonth = addMonths(start, monthIndex - 1);
-      const items = plan.tasks.map((item) => ({
-        roadmapTaskTemplateId: item.roadmapTaskTemplateId,
-        title: item.title,
-        hours: Number(item.defaultHours),
-        role: item.assigneeRole ?? 'seo',
-      }));
-      await tx.projectMonthlyPlan.create({
-        data: {
-          projectId,
-          monthlyPlanTemplateId: plan.id,
-          name: plan.name,
-          description: plan.description,
-          monthIndex,
-          periodMonth,
-          sortOrder: plan.sortOrder,
-          items,
-        },
-      });
-      count += 1;
-    }
-    return count;
-  }
 }

@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { AuthPayload } from '../auth/auth.types';
 import { AllowExternalRoles, WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
-import { ChangeStatusDto, CorrectTaskTimeDto, CreateCommentDto, CreateTaskDto, TaskTimeDto, TransitionTaskDto, UpdateTaskDto, UpdateTaskParticipantsDto } from './dto';
+import { ChangeStatusDto, CorrectTaskTimeDto, CreateCommentDto, CreateTaskDto, DuplicateTaskDto, TaskTimeDto, TransitionTaskDto, UpdateTaskDto, UpdateTaskParticipantsDto } from './dto';
 import { TasksService } from './tasks.service';
 
 @Controller('api/tasks')
@@ -21,6 +21,11 @@ export class TasksController {
   @Post()
   create(@Req() req: { user: AuthPayload }, @Body() dto: CreateTaskDto) {
     return this.tasks.create(req.user, dto);
+  }
+
+  @Post(':id/duplicate')
+  duplicate(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Body() dto: DuplicateTaskDto) {
+    return this.tasks.duplicate(req.user, id, dto.requestId);
   }
 
   @Get('assigned')

@@ -318,6 +318,7 @@ model WorkflowCategory {
   statuses               WorkflowStatus[]
   tasks                  Task[]
   taskScopedCategoryRefs Task[]           @relation("TaskScopedCategory")
+  projectRoadmaps        ProjectRoadmap[]
 
   @@unique([companyId, id])
   @@index([companyId, sortOrder])
@@ -417,6 +418,7 @@ model BriefTemplate {
   companyId String
   title     String
   createdAt DateTime @default(now())
+  archivedAt DateTime?
 
   company   Company                 @relation(fields: [companyId], references: [id], onDelete: Cascade)
   questions BriefQuestionTemplate[]
@@ -895,6 +897,7 @@ model Task {
   roadmapStageId   String?
   roadmapItemId    String?
   monthlyPlanId    String?
+  planSourceKey    String?
   planMonth        String?
   categoryId       String?
   workflowStatusId String?
@@ -953,6 +956,7 @@ model Task {
   @@unique([projectId, id])
   @@unique([companyId, id])
   @@unique([companyId, creatorId, requestId])
+  @@unique([projectId, planMonth, planSourceKey])
   @@index([projectId, lifecycleStatus])
   @@index([projectId, planMonth])
   @@index([roadmapStageId])
@@ -1252,14 +1256,17 @@ model ProjectRoadmap {
   id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   projectId        String
   sourceTemplateId String?
+  defaultWorkflowId String?
   archivedAt       DateTime?
   trashedAt        DateTime?
   createdAt        DateTime  @default(now())
 
   project Project               @relation(fields: [projectId], references: [id], onDelete: Restrict)
   stages  ProjectRoadmapStage[]
+  defaultWorkflow WorkflowCategory? @relation(fields: [defaultWorkflowId], references: [id], onDelete: SetNull)
 
   @@unique([projectId, id])
+  @@index([defaultWorkflowId])
 }
 
 enum MetricRevisionKind {

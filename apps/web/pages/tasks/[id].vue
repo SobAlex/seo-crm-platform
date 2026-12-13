@@ -151,6 +151,17 @@ const candidateReporter = computed(() => peopleOptions.value.filter(person => ![
 const candidateCollaborators = computed(() => peopleOptions.value.filter(person => person.role !== 'client' && person.value !== taskMeta.assigneeId))
 const candidateWatchers = candidateReporter
 
+async function duplicateTask() {
+  try {
+    const result = await crmFetch<{ id: string }>('/api/tasks/' + encodeURIComponent(taskApiId()) + '/duplicate', {
+      method: 'POST', body: { requestId: crypto.randomUUID() }
+    })
+    await navigateTo('/tasks/' + encodeURIComponent(result.id), { external: true })
+  } catch (error) {
+    notify(apiErrorMessage(error), 'error')
+  }
+}
+
 async function saveParticipants() {
   if (participantSaving.value || !details.value?.capabilities.manageParticipants) return
   participantSaving.value = true
@@ -1189,6 +1200,7 @@ onMounted(async () => {
     <template #aside>
       <section class="bg-white rounded-3xl p-5 shadow-card space-y-3">
         <h3 class="text-sm font-semibold">Участники</h3>
+        <UButton v-if="can('task.create')" color="white" size="xs" @click="duplicateTask">Дублировать задачу</UButton>
         <p class="text-sm">Постановщик {{ reviewerName }}</p>
         <p v-if="details?.reporterNeedsReplacement || details?.assigneeNeedsReplacement" class="text-sm text-amber-800" role="status">
           {{ details.reporterNeedsReplacement ? 'Доступ постановщика отключён. ' : '' }}{{ details.assigneeNeedsReplacement ? 'Доступ исполнителя отключён. ' : '' }}Назначьте действующего участника.

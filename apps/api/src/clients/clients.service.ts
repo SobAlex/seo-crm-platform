@@ -104,8 +104,8 @@ export class ClientsService {
 
       if (dto.createBrief) {
         const template = await tx.briefTemplate.findFirst({
-          where: { companyId: actor.companyId },
-          orderBy: { createdAt: 'asc' },
+          where: { companyId: actor.companyId, archivedAt: null, questions: { some: {} } },
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
           include: { questions: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } },
         });
         if (template && template.questions.length > 0) {

@@ -231,6 +231,12 @@ export class UpdateTaskParticipantsDto {
   watcherIds?: string[];
 }
 
+export class DuplicateTaskDto {
+  @IsOptional()
+  @IsUUID('4')
+  requestId?: string;
+}
+
 export class CreateCommentDto {
   @IsOptional()
   @IsString()

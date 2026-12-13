@@ -473,6 +473,17 @@ export class TasksService {
       const links = await this.resolveRoadmapLinks(tx, projectId, dto.roadmapStageId, dto.roadmapItemId);
       const workflow = await this.resolveWorkflow(actor.companyId, dto.categoryId, dto.workflowStatusId, tx);
       const parentTaskId = await this.resolveParentTask(actor.companyId, projectId, dto.parentTaskId ?? dto.parentId, undefined, tx);
+      let monthlyPlanId: string | undefined;
+      if (dto.planMonth) {
+        const periodMonth = new Date(dto.planMonth + '-01T00:00:00Z');
+        const existing = await tx.projectMonthlyPlan.findFirst({
+          where: { projectId, periodMonth, archivedAt: null, trashedAt: null }, select: { id: true },
+        });
+        const plan = existing ?? await tx.projectMonthlyPlan.create({
+          data: { projectId, periodMonth, monthIndex: 1, name: 'План ' + dto.planMonth }, select: { id: true },
+        });
+        monthlyPlanId = plan.id;
+      }
       const created = await tx.task.create({
         data: {
           projectId,
@@ -481,6 +492,7 @@ export class TasksService {
           requestId: dto.requestId,
           assigneeId: dto.assigneeId || null,
           parentTaskId,
+          monthlyPlanId,
           ...links,
           ...workflow,
           planMonth: dto.planMonth || (dto.deadline ? dto.deadline.slice(0, 7) : null),
@@ -502,6 +514,16 @@ export class TasksService {
     const { task } = result;
     if (result.created) await this.notifyAssignment(actor, task, dto.assigneeId);
     return { ...this.present(task), parentId: task.parentTaskId };
+  }
+
+  async duplicate(actor: AuthPayload, id: string, requestId?: string) {
+    const source = await this.prisma.task.findFirst({ where: { ...taskViewWhere(actor), id } });
+    if (!source) throw new NotFoundException('Задача не найдена');
+    return this.create(actor, {
+      title: source.title + ' (копия)', description: source.description ?? undefined,
+      projectId: source.projectId, categoryId: source.categoryId ?? undefined,
+      estimatedHours: Number(source.plannedHours), requestId,
+    });
   }
 
   async update(actor: AuthPayload, id: string, dto: UpdateTaskDto) {
