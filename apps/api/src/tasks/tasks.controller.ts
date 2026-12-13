@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { AuthPayload } from '../auth/auth.types';
 import { AllowExternalRoles, WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
-import { ChangeStatusDto, CreateCommentDto, CreateTaskDto, TransitionTaskDto, UpdateTaskDto } from './dto';
+import { ChangeStatusDto, CorrectTaskTimeDto, CreateCommentDto, CreateTaskDto, TaskTimeDto, TransitionTaskDto, UpdateTaskDto, UpdateTaskParticipantsDto } from './dto';
 import { TasksService } from './tasks.service';
 
 @Controller('api/tasks')
@@ -50,6 +50,31 @@ export class TasksController {
     return this.tasks.update(req.user, id, dto);
   }
 
+  @Patch(':id/participants')
+  participants(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Body() dto: UpdateTaskParticipantsDto) {
+    return this.tasks.setParticipants(req.user, id, dto);
+  }
+
+  @Get(':id/time')
+  @AllowExternalRoles('contractor')
+  time(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
+    return this.tasks.listTime(req.user, id);
+  }
+
+  @Post(':id/time')
+  @AllowExternalRoles('contractor')
+  logTime(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Body() dto: TaskTimeDto) {
+    return this.tasks.logTime(req.user, id, dto);
+  }
+
+  @Patch(':id/time/:entryId')
+  correctTime(
+    @Req() req: { user: AuthPayload }, @Param('id') id: string,
+    @Param('entryId') entryId: string, @Body() dto: CorrectTaskTimeDto,
+  ) {
+    return this.tasks.correctTime(req.user, id, entryId, dto);
+  }
+
   @Put(':id/status')
   status(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Body() dto: ChangeStatusDto) {
     return this.tasks.changeStatus(req.user, id, dto);
@@ -61,11 +86,13 @@ export class TasksController {
   }
 
   @Post(':id/comments')
+  @AllowExternalRoles('contractor')
   comment(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Body() dto: CreateCommentDto) {
     return this.tasks.comment(req.user, id, dto);
   }
 
   @Post(':id/transition')
+  @AllowExternalRoles('contractor')
   transition(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Body() dto: TransitionTaskDto) {
     return this.tasks.transition(req.user, id, dto.action, dto.comment, dto.assigneeId);
   }

@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import type { Response } from 'express';
 import { assertCan, scopeFor } from '../access';
 import type { TenantContext } from '../auth/auth.types';
-import { type TenantRequest, WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
+import { AllowExternalRoles, type TenantRequest, WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
 import { taskViewWhere } from '../object-access';
 import { PrismaService } from '../prisma/prisma.service';
 import { STAGED_FILE_TTL_MS } from './attachments';
@@ -33,6 +33,7 @@ export class FilesController {
   constructor(private readonly prisma: PrismaService) {}
 
   @Post('upload')
+  @AllowExternalRoles('contractor')
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_UPLOAD_BYTES, files: 1, fields: 0 } }))
   async upload(@Req() req: TenantRequest, @UploadedFile() file?: UploadedMulterFile) {
     const actor = req.user;
@@ -55,6 +56,7 @@ export class FilesController {
   }
 
   @Get(':name')
+  @AllowExternalRoles('contractor')
   async download(@Req() req: TenantRequest, @Param('name') name: string, @Res({ passthrough: true }) res: Response) {
     const actor = req.user;
     if (!STORED_FILE_NAME.test(name)) throw new NotFoundException();
@@ -89,12 +91,16 @@ export class FilesController {
     }
 
     const url = UPLOAD_PREFIX + file.name;
+    if (actor.role === 'contractor' && file.scopeKind !== 'TASK') return false;
     const match: Prisma.JsonFilter = { array_contains: [{ url }] };
     const select = { id: true };
     switch (file.scopeKind) {
       case 'TASK':
         return Boolean(await this.prisma.taskComment.findFirst({
-          where: { taskId: file.scopeId, attachments: match, task: taskViewWhere(actor) },
+          where: {
+            taskId: file.scopeId, attachments: match, task: taskViewWhere(actor),
+            ...(actor.role === 'contractor' ? { isInternal: false } : {}),
+          },
           select,
         }));
       case 'CLIENT': {

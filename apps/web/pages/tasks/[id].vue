@@ -14,11 +14,8 @@ const { can, hasRole, isLead, role, user, roleLabel } = useRole()
 const notify = useNotify()
 const route = useRoute()
 
-function taskApiId(): string | null {
-  const raw = String(route.params.id || '')
-  if (raw === '1') return 'tsk_gsc'
-  if (/^\d+$/.test(raw)) return null
-  return raw
+function taskApiId(): string {
+  return String(route.params.id || '')
 }
 
 interface ApiParentInfo {
@@ -30,6 +27,13 @@ interface ApiParentInfo {
 }
 
 interface ApiTaskDetail {
+  reporterId: string
+  reporterName: string
+  collaboratorIds: string[]
+  watcherIds: string[]
+  reporterNeedsReplacement: boolean
+  assigneeNeedsReplacement: boolean
+  capabilities: { manageParticipants: boolean; changeDeadline: boolean; workStep: boolean; review: boolean; submit: boolean; logTime: boolean }
   id: string
   title: string
   description: string | null
@@ -138,6 +142,28 @@ const subtaskDraft = reactive({
 
 const remoteTitle = ref('')
 const remoteLoaded = ref(false)
+const detailError = ref('')
+const details = shallowRef<ApiTaskDetail | null>(null)
+const peopleOptions = ref<{ value: string; label: string; role: string }[]>([])
+const participants = reactive({ reporterId: '', collaboratorIds: [] as string[], watcherIds: [] as string[] })
+const participantSaving = ref(false)
+const candidateReporter = computed(() => peopleOptions.value.filter(person => !['client', 'contractor'].includes(person.role)))
+const candidateCollaborators = computed(() => peopleOptions.value.filter(person => person.role !== 'client' && person.value !== taskMeta.assigneeId))
+const candidateWatchers = candidateReporter
+
+async function saveParticipants() {
+  if (participantSaving.value || !details.value?.capabilities.manageParticipants) return
+  participantSaving.value = true
+  try {
+    await crmFetch('/api/tasks/' + encodeURIComponent(taskApiId()) + '/participants', { method: 'PATCH', body: participants })
+    await reloadTask()
+    notify('Участники сохранены', 'success')
+  } catch (error) {
+    notify(apiErrorMessage(error), 'error')
+  } finally {
+    participantSaving.value = false
+  }
+}
 const taskSaving = ref(false)
 const taskAssignees = ref<{ value: string; label: string }[]>([])
 const projectMembers = ref<{ value: string; label: string }[]>([])
@@ -392,35 +418,12 @@ const isReturned = computed(() => {
 const st = computed(() => STATUS[task.status])
 const lastReturn = computed(() => task.returns[task.returns.length - 1])
 const meId = computed(() => auth.user.value?.id || user.value.id)
-const canChangeStatus = computed(() => {
-  if (!remoteLoaded.value) return can('task.update')
-  return can('task.update', {
-    isMember: true,
-    isAssignee: taskMeta.assigneeId === meId.value,
-    isSetter: taskMeta.creatorId === meId.value
-  })
-})
-/* Для прототипа /tasks/1 сохраняем fallback; для реальных задач используем права и текущего пользователя. */
-const execOnly = computed(() => (remoteLoaded.value ? taskMeta.assigneeId === meId.value : user.value.id === 'kim'))
-const canReviewTask = computed(() => {
-  if (!remoteLoaded.value) {
-    return !execOnly.value && can('task.review') && (user.value.id === 'petrov' || isLead.value || role.value === 'account_manager')
-  }
-  return can('task.review', {
-    isAssignee: taskMeta.assigneeId === meId.value && taskMeta.creatorId !== meId.value,
-    isSetter: taskMeta.creatorId === meId.value
-  })
-})
+const canChangeStatus = computed(() => Boolean(details.value?.capabilities.submit || details.value?.capabilities.review))
+const canReviewTask = computed(() => details.value?.capabilities.review ?? false)
 const setter = canReviewTask
-const canEditTask = computed(() => !hasRole(['contractor']) && canChangeStatus.value)
-const canAssignTask = computed(() => {
-  if (!remoteLoaded.value) return can('task.assign')
-  return can('task.assign', {
-    isMember: true,
-    isAssignee: taskMeta.assigneeId === meId.value,
-    isSetter: taskMeta.creatorId === meId.value
-  })
-})
+const canEditTask = computed(() => remoteLoaded.value && can('task.update', { isMember: true }))
+const canAssignTask = computed(() => details.value?.capabilities.manageParticipants ?? false)
+const canChangeDeadline = computed(() => details.value?.capabilities.changeDeadline ?? false)
 const roadmapStageTitle = computed(() => taskStages.value.find(s => s.value === taskMeta.roadmapStageId)?.label || '')
 const assigneeInitials = computed(() => displayPersonInitials(taskMeta.assigneeId, taskMeta.assigneeName))
 
@@ -450,11 +453,8 @@ const deadlineDisplay = computed(() => {
   return { text, tone: 'normal' as const }
 })
 
-const canSubmitTask = computed(() => {
-  if (!remoteLoaded.value) return canChangeStatus.value
-  return canChangeStatus.value && (!taskMeta.assigneeId || taskMeta.assigneeId === meId.value || isLead.value || taskMeta.creatorId === meId.value)
-})
-const reviewerName = computed(() => (remoteLoaded.value ? (taskMeta.creatorName || 'постановщик') : 'А. Петров'))
+const canSubmitTask = computed(() => details.value?.capabilities.submit ?? false)
+const reviewerName = computed(() => details.value?.reporterName || 'постановщик')
 const workflowHint = computed(() => {
   if (currentTaskStatus.value === 'planned') return 'Задача запланирована — возьмите её в работу, чтобы начать выполнение.'
   if (currentTaskStatus.value === 'progress') {
@@ -476,11 +476,11 @@ const doneSubtasksCount = computed(() => taskMeta.subtasks.filter(s => s.status 
 const open = computed(() => currentTaskStatus.value !== 'done')
 
 const actionOk = computed(() => ({
-  progress: currentTaskStatus.value === 'planned' || currentTaskStatus.value === 'waiting',
+  progress: currentTaskStatus.value === 'planned' && canSubmitTask.value,
   wait_client: open.value && currentTaskStatus.value !== 'waiting' && currentTaskStatus.value !== 'review',
-  submit: open.value && currentTaskStatus.value !== 'review',
-  accept: currentTaskStatus.value === 'review',
-  rework: currentTaskStatus.value === 'review'
+  submit: currentTaskStatus.value === 'progress' && canSubmitTask.value,
+  accept: currentTaskStatus.value === 'review' && setter.value,
+  rework: currentTaskStatus.value === 'review' && setter.value
 }))
 
 const activeWorkflowSteps = computed(() => {
@@ -650,13 +650,7 @@ async function quickUpdateWorkflowStatus(stepId: string) {
   const id = taskApiId()
   workflowMenuOpen.value = false
   if (!id || !remoteLoaded.value || !taskMeta.categoryId || stepId === taskMeta.workflowStatusId) return
-  const steps = activeWorkflowSteps.value
-  const stepIdx = steps.findIndex(s => s.id === stepId)
-  const targetStep = stepIdx >= 0 ? steps[stepIdx] : undefined
-  const hasExplicitInitial = steps.some(s => s.isInitial)
-  const isWorkingStep = Boolean(targetStep && !targetStep.isInitial && (hasExplicitInitial || stepIdx > 0))
-  const autoStartWork = taskMeta.lifecycleStatus === 'PLANNED' && isWorkingStep
-
+  if (!details.value?.capabilities.workStep) return
   inlineAttrSaving.value = true
   try {
     await crmFetch(`/api/tasks/${id}`, {
@@ -664,12 +658,11 @@ async function quickUpdateWorkflowStatus(stepId: string) {
       credentials: 'include',
       body: {
         categoryId: taskMeta.categoryId,
-        workflowStatusId: stepId,
-        ...(autoStartWork ? { status: 'IN_PROGRESS' } : {})
+        workflowStatusId: stepId
       }
     })
     await reloadTask()
-    notify(autoStartWork ? 'Этап процесса обновлён · задача переведена в работу' : 'Этап процесса обновлён', 'success')
+    notify('Этап процесса обновлён', 'success')
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
   } finally {
@@ -698,7 +691,7 @@ async function quickUpdateAssignee(nextAssigneeId: string) {
 }
 
 function openDeadlinePicker() {
-  if (!canEditTask.value) return
+  if (!canChangeDeadline.value) return
   inlineDeadlineDraft.value = taskMeta.deadline ? String(taskMeta.deadline).slice(0, 10) : ''
   deadlineMenuOpen.value = !deadlineMenuOpen.value
   assigneeMenuOpen.value = false
@@ -716,7 +709,7 @@ async function quickUpdateDeadline(nextDeadline: string) {
     await crmFetch(`/api/tasks/${id}`, {
       method: 'PATCH',
       credentials: 'include',
-      body: { deadline: nextDeadline || '' }
+      body: { deadline: nextDeadline || null }
     })
     await reloadTask()
     notify(nextDeadline ? 'Срок обновлён' : 'Срок сброшен', 'success')
@@ -752,6 +745,11 @@ onBeforeUnmount(() => {
 })
 
 async function applyLoadedTask(row: ApiTaskDetail) {
+  details.value = row
+  participants.reporterId = row.reporterId
+  participants.collaboratorIds = [...row.collaboratorIds]
+  participants.watcherIds = [...row.watcherIds]
+
   taskStages.value = (row.roadmapStages ?? []).map(s => ({ value: s.id, label: s.title }))
   remoteTitle.value = row.title
   taskEdit.title = row.title
@@ -816,7 +814,7 @@ async function applyLoadedTask(row: ApiTaskDetail) {
 
 async function reloadTask() {
   const id = taskApiId()
-  if (!id || id === 'tsk_gsc') return
+  if (!id) return
   const row = await crmFetch<ApiTaskDetail>(`/api/tasks/${id}`, { credentials: 'include' })
   await applyLoadedTask(row)
 }
@@ -890,19 +888,16 @@ async function createSubtask() {
 onMounted(async () => {
   store.value = loadStore()
   const id = taskApiId()
-  if (!id || id === 'tsk_gsc') {
-    if (route.hash.startsWith('#comment-')) void focusHashComment()
-    else scrollFeed()
-    return
-  }
+  if (!id) { detailError.value = 'Задача не найдена'; return }
   try {
     const [row, people, wfRows] = await Promise.all([
       crmFetch<ApiTaskDetail>(`/api/tasks/${id}`, { credentials: 'include' }),
-      crmFetch<Array<{ id: string; name: string }>>('/api/members', { credentials: 'include' }),
+      crmFetch<Array<{ id: string; name: string; role: string }>>('/api/members', { credentials: 'include' }),
       crmFetch<Array<{ id: string; name: string; statusItems?: { id: string; name: string; isInitial?: boolean }[] }>>('/api/templates/workflows', { credentials: 'include' })
     ])
     workflowsList.value = wfRows
-    taskAssignees.value = people.map(person => ({ value: person.id, label: person.name }))
+    peopleOptions.value = people.map(person => ({ value: person.id, label: person.name, role: person.role }))
+    taskAssignees.value = peopleOptions.value.filter(person => person.role !== 'client')
     taskCategories.value = [{ value: '', label: '— Без процесса —' }, ...wfRows.map(w => ({ value: w.id, label: w.name }))]
     await applyLoadedTask(row)
     if (row.projectId) {
@@ -914,12 +909,12 @@ onMounted(async () => {
     }
     if (route.hash.startsWith('#comment-')) void focusHashComment()
     else scrollFeed()
-  } catch { /* карточка прототипа */ }
+  } catch (error) { detailError.value = apiErrorMessage(error); details.value = null; remoteLoaded.value = false }
 })
 </script>
 
 <template>
-  <PageSplit :back="{ to: '/tasks', label: 'Задачи' }" :crumbs="crumbs" class="pb-24">
+  <PageSplit v-if="remoteLoaded" :back="{ to: '/tasks', label: 'Задачи' }" :crumbs="crumbs" class="pb-24">
     <template #title>
       <h1 :title="TITLE" class="text-base font-semibold tracking-tight text-ink leading-none truncate max-w-[200px]">{{ TITLE }}</h1>
     </template>
@@ -1162,13 +1157,26 @@ onMounted(async () => {
         :show-report-toggle="true"
         :can-report="canReport"
         :show-time="true"
-        :can-track="can('time.log')"
+        :can-track="details?.capabilities.logTime ?? false"
         @send="onSend"
         @draft-hours="draftHours = $event"
       />
     </section>
 
     <template #aside>
+      <section class="bg-white rounded-3xl p-5 shadow-card space-y-3">
+        <h3 class="text-sm font-semibold">Участники</h3>
+        <p class="text-sm">Постановщик {{ reviewerName }}</p>
+        <p v-if="details?.reporterNeedsReplacement || details?.assigneeNeedsReplacement" class="text-sm text-amber-800" role="status">
+          {{ details.reporterNeedsReplacement ? 'Доступ постановщика отключён. ' : '' }}{{ details.assigneeNeedsReplacement ? 'Доступ исполнителя отключён. ' : '' }}Назначьте действующего участника.
+        </p>
+        <form v-if="canAssignTask" class="space-y-3" @submit.prevent="saveParticipants">
+          <UiField label="Передать постановку"><USelect v-model="participants.reporterId" :options="candidateReporter" /></UiField>
+          <UiField label="Соисполнители"><USelectMenu v-model="participants.collaboratorIds" :options="candidateCollaborators" multiple value-attribute="value" option-attribute="label" /></UiField>
+          <UiField label="Наблюдатели"><USelectMenu v-model="participants.watcherIds" :options="candidateWatchers" multiple value-attribute="value" option-attribute="label" /></UiField>
+          <UButton type="submit" color="white" :disabled="participantSaving" :loading="participantSaving">Сохранить участников</UButton>
+        </form>
+      </section>
       <section class="bg-white rounded-3xl p-5 shadow-card space-y-3">
         <h3 class="text-sm font-semibold text-zinc-900 tracking-tight">Проверка и приёмка</h3>
         <TasksStatusChip
@@ -1199,14 +1207,6 @@ onMounted(async () => {
           @click="act('submit')"
         >Сдать на проверку</button>
 
-        <button
-          v-else-if="currentTaskStatus === 'waiting'"
-          type="button"
-          :disabled="statusUpdating || !canChangeStatus"
-          class="w-full h-9 rounded-full text-xs font-medium bg-[#0071e3] text-white hover:bg-[#0062c3] flex items-center justify-center transition disabled:opacity-50 disabled:cursor-not-allowed"
-          @click="act('progress')"
-        >Вернуть в работу</button>
-
         <div v-else-if="currentTaskStatus === 'review'" class="grid grid-cols-2 gap-2">
           <button
             type="button"
@@ -1224,20 +1224,14 @@ onMounted(async () => {
           >Принять</button>
         </div>
 
-        <div v-else class="space-y-2">
+        <div v-else-if="currentTaskStatus === 'done'" class="space-y-2">
           <div class="w-full h-9 px-3 rounded-full bg-emerald-50 text-emerald-700 text-xs font-medium flex items-center justify-center gap-1.5">
             <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M5 13l4 4L19 7" />
             </svg>
             <span>Работа принята</span>
           </div>
-          <button
-            v-if="setter"
-            type="button"
-            :disabled="statusUpdating"
-            class="w-full h-9 rounded-full text-xs font-medium bg-white border border-zinc-200 text-zinc-700 hover:bg-zinc-50 flex items-center justify-center transition disabled:opacity-50 disabled:cursor-not-allowed"
-            @click="changeTaskStatus('progress', false)"
-          >Вернуть в работу</button>
+
         </div>
       </section>
 
@@ -1281,7 +1275,7 @@ onMounted(async () => {
             <dt class="text-zinc-500">Этап процесса</dt>
             <dd>
               <button
-                v-if="canEditTask"
+                v-if="details?.capabilities.workStep"
                 type="button"
                 :disabled="inlineAttrSaving"
                 class="w-full h-9 rounded-full px-4 text-xs font-medium flex items-center justify-between gap-2 bg-zinc-50 hover:bg-zinc-100/80 text-zinc-900 border border-zinc-200/80 transition disabled:opacity-60 disabled:cursor-not-allowed disabled:hover:bg-zinc-50"
@@ -1392,7 +1386,7 @@ onMounted(async () => {
             <dt class="text-zinc-500 shrink-0">Срок</dt>
             <dd>
               <button
-                v-if="canEditTask"
+                v-if="canChangeDeadline"
                 type="button"
                 :disabled="inlineAttrSaving"
                 class="inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 -mr-1.5 tabular-nums hover:bg-zinc-100 transition disabled:opacity-60"
@@ -1501,4 +1495,9 @@ onMounted(async () => {
     <TaskClientRequestModal v-model="requestOpen" @submitted="onClientRequestSubmitted" />
     <TaskReasonPopover ref="reasonPop" />
   </PageSplit>
+  <PageRegistry v-else title="Задача">
+    <p v-if="detailError" role="alert" class="text-sm text-red-700">{{ detailError }}</p>
+    <p v-else role="status" class="text-sm text-zinc-500">Загружаем задачу…</p>
+  </PageRegistry>
+
 </template>

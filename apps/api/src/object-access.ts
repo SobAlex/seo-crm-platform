@@ -42,6 +42,7 @@ export function taskViewWhere(actor: AuthPayload): Prisma.TaskWhereInput {
   if (scopeFor(actor, 'task.view') === 'assigned') {
     return {
       ...task,
+      archivedAt: null,
       project: { companyId: actor.companyId, trashedAt: null, archivedAt: null, status: { not: 'ARCHIVED' } },
       ...taskAssignmentWhere(actor),
     };

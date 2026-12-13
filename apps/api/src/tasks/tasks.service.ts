@@ -1,7 +1,8 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { type AccessContext } from '@crm/access';
-import { NotificationType, Prisma, TaskLifecycleStatus } from '@prisma/client';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { can, type AccessContext } from '@crm/access';
+import { NotificationType, Prisma, TaskLifecycleStatus, type TaskParticipantRole } from '@prisma/client';
 import { AuthPayload } from '../auth/auth.types';
+import { currentActor, lockCompany } from '../auth/membership-policy';
 import { assertCan, assertCanWithContext } from '../access';
 import { throwIfForeignKeyConflict } from '../common/helpers';
 import { bindAttachments, normalizeAttachments } from '../files/attachments';
@@ -9,7 +10,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { projectWhere, taskAssignmentWhere, taskViewWhere } from '../object-access';
 import { PrismaService } from '../prisma/prisma.service';
 import { resolveProjectId } from '../projects/slugs';
-import { ChangeStatusDto, CreateCommentDto, CreateTaskDto, UpdateTaskDto } from './dto';
+import { ChangeStatusDto, CorrectTaskTimeDto, CreateCommentDto, CreateTaskDto, type TaskCommand, TaskTimeDto, UpdateTaskDto, UpdateTaskParticipantsDto } from './dto';
 
 @Injectable()
 export class TasksService {
@@ -19,222 +20,86 @@ export class TasksService {
   ) {}
 
   async changeStatus(actor: AuthPayload, taskId: string, dto: ChangeStatusDto) {
-    if (dto.action) {
-      return this.transition(actor, taskId, dto.action, dto.reason);
-    }
-    if (!dto.status) {
-      throw new BadRequestException('Укажите статус или переход');
-    }
-    return this.setStatus(actor, taskId, dto.status, dto.reason, dto.rework);
+    if (dto.action && dto.status) throw new BadRequestException('Укажите одну команду перехода');
+    return this.changeLifecycle(actor, taskId, dto.action ?? dto.status, dto.reason);
   }
 
-  async setStatus(
-    actor: AuthPayload,
-    taskId: string,
-    rawNextStatus: TaskLifecycleStatus | 'REWORK',
-    reason?: string,
-    reworkFlag?: boolean,
-  ) {
-    const task = await this.load(actor, taskId);
-    const from = task.lifecycleStatus;
-    const nextStatus =
-      rawNextStatus === 'REWORK' ? TaskLifecycleStatus.IN_PROGRESS : rawNextStatus;
-    this.requireAssignee(nextStatus, task.assigneeId);
-    const isReturnToWork =
-      rawNextStatus === 'REWORK' ||
-      Boolean(reworkFlag) ||
-      (from === TaskLifecycleStatus.ON_REVIEW && nextStatus === TaskLifecycleStatus.IN_PROGRESS);
-    const wasInRework = from === TaskLifecycleStatus.IN_PROGRESS && Boolean(task.reviewComment);
-    if (from === nextStatus && isReturnToWork === wasInRework) {
-      return this.present(task);
-    }
-    const ctx = this.contextFor(actor, task);
-    assertCanWithContext(actor, 'task.update', ctx);
-    if (
-      from === TaskLifecycleStatus.DONE ||
-      nextStatus === TaskLifecycleStatus.DONE ||
-      from === TaskLifecycleStatus.ON_REVIEW ||
-      isReturnToWork
-    ) {
-      this.assertCanReview(actor, task, ctx);
-    }
-    const note = reason?.trim();
-    const data: Prisma.TaskUpdateInput = {
-      lifecycleStatus: nextStatus,
-      ...(isReturnToWork
-        ? { reviewComment: note || 'Возвращена на доработку' }
-        : nextStatus === TaskLifecycleStatus.DONE ||
-            nextStatus === TaskLifecycleStatus.PLANNED ||
-            nextStatus === TaskLifecycleStatus.ON_REVIEW ||
-            nextStatus === TaskLifecycleStatus.IN_PROGRESS
-          ? { reviewComment: null }
-          : note
-            ? { reviewComment: note }
-            : {}),
-    };
-    const updated = await this.prisma.task.update({
-      where: { id: task.id },
-      data,
-    });
-    await this.recordStatusHistory(task.id, actor.sub, from, nextStatus, note);
-    if (nextStatus === TaskLifecycleStatus.ON_REVIEW && task.creatorId && task.creatorId !== actor.sub) {
-      const actorName = await this.personName(actor.sub);
-      await this.notifications.createNotification({
-        companyId: task.project.companyId,
-        userId: task.creatorId,
-        type: NotificationType.TASK_SUBMITTED,
-        title: 'Задача на проверке',
-        message: `${actorName} сдал задачу «${task.title}».`,
-        link: `/tasks/${task.id}`,
-      });
-    } else if (nextStatus === TaskLifecycleStatus.DONE && task.assigneeId && task.assigneeId !== actor.sub) {
-      await this.notifications.createNotification({
-        companyId: task.project.companyId,
-        userId: task.assigneeId,
-        type: NotificationType.TASK_DONE,
-        title: 'Задача принята',
-        message: `Задача «${task.title}» принята и завершена.`,
-        link: `/tasks/${task.id}`,
-      });
-    } else if (isReturnToWork && task.assigneeId && task.assigneeId !== actor.sub) {
-      await this.notifications.createNotification({
-        companyId: task.project.companyId,
-        userId: task.assigneeId,
-        type: NotificationType.TASK_REWORK,
-        title: 'Задача возвращена',
-        message: `Задачу «${task.title}» вернули на доработку${note ? `: ${note}` : ''}`,
-        link: `/tasks/${task.id}`,
-      });
-    }
-    return this.present(updated);
-  }
-
-  async transition(
-    actor: AuthPayload,
-    taskId: string,
-    action: 'submit' | 'accept' | 'rework' | 'assign',
-    comment?: string,
-    assigneeId?: string,
-  ) {
-    const task = await this.load(actor, taskId);
-    const ctx = this.contextFor(actor, task);
-
+  async transition(actor: AuthPayload, taskId: string, action: TaskCommand | 'assign', comment?: string, assigneeId?: string) {
     if (action === 'assign') {
-      assertCanWithContext(actor, 'task.assign', ctx);
-      return this.assign(actor, task, assigneeId);
+      if (!assigneeId) throw new BadRequestException('Укажите исполнителя');
+      return this.update(actor, taskId, { assigneeId });
     }
-    if (action === 'submit') {
-      assertCanWithContext(actor, 'task.update', ctx);
-      return this.submit(actor, task);
-    }
-    if (action === 'accept') {
-      this.assertCanReview(actor, task, ctx);
-      return this.accept(actor, task);
-    }
-    this.assertCanReview(actor, task, ctx);
-    return this.rework(actor, task, comment);
+    return this.changeLifecycle(actor, taskId, action, comment);
   }
 
-  private assertCanReview(actor: AuthPayload, task: TaskRow, ctx: AccessContext) {
-    // По ТЗ/правилам: исполнитель может закрыть задачу напрямую только если он же её постановщик.
-    if (ctx.isAssignee && task.creatorId === actor.sub) {
-      assertCanWithContext(actor, 'task.review', { ...ctx, isAssignee: false });
-      return;
-    }
-    assertCanWithContext(actor, 'task.review', ctx);
-  }
+  private async changeLifecycle(
+    actor: AuthPayload,
+    id: string,
+    command: TaskCommand | TaskLifecycleStatus | 'REWORK' | undefined,
+    reason?: string,
+  ) {
+    const result = await this.mutate(actor, id, async (tx, currentActor, task) => {
+      const from = task.lifecycleStatus;
+      if (command === from) return { task, notice: null };
+      const action =
+        command === 'IN_PROGRESS' ? (from === 'ON_REVIEW' ? 'rework' : 'start')
+          : command === 'ON_REVIEW' ? 'submit' : command === 'DONE' ? 'accept'
+            : command === 'REWORK' ? 'rework' : command;
+      const note = reason?.trim() || null;
+      const ctx = this.contextFor(currentActor, task);
+      let next: TaskLifecycleStatus;
+      let notice: { recipient: string | null; type: NotificationType; title: string; message: string } | null = null;
 
-  private async submit(actor: AuthPayload, task: TaskRow) {
-    this.requireAssignee(TaskLifecycleStatus.ON_REVIEW, task.assigneeId);
-    if (task.lifecycleStatus === TaskLifecycleStatus.DONE) {
-      throw new BadRequestException('Завершённую задачу нельзя сдать повторно');
-    }
-    if (task.lifecycleStatus === TaskLifecycleStatus.ON_REVIEW) {
-      throw new BadRequestException('Задача уже на проверке');
-    }
-    const updated = await this.prisma.task.update({
-      where: { id: task.id },
-      data: { lifecycleStatus: TaskLifecycleStatus.ON_REVIEW, reviewComment: null },
+      if (action === 'start' || action === 'resume' || action === 'submit') {
+        assertCanWithContext(currentActor, 'task.update', ctx);
+        if (task.assigneeId !== currentActor.sub) {
+          throw new ForbiddenException('Действие доступно основному исполнителю');
+        }
+        if (action === 'start' && from === 'PLANNED') {
+          next = 'IN_PROGRESS';
+        } else if (action === 'resume' && from === 'IN_PROGRESS' && task.reviewComment) {
+          next = 'IN_PROGRESS';
+        } else if (action === 'submit' && from === 'IN_PROGRESS') {
+          next = 'ON_REVIEW';
+          notice = {
+            recipient: task.reporterId, type: 'TASK_SUBMITTED', title: 'Задача на проверке',
+            message: 'Задача «' + task.title + '» сдана на проверку.',
+          };
+        } else {
+          throw new ConflictException('Переход недоступен из текущего статуса задачи');
+        }
+      } else if (action === 'accept' || action === 'rework') {
+        assertCanWithContext(currentActor, 'task.review', ctx);
+        if (from !== 'ON_REVIEW') throw new ConflictException('Задача должна быть на проверке');
+        if (action === 'rework' && !note) throw new BadRequestException('Опишите, что исправить');
+        next = action === 'accept' ? 'DONE' : 'IN_PROGRESS';
+        notice = {
+          recipient: task.assigneeId,
+          type: action === 'accept' ? 'TASK_DONE' : 'TASK_REWORK',
+          title: action === 'accept' ? 'Задача принята' : 'Задача возвращена',
+          message: action === 'accept'
+            ? 'Задача «' + task.title + '» принята и завершена.'
+            : 'Задача «' + task.title + '» возвращена на доработку: ' + note,
+        };
+      } else {
+        throw new BadRequestException('Выберите допустимую команду перехода');
+      }
+      this.requireAssignee(next, task.assigneeId);
+      const updated = await tx.task.update({
+        where: { id },
+        data: { lifecycleStatus: next, reviewComment: action === 'rework' ? note : null },
+      });
+      await this.recordStatusHistory(tx, id, currentActor.sub, from, next, note);
+      return { task: updated, notice };
     });
-    await this.recordStatusHistory(task.id, actor.sub, task.lifecycleStatus, TaskLifecycleStatus.ON_REVIEW);
-    if (task.creatorId && task.creatorId !== actor.sub) {
-      const actorName = await this.personName(actor.sub);
+
+    if (result.notice?.recipient && result.notice.recipient !== actor.sub) {
+      const { recipient, ...notice } = result.notice;
       await this.notifications.createNotification({
-        companyId: task.project.companyId,
-        userId: task.creatorId,
-        type: NotificationType.TASK_SUBMITTED,
-        title: 'Задача на проверке',
-        message: `${actorName} сдал задачу «${task.title}».`,
-        link: `/tasks/${task.id}`,
+        ...notice, companyId: actor.companyId, userId: recipient, link: '/tasks/' + id,
       });
     }
-    return this.present(updated);
-  }
-
-  private async accept(actor: AuthPayload, task: TaskRow) {
-    if (task.lifecycleStatus !== TaskLifecycleStatus.ON_REVIEW) {
-      throw new BadRequestException('Принять можно задачу на проверке');
-    }
-    const updated = await this.prisma.task.update({
-      where: { id: task.id },
-      data: { lifecycleStatus: TaskLifecycleStatus.DONE, reviewComment: null },
-    });
-    await this.recordStatusHistory(task.id, actor.sub, task.lifecycleStatus, TaskLifecycleStatus.DONE);
-    if (task.assigneeId && task.assigneeId !== actor.sub) {
-      await this.notifications.createNotification({
-        companyId: task.project.companyId,
-        userId: task.assigneeId,
-        type: NotificationType.TASK_DONE,
-        title: 'Задача принята',
-        message: `Задача «${task.title}» принята и завершена.`,
-        link: `/tasks/${task.id}`,
-      });
-    }
-    return this.present(updated);
-  }
-
-  private async rework(actor: AuthPayload, task: TaskRow, comment?: string) {
-    if (task.lifecycleStatus !== TaskLifecycleStatus.ON_REVIEW) {
-      throw new BadRequestException('Вернуть можно задачу на проверке');
-    }
-    const note = comment?.trim();
-    if (!note) throw new BadRequestException('Опишите, что исправить');
-    const updated = await this.prisma.task.update({
-      where: { id: task.id },
-      data: { lifecycleStatus: TaskLifecycleStatus.IN_PROGRESS, reviewComment: note },
-    });
-    await this.recordStatusHistory(task.id, actor.sub, task.lifecycleStatus, TaskLifecycleStatus.IN_PROGRESS, note);
-    if (task.assigneeId && task.assigneeId !== actor.sub) {
-      await this.notifications.createNotification({
-        companyId: task.project.companyId,
-        userId: task.assigneeId,
-        type: NotificationType.TASK_REWORK,
-        title: 'Задача возвращена',
-        message: `Задачу «${task.title}» вернули на доработку: ${note}`,
-        link: `/tasks/${task.id}`,
-      });
-    }
-    return this.present(updated);
-  }
-
-  private async assign(actor: AuthPayload, task: TaskRow, assigneeId?: string) {
-    if (!assigneeId) throw new BadRequestException('Укажите исполнителя');
-    const member = await this.prisma.companyMember.findFirst({
-      where: { companyId: actor.companyId, userId: assigneeId, isActive: true },
-    });
-    if (!member) throw new NotFoundException('Сотрудник не найден');
-    const updated = await this.updateWithParticipantHistory(actor.sub, task.id, { assigneeId });
-    if (assigneeId !== actor.sub && assigneeId !== task.assigneeId) {
-      await this.notifications.createNotification({
-        companyId: task.project.companyId,
-        userId: assigneeId,
-        type: NotificationType.TASK_ASSIGNED,
-        title: 'Новая задача',
-        message: `Вас назначили исполнителем задачи: ${task.title}`,
-        link: `/tasks/${task.id}`,
-      });
-    }
-    return this.present(updated);
+    return this.present(result.task);
   }
 
   async assigned(actor: AuthPayload) {
@@ -259,6 +124,14 @@ export class TasksService {
         description: true,
         lifecycleStatus: true,
         deadline: true,
+        assigneeId: true,
+        reviewComment: true,
+        comments: {
+          where: { isInternal: false },
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          select: { id: true, text: true, attachments: true, createdAt: true,
+            author: { select: { firstName: true, lastName: true } } },
+        },
         timeLogs: {
           where: { userId: actor.sub },
           orderBy: [{ loggedAt: 'desc' }, { id: 'desc' }],
@@ -267,8 +140,21 @@ export class TasksService {
       },
     });
     if (!task) throw new NotFoundException('Задача не найдена');
+    const { assigneeId, reviewComment, comments, ...details } = task;
+    const primary = assigneeId === actor.sub;
     return {
-      ...task,
+      ...details,
+      reviewComment,
+      actions: {
+        start: primary && task.lifecycleStatus === 'PLANNED',
+        submit: primary && task.lifecycleStatus === 'IN_PROGRESS',
+        resume: primary && task.lifecycleStatus === 'IN_PROGRESS' && Boolean(reviewComment),
+      },
+      comments: comments.map(({ author, attachments, ...comment }) => ({
+        ...comment,
+        author: author ? [author.firstName, author.lastName].join(' ').trim() : 'Участник',
+        attachments: normalizeAttachments(attachments),
+      })),
       timeLogs: task.timeLogs.map((entry) => ({ ...entry, hours: Number(entry.hours) })),
     };
   }
@@ -341,6 +227,7 @@ export class TasksService {
         projectName: row.project.name,
         project: { id: row.project.id, name: row.project.name, siteUrl: row.project.domain },
         creatorId: row.creatorId,
+        reporterId: row.reporterId,
         creatorName,
         creator: row.creator ? { id: row.creator.id, name: creatorName } : null,
         categoryId: row.categoryId,
@@ -407,10 +294,17 @@ export class TasksService {
           },
         },
         assignee: { select: { id: true, firstName: true, lastName: true, email: true } },
-        assignees: { where: { role: { in: ['ASSIGNEE', 'COLLABORATOR'] } }, select: { userId: true, role: true } },
+        assignees: { select: { userId: true, role: true } },
         category: { select: { id: true, name: true, color: true } },
         workflowStatus: { select: { id: true, name: true, sortOrder: true } },
         creator: { select: { id: true, firstName: true, lastName: true } },
+        reporterMembership: {
+          select: { isActive: true, blockedAt: true, user: { select: { firstName: true, lastName: true, blockedAt: true } } },
+        },
+        primaryMembership: {
+          select: { isActive: true, blockedAt: true, user: { select: { blockedAt: true } } },
+        },
+        participantHistory: { orderBy: [{ recordedAt: 'desc' }, { id: 'desc' }], take: 100 },
         parentTask: {
           select: {
             id: true,
@@ -442,7 +336,8 @@ export class TasksService {
       },
     });
     if (!task) throw new NotFoundException('Задача не найдена');
-    assertCanWithContext(actor, 'task.view', this.contextFor(actor, task));
+    const ctx = this.contextFor(actor, task);
+    assertCanWithContext(actor, 'task.view', ctx);
     const assigneeName = task.assignee ? `${task.assignee.firstName} ${task.assignee.lastName}`.trim() : '';
     const creatorName = task.creator ? `${task.creator.firstName} ${task.creator.lastName}`.trim() : '';
     return {
@@ -474,6 +369,24 @@ export class TasksService {
       creatorId: task.creatorId,
       creatorName,
       creator: task.creator ? { id: task.creator.id, name: creatorName } : null,
+      reporterId: task.reporterId,
+      reporterName: [task.reporterMembership.user.firstName, task.reporterMembership.user.lastName].join(' ').trim(),
+      collaboratorIds: task.assignees.filter(({ role }) => role === 'COLLABORATOR').map(({ userId }) => userId),
+      watcherIds: task.assignees.filter(({ role }) => role === 'WATCHER').map(({ userId }) => userId),
+      participantHistory: task.participantHistory,
+      reporterNeedsReplacement: task.lifecycleStatus !== 'DONE' &&
+        (!task.reporterMembership.isActive || Boolean(task.reporterMembership.blockedAt || task.reporterMembership.user.blockedAt)),
+      assigneeNeedsReplacement: task.lifecycleStatus !== 'DONE' && task.primaryMembership !== null &&
+        (!task.primaryMembership.isActive || Boolean(task.primaryMembership.blockedAt || task.primaryMembership.user.blockedAt)),
+      capabilities: {
+        manageParticipants: can(actor.role, 'task.assign', ctx) && (ctx.isSetter || this.isLead(actor)),
+        changeDeadline: ctx.isSetter === true,
+        workStep: ctx.isAssignee === true && can(actor.role, 'task.update', ctx),
+        review: can(actor.role, 'task.review', ctx),
+        submit: task.assigneeId === actor.sub && can(actor.role, 'task.update', ctx),
+        logTime: can(actor.role, 'time.log', ctx) &&
+          Boolean(ctx.isAssignee || ctx.isSetter || task.assignees.some(({ userId }) => userId === actor.sub)),
+      },
       parentId: task.parentTaskId,
       parent: task.parentTask
         ? {
@@ -534,191 +447,365 @@ export class TasksService {
   }
 
   async create(actor: AuthPayload, dto: CreateTaskDto) {
-    assertCan(actor, 'task.create');
-    const project = await this.prisma.project.findFirst({
-      where: {
-        ...projectWhere(actor, 'task.create'),
-        id: resolveProjectId(dto.projectId),
-        archivedAt: null,
-        status: { not: 'ARCHIVED' },
-      },
-      select: { id: true },
-    });
-    if (!project) throw new NotFoundException('Проект не найден');
-    if (dto.assigneeId) {
-      await this.ensureMember(actor.companyId, dto.assigneeId);
+    const requestedStatus = dto.status ?? dto.lifecycleStatus;
+    if (requestedStatus && requestedStatus !== 'PLANNED') {
+      throw new BadRequestException('Новая задача создаётся в запланированном состоянии');
     }
-    const roadmapItem = dto.roadmapItemId
-      ? await this.prisma.projectRoadmapItem.findFirst({
-          where: { id: dto.roadmapItemId, projectId: project.id },
-          select: { id: true, stageId: true },
-        })
-      : null;
-    if (dto.roadmapItemId && !roadmapItem) {
-      throw new NotFoundException('Пункт дорожной карты не найден');
-    }
-    const wf = await this.resolveWorkflow(actor.companyId, dto.categoryId, dto.workflowStatusId);
-    const parentTaskId = await this.resolveParentTask(
-      actor.companyId,
-      project.id,
-      dto.parentTaskId ?? dto.parentId,
-    );
-    const initialStatus = dto.status ?? dto.lifecycleStatus ?? TaskLifecycleStatus.PLANNED;
-    this.requireAssignee(initialStatus, dto.assigneeId);
-    const task = await this.prisma.task.create({
-      data: {
-        projectId: project.id,
-        creatorId: actor.sub,
-        assigneeId: dto.assigneeId || null,
-        parentTaskId,
-        roadmapStageId: dto.roadmapStageId || roadmapItem?.stageId || null,
-        roadmapItemId: roadmapItem?.id ?? null,
-        planMonth: dto.planMonth || (dto.deadline ? dto.deadline.slice(0, 7) : undefined) || null,
-        categoryId: wf.categoryId ?? null,
-        workflowStatusId: wf.workflowStatusId ?? null,
-        title: dto.title.trim(),
-        description: dto.description?.trim() || null,
-        deadline: dto.deadline ? new Date(dto.deadline) : null,
-        plannedHours: dto.estimatedHours ?? 0,
-        isInReport: dto.isInReport ?? false,
-        reportNote: dto.reportNote?.trim() || null,
-        lifecycleStatus: initialStatus,
-      },
-    });
-    await this.recordStatusHistory(task.id, actor.sub, null, initialStatus);
-    if (dto.assigneeId && dto.assigneeId !== actor.sub) {
-      await this.notifications.createNotification({
-        companyId: actor.companyId,
-        userId: dto.assigneeId,
-        type: NotificationType.TASK_ASSIGNED,
-        title: 'Новая задача',
-        message: `Вас назначили исполнителем задачи: ${task.title}`,
-        link: `/tasks/${task.id}`,
+    const projectId = resolveProjectId(dto.projectId);
+    const result = await this.prisma.$transaction(async (tx) => {
+      await lockCompany(tx, actor.companyId);
+      const liveActor = await currentActor(tx, actor);
+      const project = await tx.project.findFirst({
+        where: { ...projectWhere(liveActor, 'task.create'), id: projectId, archivedAt: null, status: { not: 'ARCHIVED' } },
+        select: { id: true },
       });
-    }
+      if (!project) throw new NotFoundException('Проект не найден');
+      if (dto.requestId) {
+        const saved = await tx.task.findUnique({
+          where: { companyId_creatorId_requestId: { companyId: actor.companyId, creatorId: actor.sub, requestId: dto.requestId } },
+        });
+        if (saved) {
+          if (saved.projectId !== projectId || saved.trashedAt) throw new ConflictException('Запрос уже использован');
+          return { task: saved, created: false };
+        }
+      }
+      if (dto.assigneeId) await this.ensureMember(actor.companyId, dto.assigneeId, tx);
+      const links = await this.resolveRoadmapLinks(tx, projectId, dto.roadmapStageId, dto.roadmapItemId);
+      const workflow = await this.resolveWorkflow(actor.companyId, dto.categoryId, dto.workflowStatusId, tx);
+      const parentTaskId = await this.resolveParentTask(actor.companyId, projectId, dto.parentTaskId ?? dto.parentId, undefined, tx);
+      const created = await tx.task.create({
+        data: {
+          projectId,
+          creatorId: actor.sub,
+          reporterId: actor.sub,
+          requestId: dto.requestId,
+          assigneeId: dto.assigneeId || null,
+          parentTaskId,
+          ...links,
+          ...workflow,
+          planMonth: dto.planMonth || (dto.deadline ? dto.deadline.slice(0, 7) : null),
+          title: dto.title.trim(),
+          description: dto.description?.trim() || null,
+          deadline: dto.deadline ? new Date(dto.deadline) : null,
+          plannedHours: dto.estimatedHours ?? 0,
+          isInReport: dto.isInReport ?? false,
+          reportNote: dto.reportNote?.trim() || null,
+          lifecycleStatus: 'PLANNED',
+        },
+      });
+      await tx.$queryRaw`SELECT set_config('crm.task_actor_id', ${actor.sub}, true)`;
+      await this.replaceParticipants(tx, created.id, actor.companyId, created.assigneeId, 'COLLABORATOR', dto.collaboratorIds);
+      await this.replaceParticipants(tx, created.id, actor.companyId, created.assigneeId, 'WATCHER', dto.watcherIds);
+      await this.recordStatusHistory(tx, created.id, actor.sub, null, 'PLANNED');
+      return { task: created, created: true };
+    });
+    const { task } = result;
+    if (result.created) await this.notifyAssignment(actor, task, dto.assigneeId);
     return { ...this.present(task), parentId: task.parentTaskId };
   }
 
   async update(actor: AuthPayload, id: string, dto: UpdateTaskDto) {
-    assertCan(actor, 'task.update');
-    const current = await this.load(actor, id);
-    const ctx = this.contextFor(actor, current);
-    assertCanWithContext(actor, 'task.update', ctx);
-    if (dto.assigneeId !== undefined && dto.assigneeId !== current.assigneeId) {
-      assertCanWithContext(actor, 'task.assign', ctx);
-    }
-    if (dto.assigneeId) await this.ensureMember(actor.companyId, dto.assigneeId);
-    const rawParentId = dto.parentTaskId !== undefined ? dto.parentTaskId : dto.parentId;
-    const resolvedParentId =
-      rawParentId !== undefined
-        ? await this.resolveParentTask(actor.companyId, current.projectId, rawParentId, current.id)
-        : undefined;
-    const nextStatus = dto.status ?? dto.lifecycleStatus;
-    const nextAssigneeId = dto.assigneeId === undefined ? current.assigneeId : dto.assigneeId;
-    this.requireAssignee(nextStatus ?? current.lifecycleStatus, nextAssigneeId);
-    if (nextStatus && nextStatus !== current.lifecycleStatus) {
-      if (
-        current.lifecycleStatus === TaskLifecycleStatus.DONE ||
-        nextStatus === TaskLifecycleStatus.DONE ||
-        current.lifecycleStatus === TaskLifecycleStatus.ON_REVIEW
-      ) {
-        this.assertCanReview(actor, current, ctx);
+    const result = await this.mutate(actor, id, async (tx, liveActor, current) => {
+      const ctx = this.contextFor(liveActor, current);
+      assertCanWithContext(liveActor, 'task.update', ctx);
+      const nextStatus = dto.status ?? dto.lifecycleStatus;
+      if (nextStatus && nextStatus !== current.lifecycleStatus) {
+        throw new BadRequestException('Используйте отдельную команду перехода');
       }
-    }
-    const wf =
-      dto.categoryId !== undefined || dto.workflowStatusId !== undefined
-        ? await this.resolveWorkflow(
-            actor.companyId,
-            dto.categoryId === undefined ? current.categoryId : dto.categoryId,
-            dto.workflowStatusId,
-          )
-        : undefined;
-    const task = await this.updateWithParticipantHistory(actor.sub, current.id, {
-      title: dto.title?.trim() || undefined,
-      description: dto.description === undefined ? undefined : dto.description.trim() || null,
-      assigneeId: dto.assigneeId === undefined ? undefined : dto.assigneeId || null,
-      ...(resolvedParentId !== undefined ? { parentTaskId: resolvedParentId } : {}),
-      roadmapStageId: dto.roadmapStageId === undefined ? undefined : dto.roadmapStageId || null,
-      roadmapItemId: dto.roadmapItemId === undefined ? undefined : dto.roadmapItemId || null,
-      planMonth: dto.planMonth === undefined ? undefined : dto.planMonth || null,
-      ...(wf ? { categoryId: wf.categoryId, workflowStatusId: wf.workflowStatusId } : {}),
-      ...(nextStatus && nextStatus !== current.lifecycleStatus ? { lifecycleStatus: nextStatus } : {}),
-      deadline: dto.deadline === undefined ? undefined : dto.deadline ? new Date(dto.deadline) : null,
-      plannedHours: dto.estimatedHours,
-      actualHours: dto.spentHours === undefined ? undefined : new Prisma.Decimal(dto.spentHours),
-      isInReport: dto.isInReport,
-      reportNote: dto.reportNote === undefined ? undefined : dto.reportNote.trim() || null,
-      reviewComment: dto.reviewComment === undefined ? undefined : dto.reviewComment.trim() || null,
-    });
-    if (nextStatus && nextStatus !== current.lifecycleStatus) {
-      await this.recordStatusHistory(task.id, actor.sub, current.lifecycleStatus, nextStatus);
-    }
-    if (dto.assigneeId && dto.assigneeId !== actor.sub && dto.assigneeId !== current.assigneeId) {
-      await this.notifications.createNotification({
-        companyId: actor.companyId,
-        userId: dto.assigneeId,
-        type: NotificationType.TASK_ASSIGNED,
-        title: 'Новая задача',
-        message: `Вас назначили исполнителем задачи: ${task.title}`,
-        link: `/tasks/${task.id}`,
+      if (dto.reviewComment !== undefined && dto.reviewComment !== current.reviewComment) {
+        throw new BadRequestException('Причина возврата записывается при переходе');
+      }
+      if (dto.spentHours !== undefined && dto.spentHours !== Number(current.actualHours)) {
+        throw new BadRequestException('Фактические часы меняются через журнал времени');
+      }
+      const deadline = dto.deadline === undefined ? undefined : dto.deadline ? new Date(dto.deadline) : null;
+      if (deadline !== undefined && deadline?.getTime() !== current.deadline?.getTime() && !ctx.isSetter) {
+        throw new ForbiddenException('Дедлайн изменяет текущий постановщик');
+      }
+
+      let assigned: string | null | undefined;
+      if (dto.assigneeId !== undefined && (dto.assigneeId || null) !== current.assigneeId) {
+        this.assertCanManage(liveActor, current);
+        assigned = dto.assigneeId || null;
+        if (assigned) await this.ensureMember(actor.companyId, assigned, tx);
+        this.requireAssignee(current.lifecycleStatus, assigned);
+        await this.removeDuplicateCollaborator(tx, id, assigned);
+      }
+
+      const rawParentId = dto.parentTaskId !== undefined ? dto.parentTaskId : dto.parentId;
+      const parentTaskId = rawParentId === undefined ? undefined
+        : await this.resolveParentTask(actor.companyId, current.projectId, rawParentId, current.id, tx);
+      const links = dto.roadmapStageId === undefined && dto.roadmapItemId === undefined ? {}
+        : await this.resolveRoadmapLinks(
+          tx, current.projectId,
+          dto.roadmapStageId === undefined ? current.roadmapStageId : dto.roadmapStageId || null,
+          dto.roadmapItemId === undefined ? current.roadmapItemId : dto.roadmapItemId || null,
+        );
+
+      const categoryId = dto.categoryId === undefined ? current.categoryId : dto.categoryId || null;
+      const changesProcess = categoryId !== current.categoryId;
+      const changesStep = dto.workflowStatusId !== undefined && (dto.workflowStatusId || null) !== current.workflowStatusId;
+      let workflow = {};
+      if (changesProcess || changesStep) {
+        if (changesProcess) this.assertCanManage(liveActor, current);
+        else if (!ctx.isAssignee) throw new ForbiddenException('Этап меняет исполнитель или соисполнитель');
+        workflow = await this.resolveWorkflow(actor.companyId, categoryId, dto.workflowStatusId, tx);
+        await tx.activityLog.create({
+          data: {
+            companyId: actor.companyId, projectId: current.projectId, taskId: id, actorId: actor.sub,
+            action: 'task.workflow.changed', entity: 'Task', entityId: id, summary: 'Изменён бизнес-процесс задачи',
+            metadata: { previousCategoryId: current.categoryId, previousWorkflowStatusId: current.workflowStatusId, ...workflow },
+          },
+        });
+      }
+      const task = await tx.task.update({
+        where: { id },
+        data: {
+          title: dto.title?.trim() || undefined,
+          description: dto.description === undefined ? undefined : dto.description?.trim() || null,
+          assigneeId: assigned,
+          parentTaskId,
+          ...links,
+          planMonth: dto.planMonth === undefined ? undefined : dto.planMonth || null,
+          ...workflow,
+          deadline,
+          plannedHours: dto.estimatedHours,
+          isInReport: dto.isInReport,
+          reportNote: dto.reportNote === undefined ? undefined : dto.reportNote?.trim() || null,
+        },
       });
+      return { task, assigned };
+    });
+    await this.notifyAssignment(actor, result.task, result.assigned);
+    return this.present(result.task);
+  }
+
+  async setParticipants(actor: AuthPayload, id: string, dto: UpdateTaskParticipantsDto) {
+    const result = await this.mutate(actor, id, async (tx, liveActor, current) => {
+      this.assertCanManage(liveActor, current);
+      const reporterId = dto.reporterId ?? current.reporterId;
+      if (reporterId !== current.reporterId) {
+        const member = await this.ensureMember(actor.companyId, reporterId, tx);
+        const candidate = { ...liveActor, sub: reporterId, memberId: member.id, role: member.role };
+        const scope = projectWhere(candidate, 'task.create');
+        if (!await tx.project.findFirst({ where: { ...scope, id: current.projectId }, select: { id: true } })) {
+          throw new ForbiddenException('Новый постановщик должен иметь право создавать задачи проекта');
+        }
+      }
+      const assigneeId = dto.assigneeId === undefined ? current.assigneeId : dto.assigneeId;
+      const changedAssignee = assigneeId !== current.assigneeId;
+      if (changedAssignee && assigneeId) await this.ensureMember(actor.companyId, assigneeId, tx);
+      this.requireAssignee(current.lifecycleStatus, assigneeId);
+      await this.removeDuplicateCollaborator(tx, id, assigneeId);
+      const updated = await tx.task.update({ where: { id }, data: { reporterId, assigneeId } });
+      await this.replaceParticipants(tx, id, actor.companyId, assigneeId, 'COLLABORATOR', dto.collaboratorIds);
+      await this.replaceParticipants(tx, id, actor.companyId, assigneeId, 'WATCHER', dto.watcherIds);
+      return { updated, assigned: changedAssignee ? assigneeId : null };
+    });
+    await this.notifyAssignment(actor, result.updated, result.assigned);
+    return this.present(result.updated);
+  }
+
+  private assertCanManage(actor: AuthPayload, task: TaskRow) {
+    const ctx = this.contextFor(actor, task);
+    assertCanWithContext(actor, 'task.assign', ctx);
+    if (!ctx.isSetter && !this.isLead(actor)) {
+      throw new ForbiddenException('Составом задачи управляет постановщик или уполномоченный руководитель');
     }
-    return this.present(task);
+  }
+
+  private isLead(actor: AuthPayload) {
+    return actor.role === 'owner' || actor.role === 'seo_head' || actor.role === 'mgr_head';
+  }
+
+  private async removeDuplicateCollaborator(tx: Prisma.TransactionClient, taskId: string, assigneeId: string | null) {
+    if (assigneeId) await tx.taskAssignee.deleteMany({ where: { taskId, userId: assigneeId, role: 'COLLABORATOR' } });
+  }
+
+  private async replaceParticipants(
+    tx: Prisma.TransactionClient, taskId: string, companyId: string, assigneeId: string | null,
+    role: Extract<TaskParticipantRole, 'COLLABORATOR' | 'WATCHER'>, userIds?: string[],
+  ) {
+    if (!userIds) return;
+    const ids = [...new Set(userIds)];
+    if (role === 'COLLABORATOR' && assigneeId && ids.includes(assigneeId)) {
+      throw new BadRequestException('Основной исполнитель уже участвует в выполнении задачи');
+    }
+    const current = await tx.taskAssignee.findMany({ where: { taskId, role }, select: { userId: true } });
+    const additions = ids.filter((userId) => !current.some((member) => member.userId === userId));
+    if (additions.length) {
+      const eligible = await tx.companyMember.count({
+        where: { companyId, userId: { in: additions }, isActive: true, blockedAt: null,
+          role: { notIn: role === 'WATCHER' ? ['client', 'contractor'] : ['client'] }, user: { blockedAt: null } },
+      });
+      if (eligible !== additions.length) throw new NotFoundException('Доступный участник не найден');
+    }
+    await tx.taskAssignee.deleteMany({ where: { taskId, role, userId: { notIn: ids } } });
+    if (additions.length) {
+      await tx.taskAssignee.createMany({ data: additions.map((userId) => ({ companyId, taskId, role, userId })) });
+    }
+  }
+
+  private async resolveRoadmapLinks(
+    tx: Prisma.TransactionClient, projectId: string, stageId?: string | null, itemId?: string | null,
+  ) {
+    const item = itemId ? await tx.projectRoadmapItem.findFirst({
+      where: { id: itemId, projectId, trashedAt: null, archivedAt: null }, select: { id: true, stageId: true },
+    }) : null;
+    if (itemId && (!item || (stageId && stageId !== item.stageId))) {
+      throw new BadRequestException('Работа дорожной карты не относится к выбранному этапу проекта');
+    }
+    const roadmapStageId = item?.stageId ?? stageId ?? null;
+    if (roadmapStageId && !await tx.projectRoadmapStage.findFirst({
+      where: { id: roadmapStageId, projectId, trashedAt: null, archivedAt: null }, select: { id: true },
+    })) throw new NotFoundException('Этап дорожной карты не найден');
+    return { roadmapStageId, roadmapItemId: item?.id ?? null };
+  }
+
+  private async notifyAssignment(
+    actor: AuthPayload, task: { id: string; title: string }, userId?: string | null,
+  ) {
+    if (!userId || userId === actor.sub) return;
+    await this.notifications.createNotification({
+      companyId: actor.companyId, userId, type: 'TASK_ASSIGNED', title: 'Новая задача',
+      message: 'Вас назначили исполнителем задачи: ' + task.title, link: '/tasks/' + task.id,
+    });
   }
 
   async comment(actor: AuthPayload, id: string, dto: CreateCommentDto) {
-    assertCan(actor, 'comment.internal.write');
-    const task = await this.load(actor, id);
-    assertCanWithContext(actor, 'comment.internal.write', this.contextFor(actor, task));
     const urls = (dto.attachments ?? []).map((attachment) => attachment.url);
     const text = (dto.text ?? '').trim() || (urls.length ? 'Вложение' : '');
     if (!text) throw new BadRequestException('Напишите сообщение или прикрепите файл');
-    const saved = await this.prisma.$transaction(async (tx) => {
-      const attachments = await bindAttachments(tx, actor, 'TASK', task.id, urls);
-      const row = await tx.taskComment.create({
+    const { saved, recipients } = await this.mutate(actor, id, async (tx, liveActor, task) => {
+      const ctx = this.contextFor(liveActor, task);
+      assertCanWithContext(liveActor, 'comment.internal.write', ctx);
+      const external = liveActor.role === 'contractor';
+      if (external && (dto.isInReport || dto.audience === 'internal')) {
+        throw new ForbiddenException('Подрядчик пишет в обсуждение участников задачи');
+      }
+      const isInternal = !external && dto.audience !== 'participants';
+      if (dto.requestId) {
+        const existing = await tx.taskComment.findUnique({
+          where: { taskId_authorId_requestId: { taskId: id, authorId: actor.sub, requestId: dto.requestId } },
+          include: { author: { select: { firstName: true, lastName: true } } },
+        });
+        if (existing) return { saved: existing, recipients: [] };
+      }
+      if (dto.hours != null) {
+        this.assertTimeParticipant(liveActor, task);
+      }
+      const attachments = await bindAttachments(tx, liveActor, 'TASK', id, urls);
+      const saved = await tx.taskComment.create({
         data: {
-          taskId: task.id,
-          authorId: actor.sub,
-          text,
-          isReportNote: dto.isInReport ?? false,
+          taskId: id, authorId: actor.sub, requestId: dto.requestId, text, isInternal, isReportNote: dto.isInReport ?? false,
           attachments: attachments.map((file) => ({ ...file })),
         },
         include: { author: { select: { firstName: true, lastName: true } } },
       });
-      if (dto.hours && dto.hours > 0) {
+      if (dto.hours != null) {
         await tx.taskTimeLog.create({
-          data: { taskId: task.id, userId: actor.sub, hours: dto.hours, comment: text, loggedAt: new Date() },
-        });
-        await tx.task.update({
-          where: { id: task.id },
-          data: { actualHours: { increment: new Prisma.Decimal(dto.hours) } },
+          data: {
+            taskId: id, userId: actor.sub, enteredById: actor.sub, requestId: dto.requestId,
+            hours: dto.hours, comment: text, loggedAt: new Date(),
+          },
         });
       }
       if (dto.isInReport) {
-        await tx.task.update({ where: { id: task.id }, data: { isInReport: true, reportNote: text } });
+        await tx.task.update({ where: { id }, data: { isInReport: true, reportNote: text } });
       }
-      return row;
-    });
-    const recipient = task.assigneeId === actor.sub ? task.creatorId : task.assigneeId;
-    if (recipient && recipient !== actor.sub) {
-      await this.notifications.createNotification({
-        companyId: actor.companyId,
-        userId: recipient,
-        type: NotificationType.TASK_COMMENT,
-        title: 'Новый комментарий',
-        message: `Комментарий к задаче «${task.title}»`,
-        link: `/tasks/${task.id}`,
+      const participants = [...new Set([task.reporterId, task.assigneeId, ...task.assignees.map((item) => item.userId)])]
+        .filter((id): id is string => id !== null && id !== actor.sub);
+      const recipients = await tx.companyMember.findMany({
+        where: {
+          companyId: actor.companyId, userId: { in: participants }, isActive: true, blockedAt: null,
+          role: { notIn: isInternal ? ['client', 'contractor'] : ['client'] }, user: { blockedAt: null },
+        },
+        select: { id: true, userId: true, role: true },
       });
-    }
+      const eligibleRecipients = [];
+      for (const recipient of recipients) {
+        const recipientContext = { ...liveActor, sub: recipient.userId, memberId: recipient.id, role: recipient.role };
+        if (await tx.task.findFirst({ where: { ...taskViewWhere(recipientContext), id }, select: { id: true } })) {
+          eligibleRecipients.push(recipient);
+        }
+      }
+      return { saved, recipients: eligibleRecipients };
+    });
+    await Promise.all(recipients.map((recipient) => this.notifications.createNotification({
+      companyId: actor.companyId,
+      userId: recipient.userId,
+      type: 'TASK_COMMENT',
+      title: 'Новый комментарий к задаче',
+      message: 'Участник добавил комментарий к задаче.',
+      link: recipient.role === 'contractor' ? '/tasks/assigned' : '/tasks/' + id,
+    })));
     return {
       id: saved.id,
       text: saved.text,
       isInReport: saved.isReportNote,
+      audience: saved.isInternal ? 'internal' : 'participants',
       attachments: normalizeAttachments(saved.attachments),
       hours: dto.hours ?? null,
-      author: saved.author ? `${saved.author.firstName} ${saved.author.lastName}`.trim() : 'Сотрудник',
+      author: saved.author ? [saved.author.firstName, saved.author.lastName].join(' ').trim() : 'Сотрудник',
       createdAt: saved.createdAt,
     };
+  }
+
+  async listTime(actor: AuthPayload, id: string) {
+    const task = await this.load(actor, id);
+    assertCanWithContext(actor, 'time.view', this.contextFor(actor, task));
+    const entries = await this.prisma.taskTimeLog.findMany({
+      where: { taskId: id, ...(actor.role === 'contractor' ? { userId: actor.sub } : {}) },
+      orderBy: [{ loggedAt: 'desc' }, { id: 'desc' }],
+      select: {
+        id: true, userId: true, enteredById: true, hours: true, comment: true, loggedAt: true, createdAt: true,
+        user: { select: { firstName: true, lastName: true } },
+      },
+    });
+    return entries.map((entry) => ({ ...entry, hours: Number(entry.hours) }));
+  }
+
+  async logTime(actor: AuthPayload, id: string, dto: TaskTimeDto) {
+    return this.mutate(actor, id, async (tx, liveActor, task) => {
+      this.assertTimeParticipant(liveActor, task);
+      const previous = dto.requestId ? await tx.taskTimeLog.findUnique({
+        where: { taskId_userId_requestId: { taskId: id, userId: actor.sub, requestId: dto.requestId } },
+      }) : null;
+      const entry = previous ?? await tx.taskTimeLog.create({
+        data: {
+          taskId: id, userId: actor.sub, enteredById: actor.sub, requestId: dto.requestId,
+          hours: dto.hours, comment: dto.comment?.trim() || null, loggedAt: dto.loggedAt ? new Date(dto.loggedAt) : new Date(),
+        },
+      });
+      return { ...entry, hours: Number(entry.hours) };
+    });
+  }
+
+  async correctTime(actor: AuthPayload, id: string, entryId: string, dto: CorrectTaskTimeDto) {
+    return this.mutate(actor, id, async (tx, liveActor, task) => {
+      const reason = dto.reason.trim();
+      if (!reason) throw new BadRequestException('Укажите причину корректировки');
+      const original = await tx.taskTimeLog.findFirst({ where: { id: entryId, taskId: id } });
+      if (!original) throw new NotFoundException('Запись времени не найдена');
+      assertCanWithContext(liveActor, 'time.approve', { ...this.contextFor(liveActor, task), isAuthor: original.userId === actor.sub });
+      const corrected = await tx.taskTimeLog.update({ where: { id: entryId }, data: { hours: dto.hours } });
+      await tx.activityLog.create({
+        data: {
+          companyId: actor.companyId, projectId: task.projectId, taskId: id, actorId: actor.sub,
+          entity: 'TaskTimeLog', entityId: entryId, action: 'task.time.corrected', summary: reason,
+          metadata: { previousHours: original.hours.toFixed(2), hours: corrected.hours.toFixed(2), userId: original.userId },
+        },
+      });
+      return { ...corrected, hours: Number(corrected.hours) };
+    });
+  }
+
+  private assertTimeParticipant(actor: AuthPayload, task: TaskRow) {
+    const ctx = this.contextFor(actor, task);
+    assertCanWithContext(actor, 'time.log', ctx);
+    if (!ctx.isAssignee && !ctx.isSetter && !task.assignees.some((member) => member.userId === actor.sub)) {
+      throw new ForbiddenException('Время учитывают участники задачи');
+    }
   }
 
   private contextFor(
@@ -727,7 +814,7 @@ export class TasksService {
       creatorId: string | null;
       reporterId: string;
       assigneeId: string | null;
-      assignees?: { userId: string }[];
+      assignees?: { userId: string; role: TaskParticipantRole }[];
       project: { members: { userId: string }[] };
     },
   ): AccessContext {
@@ -735,7 +822,7 @@ export class TasksService {
       isMember: task.project.members.some((m) => m.userId === actor.sub),
       isSetter: task.reporterId === actor.sub,
       isAssignee:
-        task.assigneeId === actor.sub || (task.assignees?.some((a) => a.userId === actor.sub) ?? false),
+        task.assigneeId === actor.sub || (task.assignees?.some((a) => a.userId === actor.sub && (a.role === 'COLLABORATOR' || a.role === 'ASSIGNEE')) ?? false),
       isAuthor: task.creatorId === actor.sub,
     };
   }
@@ -746,55 +833,67 @@ export class TasksService {
     }
   }
 
-  private updateWithParticipantHistory(actorId: string, taskId: string, data: Prisma.TaskUncheckedUpdateInput) {
+  private mutate<T>(
+    actor: AuthPayload,
+    taskId: string,
+    work: (tx: Prisma.TransactionClient, actor: AuthPayload, task: TaskRow) => Promise<T>,
+  ): Promise<T> {
     return this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT set_config('crm.task_actor_id', ${actorId}, true)`;
-      return tx.task.update({ where: { id: taskId }, data });
+      await lockCompany(tx, actor.companyId);
+      const activeActor = await currentActor(tx, actor);
+      const [locked] = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM "Task" WHERE id = ${taskId} AND "companyId" = ${actor.companyId} FOR UPDATE
+      `;
+      if (!locked) throw new NotFoundException('Задача не найдена');
+      const task = await this.load(activeActor, taskId, tx);
+      if (task.archivedAt || task.project.archivedAt || task.project.status === 'ARCHIVED') {
+        throw new ConflictException('Задача находится в архиве');
+      }
+      await tx.$queryRaw`SELECT set_config('crm.task_actor_id', ${activeActor.sub}, true)`;
+      return work(tx, activeActor, task);
     });
   }
 
-  private async load(actor: AuthPayload, taskId: string): Promise<TaskRow> {
-    const task = await this.prisma.task.findFirst({
+  private async load(actor: AuthPayload, taskId: string, db: Prisma.TransactionClient = this.prisma): Promise<TaskRow> {
+    const task = await db.task.findFirst({
       where: { ...taskViewWhere(actor), id: taskId },
       include: {
-        project: { select: { companyId: true, name: true, members: { select: { userId: true } } } },
-        assignees: { where: { role: { in: ['ASSIGNEE', 'COLLABORATOR'] } }, select: { userId: true, role: true } },
+        project: { select: { companyId: true, name: true, archivedAt: true, status: true, members: { select: { userId: true } } } },
+        assignees: { select: { userId: true, role: true } },
       },
     });
     if (!task) throw new NotFoundException('Задача не найдена');
     return task;
   }
 
-  private async ensureMember(companyId: string, userId: string) {
-    const member = await this.prisma.companyMember.findFirst({ where: { companyId, userId, isActive: true, blockedAt: null, role: { not: 'client' }, user: { blockedAt: null } } });
+  private async ensureMember(companyId: string, userId: string, db: Prisma.TransactionClient = this.prisma) {
+    const member = await db.companyMember.findFirst({ where: { companyId, userId, isActive: true, blockedAt: null, role: { not: 'client' }, user: { blockedAt: null } } });
     if (!member) throw new NotFoundException('Сотрудник не найден');
+    return member;
   }
 
   private async resolveWorkflow(
     companyId: string,
     categoryId?: string | null,
     workflowStatusId?: string | null,
+    db: Prisma.TransactionClient = this.prisma,
   ): Promise<{ categoryId: string | null; workflowStatusId: string | null }> {
-    if (!categoryId) return { categoryId: null, workflowStatusId: null };
-    const cat = await this.prisma.workflowCategory.findFirst({
+    if (!categoryId) {
+      if (workflowStatusId) throw new BadRequestException('Сначала выберите бизнес-процесс');
+      return { categoryId: null, workflowStatusId: null };
+    }
+    const cat = await db.workflowCategory.findFirst({
       where: { id: categoryId, companyId },
       include: { statuses: { orderBy: { sortOrder: 'asc' } } },
     });
     if (!cat) throw new NotFoundException('Бизнес-процесс не найден');
     const matched = workflowStatusId ? cat.statuses.find((s) => s.id === workflowStatusId) : undefined;
+    if (workflowStatusId && !matched) throw new BadRequestException('Этап не относится к выбранному бизнес-процессу');
     const initial = cat.statuses.find((s) => s.isInitial) ?? cat.statuses[0];
     return {
       categoryId: cat.id,
       workflowStatusId: matched?.id ?? initial?.id ?? null,
     };
-  }
-
-  private async personName(userId: string): Promise<string> {
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: { firstName: true, lastName: true },
-    });
-    return user ? `${user.firstName} ${user.lastName}`.trim() : 'Сотрудник';
   }
 
   private present(task: { id: string; lifecycleStatus: TaskLifecycleStatus; assigneeId: string | null }) {
@@ -806,14 +905,15 @@ export class TasksService {
     projectId: string,
     rawParentId?: string | null,
     selfId?: string,
+    db: Prisma.TransactionClient = this.prisma,
   ): Promise<string | null> {
     const parentId = rawParentId?.trim() || null;
     if (!parentId) return null;
     if (selfId && parentId === selfId) {
       throw new BadRequestException('Задача не может быть родителем самой себя');
     }
-    const parent = await this.prisma.task.findFirst({
-      where: { id: parentId, projectId, project: { companyId } },
+    const parent = await db.task.findFirst({
+      where: { id: parentId, projectId, companyId, trashedAt: null },
       select: { id: true, parentTaskId: true },
     });
     if (!parent) {
@@ -823,7 +923,7 @@ export class TasksService {
       throw new BadRequestException('Подзадача не может иметь собственные подзадачи (допустим только 1 уровень вложенности)');
     }
     if (selfId) {
-      const childCount = await this.prisma.task.count({ where: { parentTaskId: selfId } });
+      const childCount = await db.task.count({ where: { parentTaskId: selfId } });
       if (childCount > 0) {
         throw new BadRequestException('Задача с подзадачами не может стать подзадачей');
       }
@@ -832,13 +932,14 @@ export class TasksService {
   }
 
   private async recordStatusHistory(
+    tx: Prisma.TransactionClient,
     taskId: string,
     changedById: string | null,
     oldStatus: TaskLifecycleStatus | null,
     newStatus: TaskLifecycleStatus,
     reason?: string | null,
   ) {
-    await this.prisma.taskStatusHistory.create({
+    await tx.taskStatusHistory.create({
       data: {
         taskId,
         changedById,
@@ -857,9 +958,15 @@ type TaskRow = {
   projectId: string;
   lifecycleStatus: TaskLifecycleStatus;
   reviewComment: string | null;
+  deadline: Date | null;
+  archivedAt: Date | null;
+  actualHours: Prisma.Decimal;
+  workflowStatusId: string | null;
+  roadmapStageId: string | null;
+  roadmapItemId: string | null;
   categoryId: string | null;
   creatorId: string | null;
   assigneeId: string | null;
-  assignees: { userId: string }[];
-  project: { companyId: string; name: string; members: { userId: string }[] };
+  assignees: { userId: string; role: TaskParticipantRole }[];
+  project: { companyId: string; name: string; archivedAt: Date | null; status: string; members: { userId: string }[] };
 };

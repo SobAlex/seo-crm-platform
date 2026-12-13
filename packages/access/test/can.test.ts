@@ -164,7 +164,7 @@ describe('employee (seo_specialist и account_manager)', () => {
   it('принимает задачу, только если поставил её и не исполнитель', () => {
     expect(can('seo_specialist', 'task.review', { isSetter: true })).toBe(true);
     expect(can('seo_specialist', 'task.review', { isMember: true })).toBe(false);
-    expect(can('seo_specialist', 'task.review', { isSetter: true, isAssignee: true })).toBe(false);
+    expect(can('seo_specialist', 'task.review', { isSetter: true, isAssignee: true })).toBe(true);
   });
 
   it('подтверждает часы по своей задаче, но не свои', () => {

@@ -1,6 +1,6 @@
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
@@ -545,12 +545,49 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
       description: null,
       lifecycleStatus: 'PLANNED',
       deadline: null,
+      reviewComment: null,
+      actions: { start: true, resume: false, submit: false },
+      comments: [],
       timeLogs: [{ id: myHours.id, hours: 1.5, comment: 'Проверка', loggedAt: myHours.loggedAt.toISOString() }],
     });
     await call('get', '/api/tasks/' + task.id, session, tenant.host).expect(403);
     await call('put', '/api/tasks/' + task.id, tenant.workspace, tenant.host).send({ assigneeId: null }).expect(200);
     await call('get', path, session, tenant.host).expect(404);
     expect(await prisma.taskTimeLog.count({ where: { taskId: task.id } })).toBe(2);
+  });
+
+  it('records internal transitions once and keeps task creation and time retries idempotent', async () => {
+    const tenant = await register('task-life');
+    const { body: project } = await call('post', '/api/projects', tenant.workspace, tenant.host)
+      .send({ name: 'Проверка рабочего цикла' }).expect(201);
+    const requestId = randomUUID();
+    const create = () => call('post', '/api/tasks', tenant.workspace, tenant.host)
+      .send({ projectId: project.id, title: 'Задача с проверкой', assigneeId: tenant.userId, requestId });
+    const { body: task } = await create().expect(201);
+    expect((await create().expect(201)).body.id).toBe(task.id);
+
+    const command = (action: string, comment?: string) =>
+      call('post', '/api/tasks/' + task.id + '/transition', tenant.workspace, tenant.host).send({ action, comment });
+    await command('start').expect(201);
+    const submissions = await Promise.all([command('submit'), command('submit')]);
+    expect(submissions.map((response) => response.status).sort()).toEqual([201, 409]);
+    await command('rework', 'Дополните выводы').expect(201);
+    await command('resume').expect(201);
+    await command('submit').expect(201);
+    await command('accept').expect(201);
+
+    const timePath = '/api/tasks/' + task.id + '/time';
+    const timeRequestId = randomUUID();
+    const log = () => call('post', timePath, tenant.workspace, tenant.host).send({ hours: 2.5, requestId: timeRequestId });
+    const { body: entry } = await log().expect(201);
+    expect((await log().expect(201)).body.id).toBe(entry.id);
+    await call('patch', timePath + '/' + entry.id, tenant.workspace, tenant.host)
+      .send({ hours: 0, reason: 'Исправление ошибочных трудозатрат' }).expect(200);
+    const { body: taskDetails } = await call('get', '/api/tasks/' + task.id, tenant.workspace, tenant.host).expect(200);
+    expect(taskDetails.actualHours).toBe(0);
+    expect(taskDetails.lifecycleStatus).toBe('DONE');
+    expect(taskDetails.statusHistory).toHaveLength(7);
+    expect(await prisma.taskTimeLog.count({ where: { taskId: task.id, userId: tenant.userId, enteredById: tenant.userId } })).toBe(1);
   });
 
   it('keeps the internal plan unlimited and session lifetimes independent', async () => {
