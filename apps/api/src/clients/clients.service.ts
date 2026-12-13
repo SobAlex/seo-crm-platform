@@ -2,9 +2,11 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { can } from '@crm/access';
 import { BriefStatus, ClientStatus, Prisma } from '@prisma/client';
 import { AuthPayload } from '../auth/auth.types';
+import { currentActor, lockCompany } from '../auth/membership-policy';
 import { assertCan, assertOwnerOrHead } from '../access';
 import { personFullName, throwIfForeignKeyConflict } from '../common/helpers';
 import { generateBriefPublicToken, mapTemplateQuestionsForSnapshot } from '../briefs/brief-snapshot';
+import { activeBriefToken, briefLinkSelection, type BriefLinkState } from '../briefs/brief-link';
 import { bindAttachments, normalizeAttachments } from '../files/attachments';
 import { projectWhere } from '../object-access';
 import { PrismaService } from '../prisma/prisma.service';
@@ -18,9 +20,10 @@ function clientInclude(actor: AuthPayload) {
       select: { id: true, name: true, domain: true, status: true, monthlyBudget: true },
     },
     briefs: {
-      orderBy: { createdAt: 'desc' },
+      where: { archivedAt: null },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: 1,
-      select: { id: true, status: true, publicToken: true, createdAt: true, completedAt: true },
+      select: { ...briefLinkSelection, id: true, revision: true, createdAt: true, completedAt: true },
     },
     contacts: { orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }] },
     documents: { orderBy: { createdAt: 'desc' } },
@@ -115,6 +118,8 @@ export class ClientsService {
               briefTemplateId: template.id,
               status: BriefStatus.DRAFT,
               publicToken: generateBriefPublicToken(),
+              controlledLink: true,
+              title: template.title,
               questions: {
                 create: mapTemplateQuestionsForSnapshot(template.questions),
               },
@@ -313,6 +318,28 @@ export class ClientsService {
     return { id: existing.id };
   }
 
+  async shareDocument(actor: AuthPayload, clientId: string, id: string, portalVisible: boolean) {
+    return this.prisma.$transaction(async (tx) => {
+      await lockCompany(tx, actor.companyId);
+      const live = await currentActor(tx, actor);
+      assertCan(live, 'client.manage');
+      const document = await tx.clientDocument.findFirst({ where: { id, clientId: resolveClientId(clientId),
+        client: { companyId: live.companyId, archivedAt: null, trashedAt: null } }, select: { id: true, portalVisible: true, url: true, clientId: true },
+      });
+      if (!document) throw new NotFoundException('Документ не найден');
+      if (portalVisible && !await tx.workspaceFile.findFirst({ where: { companyId: live.companyId, scopeKind: 'CLIENT',
+        scopeId: document.clientId, name: document.url.slice('/uploads/'.length) }, select: { id: true },
+      })) throw new BadRequestException('Для открытия доступа загрузите файл заново');
+      if (document.portalVisible !== portalVisible) {
+        await tx.clientDocument.update({ where: { id }, data: { portalVisible } });
+        await tx.activityLog.create({ data: { companyId: live.companyId, actorId: live.sub, entity: 'ClientDocument', entityId: id,
+          action: 'client.document.visibility', summary: 'Изменён доступ клиента к документу', metadata: { portalVisible },
+        } });
+      }
+      return { id, portalVisible };
+    });
+  }
+
   async addComment(actor: AuthPayload, clientId: string, dto: CreateClientCommentDto) {
     assertCan(actor, 'client.view');
     const client = await this.find(actor, clientId);
@@ -381,13 +408,13 @@ export class ClientsService {
       contactEmail: string | null;
       createdAt: Date;
       projects: { id: string; name: string; domain: string | null; status: string; monthlyBudget?: Prisma.Decimal | null }[];
-      briefs: {
+      briefs: (BriefLinkState & {
         id: string;
         status: BriefStatus;
-        publicToken: string;
+        revision: number;
         createdAt: Date;
         completedAt: Date | null;
-      }[];
+      })[];
       contacts?: {
         id: string;
         name: string;
@@ -405,6 +432,7 @@ export class ClientsService {
         size: number;
         mimeType: string;
         createdAt: Date;
+        portalVisible: boolean;
       }[];
       comments?: {
         id: string;
@@ -426,7 +454,7 @@ export class ClientsService {
         ? 'filled'
         : brief.status === BriefStatus.SENT
           ? 'sent'
-          : 'draft';
+          : brief.status === BriefStatus.CLOSED ? 'closed' : 'draft';
     const primaryContact = row.contacts?.find((c) => c.isPrimary) ?? row.contacts?.[0];
     const activeProjects = row.projects.filter((project) => project.status === 'ACTIVE').length;
     return {
@@ -460,7 +488,8 @@ export class ClientsService {
             id: brief.id,
             status: brief.status,
             state: briefState,
-            publicToken: brief.publicToken,
+            publicToken: activeBriefToken(brief),
+            revision: brief.revision,
             date: briefDate,
             completedAt: brief.completedAt,
           }

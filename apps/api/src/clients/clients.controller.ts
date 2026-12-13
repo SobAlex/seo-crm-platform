@@ -2,7 +2,7 @@ import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Req, UseGuards 
 import { AuthPayload } from '../auth/auth.types';
 import { WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
 import { ClientsService } from './clients.service';
-import { ClientContactDto, ClientDocumentDto, ClientDto, CreateClientCommentDto } from './dto';
+import { ClientContactDto, ClientDocumentDto, ClientDocumentVisibilityDto, ClientDto, CreateClientCommentDto } from './dto';
 
 @Controller('api/clients')
 @UseGuards(WorkspaceAuthGuard)
@@ -72,6 +72,13 @@ export class ClientsController {
   @Delete(':id/documents/:docId')
   removeDocument(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Param('docId') docId: string) {
     return this.clients.removeDocument(req.user, id, docId);
+  }
+
+  @Patch(':id/documents/:docId/visibility')
+  shareDocument(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Param('docId') docId: string,
+    @Body() dto: ClientDocumentVisibilityDto,
+  ) {
+    return this.clients.shareDocument(req.user, id, docId, dto.portalVisible);
   }
 
   @Post(':id/comments')

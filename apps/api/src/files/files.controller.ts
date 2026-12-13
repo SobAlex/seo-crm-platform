@@ -10,6 +10,7 @@ import { open, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Response } from 'express';
 import { assertCan, scopeFor } from '../access';
+import { portalApprovalWhere } from '../approvals/approval-scope';
 import type { TenantContext } from '../auth/auth.types';
 import { AllowExternalRoles, type TenantRequest, WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
 import { projectWhere, taskViewWhere } from '../object-access';
@@ -56,7 +57,7 @@ export class FilesController {
   }
 
   @Get(':name')
-  @AllowExternalRoles('contractor')
+  @AllowExternalRoles('contractor', 'client')
   async download(@Req() req: TenantRequest, @Param('name') name: string, @Res({ passthrough: true }) res: Response) {
     const actor = req.user;
     if (!STORED_FILE_NAME.test(name)) throw new NotFoundException();
@@ -73,6 +74,7 @@ export class FilesController {
       const type = safeContentType(header.subarray(0, bytesRead));
       res.set('Content-Security-Policy', "default-src 'none'; sandbox");
       res.set('X-Content-Type-Options', 'nosniff');
+      res.set('Cache-Control', 'private, no-store');
       return new StreamableFile(handle.createReadStream({ start: 0 }), {
         type,
         length: stat.size,
@@ -94,7 +96,15 @@ export class FilesController {
     if (actor.role === 'contractor' && file.scopeKind !== 'TASK') return false;
     const match: Prisma.JsonFilter = { array_contains: [{ url }] };
     const select = { id: true };
+    if (actor.role === 'client' && file.scopeKind !== 'APPROVAL' && file.scopeKind !== 'CLIENT') return false;
     switch (file.scopeKind) {
+      case 'APPROVAL':
+        return Boolean(await this.prisma.clientApproval.findFirst({ where: {
+          id: file.scopeId, materials: match,
+          ...(actor.role === 'client'
+            ? { ...portalApprovalWhere(actor), status: { not: 'REVOKED' } }
+            : { companyId: actor.companyId, project: projectWhere(actor, 'project.view') }),
+        }, select }));
       case 'TASK':
         return Boolean(await this.prisma.taskComment.findFirst({
           where: {
@@ -104,6 +114,12 @@ export class FilesController {
           select,
         }));
       case 'CLIENT': {
+        if (actor.role === 'client') return Boolean(await this.prisma.clientDocument.findFirst({
+          where: { clientId: file.scopeId, url, portalVisible: true, client: { companyId: actor.companyId,
+            trashedAt: null, archivedAt: null, portalUserId: actor.sub,
+            portalMembership: { is: { id: actor.memberId, role: 'client', isActive: true, blockedAt: null } },
+          } }, select,
+        }));
         const scope = scopeFor(actor, 'client.view');
         if (scope !== 'workspace') return false;
         const client = { companyId: actor.companyId, trashedAt: null };

@@ -2,6 +2,7 @@ import { Controller, Get, NotFoundException, Req, UseGuards } from '@nestjs/comm
 import { assertCan, assertCanWithContext } from '../access';
 import { AllowExternalRoles, type TenantRequest, WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
 import { personFullName } from '../common/helpers';
+import { activeBriefToken, briefLinkSelection } from '../briefs/brief-link';
 import { PrismaService } from '../prisma/prisma.service';
 import { responsibleMember } from '../projects/team';
 
@@ -25,6 +26,9 @@ export class PortalController {
       },
       select: {
         name: true,
+        documents: { where: { portalVisible: true }, select: { id: true, title: true, url: true, createdAt: true },
+          orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+        },
         projects: {
           where: { companyId: actor.companyId, archivedAt: null, trashedAt: null, status: { not: 'ARCHIVED' } },
           orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
@@ -50,7 +54,7 @@ export class PortalController {
         briefs: {
           where: { status: { in: ['SENT', 'COMPLETED'] }, archivedAt: null },
           orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
-          select: { id: true, status: true, publicToken: true, createdAt: true },
+          select: { ...briefLinkSelection, id: true, createdAt: true, revision: true },
         },
       },
     });
@@ -58,11 +62,13 @@ export class PortalController {
     assertCanWithContext(actor, 'portal.view', { isPortalClient: true });
     return {
       clientName: client.name,
+      documents: client.documents,
       projects: client.projects.map(({ members, ...project }) => {
         const manager = responsibleMember(members, 'PM');
         return { ...project, managerName: manager ? personFullName(manager.user) : null };
       }),
-      briefs: client.briefs,
+      briefs: client.briefs.map((brief) => ({ id: brief.id, status: brief.status, createdAt: brief.createdAt,
+        revision: brief.revision, publicToken: activeBriefToken(brief) })),
     };
   }
 }

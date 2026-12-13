@@ -548,6 +548,7 @@ const tab = ref('roadmap')
 const tabOptions = computed(() => [
   { value: 'roadmap', label: 'Дорожная карта' },
   { value: 'month', label: 'План месяца' },
+  { value: 'approvals', label: 'Согласования' },
   { value: 'reports', label: 'Отчёты', disabled: !canAny('report.view', 'portal.view'), tip: TIP_TEAM },
   { value: 'budget', label: 'Бюджет и расходы', disabled: !can('finance.hours.view'), tip: TIP_TEAM },
   { value: 'sources', label: 'Источники', disabled: hasRole(['contractor']), tip: DENY_TIP }
@@ -787,6 +788,7 @@ async function onWorkCreated() {
 }
 
 const REPORT_STATUS: Record<string, { label: string; cls: string; dot: string }> = {
+  PUBLISHED: { label: 'Опубликован', cls: 'bg-emerald-50 text-emerald-700', dot: 'bg-emerald-600' },
   DRAFT: { label: 'Черновик', cls: 'bg-zinc-100 text-zinc-700', dot: 'bg-zinc-500' },
   ON_REVIEW: { label: 'На проверке', cls: 'bg-amber-50 text-amber-700', dot: 'bg-amber-600' },
   SENT: { label: 'Отправлен', cls: 'bg-emerald-50 text-emerald-700', dot: 'bg-emerald-600' },
@@ -1117,6 +1119,8 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
       </div>
 
     </div>
+
+    <ProjectApprovalsPanel v-if="projectId && tab === 'approvals'" :project-id="projectId" @changed="loadProject" />
 
     <template #aside>
       <section class="bg-white rounded-2xl shadow-card p-5">

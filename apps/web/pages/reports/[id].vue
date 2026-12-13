@@ -1,23 +1,15 @@
 <script setup lang="ts">
 // report.html → отчёт за месяц из PostgreSQL (/api/reports/:id). Сотрудник редактирует summaryText и состав задач,
 // клиент (?view=client, ?print=1 или роль client) — чистый документ без сайдбара, готовый к печати в PDF.
-import ReportSendModal from '~/components/reports/ReportSendModal.vue'
+import ReportVersions from '~/components/reports/ReportVersions.vue'
 import { renderSafeMessageHtml } from '~/types/task'
 
-definePageMeta({
-  roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist', 'client'],
-  middleware: [(to) => {
-    const role = useCookie<string>('seo_role').value
-    const client = to.query.view === 'client' || to.query.print === '1' || role === 'client'
-    setPageLayout(client ? 'auth' : 'default')
-  }]
-})
+definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist'] })
 
 const route = useRoute()
-const { can, role } = useRole()
+const { can } = useRole()
 const notify = useNotify()
-
-const clientView = computed(() => route.query.view === 'client' || route.query.print === '1' || role.value === 'client')
+const clientView = computed(() => route.query.view === 'client')
 
 type KpiKey = 'traffic' | 'leads' | 'top10'
 interface MetricPair { plan: number | null; fact: number | null; pct: number | null }
@@ -34,7 +26,7 @@ interface ApiReportDetail {
   month: string
   title: string
   status: string
-  publicToken: string
+  publicToken: string | null
   summaryText: string
   sentAt: string | null
   approvedAt: string | null
@@ -54,15 +46,14 @@ const saving = ref(false)
 const editTitle = ref('')
 const editSummary = ref('')
 const selectedTaskIds = ref<string[]>([])
-const sendOpen = ref(false)
-
-const sendTarget = computed(() => report.value
-  ? { id: report.value.id, title: report.value.title, client: report.value.clientName, clientEmail: report.value.clientEmail }
-  : null)
+const publishing = ref(false)
+const editing = computed(() => Boolean(report.value && ['DRAFT', 'ON_REVIEW'].includes(report.value.status) && can('report.draft')))
+const versions = ref<InstanceType<typeof ReportVersions> | null>(null)
 
 const STATUS_META: Record<string, { label: string; cls: string; dot: string }> = {
   DRAFT: { label: 'Черновик', cls: 'bg-zinc-100 text-zinc-700', dot: 'bg-zinc-500' },
   ON_REVIEW: { label: 'На проверке', cls: 'bg-amber-50 text-amber-700', dot: 'bg-amber-600' },
+  PUBLISHED: { label: 'Опубликован', cls: 'bg-emerald-50 text-emerald-700', dot: 'bg-emerald-600' },
   SENT: { label: 'Отправлен', cls: 'bg-emerald-50 text-emerald-700', dot: 'bg-emerald-600' },
   APPROVED: { label: 'Утверждён', cls: 'bg-emerald-50 text-emerald-700', dot: 'bg-emerald-600' }
 }
@@ -137,10 +128,7 @@ async function loadReport() {
   }
 }
 
-onMounted(async () => {
-  await loadReport()
-  if (clientView.value && route.query.print === '1') setTimeout(() => window.print(), 400)
-})
+onMounted(loadReport)
 
 async function saveReport() {
   if (!report.value) return
@@ -164,7 +152,7 @@ async function saveReport() {
   }
 }
 
-async function moveStatus(status: 'ON_REVIEW') {
+async function moveStatus(status: 'ON_REVIEW' | 'DRAFT') {
   if (!report.value) return
   try {
     await crmFetch(`/api/reports/${report.value.id}/status`, {
@@ -172,14 +160,26 @@ async function moveStatus(status: 'ON_REVIEW') {
       credentials: 'include',
       body: { status }
     })
-    notify('Отчёт отправлен на проверку', 'success')
+    notify(status === 'ON_REVIEW' ? 'Отчёт передан на проверку' : 'Открыт черновик', 'success')
     await loadReport()
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
   }
 }
 
-const print = () => window.print()
+async function publish() {
+  if (!report.value || publishing.value) return
+  publishing.value = true
+  try {
+    await crmFetch(`/api/reports/${report.value.id}/publications`, { method: 'POST' })
+    await Promise.all([loadReport(), versions.value?.load()])
+    notify('Версия опубликована', 'success')
+  } catch (error) {
+    notify(apiErrorMessage(error), 'error')
+  } finally {
+    publishing.value = false
+  }
+}
 const TIP_COMPOSE = 'Составлять отчёты может сотрудник компании'
 </script>
 
@@ -187,8 +187,8 @@ const TIP_COMPOSE = 'Составлять отчёты может сотрудн
   <!-- Клиентский документ -->
   <main v-if="clientView" class="max-w-4xl mx-auto px-4 py-8 space-y-8 bg-canvas min-h-screen print:p-0 print:max-w-full">
     <div class="flex flex-wrap items-center justify-between gap-3 print:hidden">
-      <NuxtLink to="/portal" class="text-sm text-zinc-500 hover:text-zinc-900 transition shrink-0">← Вернуться в портал</NuxtLink>
-      <UButton color="black" class="rounded-full gap-2" @click="print">Сохранить в PDF / Печать</UButton>
+      <NuxtLink :to="`/reports/${report?.id || ''}`" class="text-sm text-zinc-500 hover:text-zinc-900 transition shrink-0">← К отчёту</NuxtLink>
+      <span class="text-sm text-zinc-500">Предпросмотр рабочей версии</span>
     </div>
 
     <div v-if="loaded && !report" class="bg-white rounded-2xl shadow-card p-8 text-center text-sm text-zinc-500">Отчёт не найден.</div>
@@ -253,17 +253,16 @@ const TIP_COMPOSE = 'Составлять отчёты может сотрудн
         <h1 :title="report?.title || `Отчёт за ${monthLower}`" class="text-base font-semibold tracking-tight text-ink leading-none truncate max-w-[200px]">{{ report?.title || `Отчёт за ${monthLower}` }}</h1>
       </template>
       <template #actions>
-        <AccessGate :allowed="can('report.draft')" :tip="TIP_COMPOSE">
-          <UButton color="white" :loading="saving" :disabled="!can('report.draft') || saving || !report" :data-deny-tip="TIP_COMPOSE" class="rounded-full border-zinc-200 shadow-none" @click="saveReport">Сохранить</UButton>
+        <AccessGate :allowed="editing" :tip="TIP_COMPOSE">
+          <UButton color="white" :loading="saving" :disabled="!editing || saving" :data-deny-tip="TIP_COMPOSE" class="rounded-full border-zinc-200 shadow-none" @click="saveReport">Сохранить</UButton>
         </AccessGate>
         <UButton v-if="report?.status === 'DRAFT' && can('report.draft')" color="white" class="rounded-full border-zinc-200 shadow-none" @click="moveStatus('ON_REVIEW')">На проверку</UButton>
-        <UButton v-if="report && report.status !== 'DRAFT' && can('report.publish')" color="white" class="rounded-full border-zinc-200 shadow-none" @click="sendOpen = true">Отправить клиенту</UButton>
+        <UButton v-if="report?.status === 'ON_REVIEW' && can('report.publish')" :loading="publishing" @click="publish">Опубликовать</UButton>
+        <UButton v-if="report && ['ON_REVIEW', 'PUBLISHED'].includes(report.status) && can('report.review')" color="white" @click="moveStatus('DRAFT')">Открыть черновик</UButton>
         <UButton v-if="report" :to="`/reports/${report.id}?view=client`">Превью клиента</UButton>
-        <UButton color="white" class="rounded-full border-zinc-200 shadow-none" @click="print">PDF</UButton>
       </template>
     </PageHeader>
 
-    <ReportSendModal v-model="sendOpen" :report="sendTarget" @sent="loadReport" />
 
     <div v-if="loaded && !report" class="bg-white rounded-2xl shadow-card p-8 text-center text-sm text-zinc-500">Отчёт не найден.</div>
     <template v-else-if="report">
@@ -275,11 +274,12 @@ const TIP_COMPOSE = 'Составлять отчёты может сотрудн
         <NuxtLink :to="`/projects/${report.projectSlug}`" class="text-xs text-zinc-500 hover:text-zinc-900 hover:underline">{{ report.projectName }}</NuxtLink>
       </div>
 
+      <ReportVersions ref="versions" :report="report" />
       <section class="bg-white rounded-2xl shadow-card p-4 lg:p-6 space-y-4">
         <h3 class="text-sm font-semibold tracking-tight">Редактирование отчёта</h3>
-        <UiField label="Заголовок отчёта"><UInput v-model="editTitle" /></UiField>
+        <UiField label="Заголовок отчёта"><UInput v-model="editTitle" :disabled="!editing" /></UiField>
         <UiField label="Итоговый комментарий для клиента">
-          <UTextarea v-model="editSummary" :rows="3" resize placeholder="Резюме результатов месяца и планы на следующий период..." />
+          <UTextarea v-model="editSummary" :disabled="!editing" :rows="3" resize placeholder="Резюме результатов месяца и планы на следующий период..." />
         </UiField>
       </section>
 
@@ -302,7 +302,7 @@ const TIP_COMPOSE = 'Составлять отчёты может сотрудн
         <p v-if="!report.availableTasks.length" class="px-4 lg:px-6 py-6 border-t border-zinc-100 text-sm text-zinc-500">В проекте пока нет задач.</p>
         <ul v-else class="divide-y divide-zinc-100 border-t border-zinc-100">
           <li v-for="t in report.availableTasks" :key="t.id" class="px-4 lg:px-6 py-3 flex items-start gap-3">
-            <input v-model="selectedTaskIds" type="checkbox" :value="t.id" class="mt-1 w-4 h-4 rounded accent-accent shrink-0">
+            <input v-model="selectedTaskIds" :disabled="!editing" type="checkbox" :value="t.id" class="mt-1 w-4 h-4 rounded accent-accent shrink-0">
             <div class="min-w-0 flex-1">
               <div class="text-sm font-medium text-zinc-900">{{ t.title }}</div>
               <div v-if="t.reportNote" class="text-xs text-zinc-500 mt-0.5">{{ t.reportNote }}</div>

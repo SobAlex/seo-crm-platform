@@ -21,6 +21,8 @@ const slug = (name: string) => name + '-' + nonce;
 const email = (name: string) => slug(name) + '@example.test';
 const randomToken = () => randomBytes(32).toString('base64url');
 let smtpWorks = true;
+const deliverReport = jest.fn();
+const deliverBrief = jest.fn();
 
 type Tenant = { email: string; slug: string; id: string; userId: string; global: string; workspace: string; host: string };
 
@@ -47,6 +49,8 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
       .overrideProvider(MailService).useValue({
         sendAccountLink: (to: string, url: string) => capture(to, url),
         sendInvite: (to: string, data: InviteMail) => capture(to, data.inviteUrl),
+        deliverReport,
+        deliverBrief,
       }).compile();
     app = module.createNestApplication({ logger: false });
     app.useGlobalPipes(requestValidation());
@@ -790,6 +794,143 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
     });
     await call('put', '/api/integrations/YANDEX_METRIKA', tenant.workspace, tenant.host)
       .send({ status: 'CONNECTED', config: { token: 'test-only' } }).expect(400);
+  });
+
+  it('publishes immutable report editions with scoped PDFs, revocable links and a durable delivery record', async () => {
+    const tenant = await register('publications');
+    const foreign = await register('publications-other');
+    const project = await prisma.project.create({ data: { name: 'Проект для приёмки', companyId: tenant.id } });
+    const { body: report } = await call('post', '/api/reports/generate', tenant.workspace, tenant.host)
+      .send({ projectId: project.id, month: '2027-03', summaryText: 'Первая версия. Кириллица читается.' }).expect(201);
+    const path = '/api/reports/' + report.id;
+    const publish = () => call('post', path + '/publications', tenant.workspace, tenant.host);
+    const status = (value: string) => call('put', path + '/status', tenant.workspace, tenant.host).send({ status: value });
+    await publish().expect(409);
+    await status('ON_REVIEW').expect(200);
+    const { body: first } = await publish().expect(201);
+    expect(first.version).toBe(1);
+    await publish().expect(201).expect(({ body }) => expect(body.id).toBe(first.id));
+    const publication = (id: string) => path + '/publications/' + id;
+    const { body: link } = await call('post', publication(first.id) + '/links', tenant.workspace, tenant.host).expect(201);
+    const token = new URL(link.url).pathname.split('/').at(-1);
+    const publicPath = '/api/public/reports/' + token;
+    const publicReport = () => call('get', publicPath).expect(200);
+    const publicPdf = await call('get', publicPath + '/pdf').expect(200).expect('Content-Type', 'application/pdf');
+    expect(publicPdf.body.subarray(0, 5).toString()).toBe('%PDF-');
+    await call('get', publication(first.id) + '/pdf', foreign.workspace, foreign.host).expect(404);
+    expect((await publicReport()).body).toMatchObject({ version: 1, summaryText: 'Первая версия. Кириллица читается.' });
+    await status('DRAFT').expect(200);
+    await call('put', path, tenant.workspace, tenant.host).send({ summaryText: 'Вторая редакция' }).expect(200);
+    await status('ON_REVIEW').expect(200);
+    const { body: second } = await publish().expect(201);
+    expect(second.version).toBe(2);
+    expect((await publicReport()).body.summaryText).toBe('Первая версия. Кириллица читается.');
+    expect((await call('get', publicPath + '/pdf').expect(200)).body).toEqual(publicPdf.body);
+
+    deliverReport.mockResolvedValueOnce({ accepted: false, failureCode: 'SMTP_550' });
+    const requestId = randomUUID();
+    const send = (channel: string, id: string) => call('post', path + '/send', tenant.workspace, tenant.host)
+      .send({ publicationId: first.id, email: 'recipient@example.test', channel, requestId: id });
+    const { body: queued } = await send('PDF', requestId).expect(201);
+    expect(queued.status).toBe('QUEUED');
+    const waitForAttempt = async (id: string, terminal: string) => {
+      for (let count = 0; count < 80; count += 1) {
+        const attempt = await prisma.reportDeliveryAttempt.findUniqueOrThrow({ where: { id } });
+        if (attempt.status === terminal) return attempt;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      throw new Error('Delivery did not reach expected state ' + terminal);
+    };
+    expect((await waitForAttempt(queued.id, 'FAILED')).failureCode).toBe('SMTP_550');
+    expect(deliverReport).toHaveBeenCalledWith('recipient@example.test', expect.objectContaining({ pdf: publicPdf.body }));
+    await send('PDF', requestId).expect(201).expect(({ body }) => expect(body.id).toBe(queued.id));
+    deliverReport.mockResolvedValueOnce({ accepted: true });
+    const { body: queuedLink } = await send('LINK', randomUUID()).expect(201);
+    expect((await waitForAttempt(queuedLink.id, 'ACCEPTED')).publicationId).toBe(first.id);
+    await call('delete', publication(first.id) + '/links/' + link.id, tenant.workspace, tenant.host).expect(200);
+    await call('get', publicPath).expect(404);
+    await call('get', publicPath + '/pdf').expect(404);
+    expect(await prisma.reportPublication.count({ where: { reportId: report.id } })).toBe(2);
+  });
+
+  it('keeps addressed approvals, shared documents and separate brief revisions inside the client scope', async () => {
+    const tenant = await register('client-documents');
+    const newClient = (name: string) => call('post', '/api/clients', tenant.workspace, tenant.host)
+      .send({ name, contactPerson: 'Контакт', email: email(name) }).expect(201);
+    const { body: client } = await newClient('primary-client');
+    const { body: other } = await newClient('other-client');
+    async function clientSession(clientId: string, label: string) {
+      const address = email(label);
+      await invite(tenant, address, 'client', clientId).expect(201);
+      const { body } = await accept(mailbox.get(address)!).expect(201);
+      return enter(body.sessionToken, tenant.host);
+    }
+    const actual = await clientSession(client.id, 'primary-client-user');
+    const outsider = await clientSession(other.id, 'other-client-user');
+    const staff = (verb: 'get' | 'post' | 'patch' | 'put' | 'delete', path: string) => call(verb, path, tenant.workspace, tenant.host);
+    const portal = (verb: 'get' | 'post', path: string, session = actual) => call(verb, path, session, tenant.host);
+    const { body: project } = await staff('post', '/api/projects').send({ name: 'Проект клиента', clientId: client.id }).expect(201);
+    const { body: task } = await staff('post', '/api/tasks').send({ projectId: project.id, title: 'Результат', assigneeId: tenant.userId }).expect(201);
+    for (const action of ['start', 'submit']) await staff('post', '/api/tasks/' + task.id + '/transition').send({ action }).expect(201);
+    const { body: upload } = await staff('post', '/api/files/upload').attach('file', Buffer.from('Клиентский материал'), 'material.txt').expect(201);
+    const path = '/api/projects/' + project.id + '/approvals';
+    const { body: approval } = await staff('post', path).send({ title: 'Согласуйте результат', taskId: task.id, attachments: [upload.url] }).expect(201);
+    await staff('post', path + '/' + approval.id + '/ready').expect(201);
+    const send = () => staff('post', path + '/' + approval.id + '/send');
+    await send().expect(403);
+    await prisma.projectMember.create({ data: { companyId: tenant.id, userId: tenant.userId, projectId: project.id, projectRole: 'PM' } });
+    await send().expect(201);
+    expect((await prisma.task.findUniqueOrThrow({ where: { id: task.id } })).lifecycleStatus).toBe('WAITING_CLIENT');
+    const approvals = '/api/portal/approvals';
+    const respond = (session: string, status: string) => portal('post', approvals + '/' + approval.id + '/respond', session).send({ status, comment: 'Проверено' });
+    await portal('get', approvals).expect(200).expect(({ body }) => expect(body.map((row: { id: string }) => row.id)).toEqual([approval.id]));
+    await portal('get', approvals, outsider).expect(200).expect(({ body }) => expect(body).toEqual([]));
+    await respond(outsider, 'APPROVED').expect(404);
+    await portal('get', '/api/files/' + upload.id).expect(200);
+    await portal('get', '/api/files/' + upload.id, outsider).expect(404);
+    const replies = await Promise.all([respond(actual, 'APPROVED'), respond(actual, 'REJECTED')]);
+    expect(replies.map(row => row.status).sort()).toEqual([201, 409]);
+    expect((await prisma.task.findUniqueOrThrow({ where: { id: task.id } })).lifecycleStatus).toBe('ON_REVIEW');
+
+    const { body: docFile } = await staff('post', '/api/files/upload').attach('file', Buffer.from('Публичный документ'), 'document.txt').expect(201);
+    const { body: doc } = await staff('post', '/api/clients/' + client.id + '/documents').send({ url: docFile.url,
+      originalName: docFile.originalName, size: docFile.size, mimeType: docFile.mimeType,
+    }).expect(201);
+    const visibility = '/api/clients/' + client.id + '/documents/' + doc.id + '/visibility';
+    await portal('get', '/api/files/' + docFile.id).expect(404);
+    await staff('patch', visibility).send({ portalVisible: true }).expect(200);
+    await portal('get', '/api/files/' + docFile.id).expect(200);
+    await staff('patch', visibility).send({ portalVisible: false }).expect(200);
+    await portal('get', '/api/files/' + docFile.id).expect(404);
+
+    const { body: template } = await staff('post', '/api/templates/briefs').send({ title: 'Вводные', questions: [
+      { fieldType: 'TEXT', question: 'Цель проекта', isRequired: true },
+    ] }).expect(201);
+    const { body: draft } = await staff('post', '/api/briefs/client/' + client.id).send({ templateId: template.id }).expect(201);
+    expect(draft).toMatchObject({ status: 'DRAFT', publicToken: null });
+    await staff('put', '/api/templates/briefs/' + template.id).send({ title: 'Другой шаблон', questions: [] }).expect(200);
+    const pathBrief = '/api/briefs/' + draft.id;
+    const { body: issued } = await staff('post', pathBrief + '/send').expect(201);
+    const originalLink = '/api/briefs/public/' + issued.publicToken;
+    const { body: replacement } = await staff('post', pathBrief + '/link/replace').expect(201);
+    await call('get', originalLink).expect(404);
+    const link = '/api/briefs/public/' + replacement.publicToken;
+    const { body: questionnaire } = await call('get', link).expect(200);
+    expect(questionnaire).toMatchObject({ title: 'Вводные', revision: 1, questions: [{ question: 'Цель проекта' }] });
+    deliverBrief.mockResolvedValueOnce({ accepted: true });
+    const { body: queued } = await staff('post', pathBrief + '/send-email').send({ requestId: randomUUID() }).expect(201);
+    expect(queued.delivery.recipient).toBe(email('primary-client'));
+    for (let tries = 0; tries < 60; tries += 1) {
+      if ((await prisma.briefDeliveryAttempt.findUniqueOrThrow({ where: { id: queued.delivery.id } })).status === 'ACCEPTED') break;
+      await new Promise(resolve => setTimeout(resolve, 30));
+    }
+    expect((await prisma.briefDeliveryAttempt.findUniqueOrThrow({ where: { id: queued.delivery.id } })).status).toBe('ACCEPTED');
+    await call('post', link + '/submit').send({ answers: [{ questionId: 'other-question', textAnswer: 'Чужой ответ' }] }).expect(400);
+    await call('post', link + '/submit').send({ answers: [{ questionId: questionnaire.questions[0].id, textAnswer: 'Новая аудитория' }] }).expect(201);
+    const { body: reopened } = await staff('post', pathBrief + '/reopen').expect(201);
+    expect(reopened).toMatchObject({ revision: 2, status: 'DRAFT', priorBriefId: draft.id });
+    await staff('get', pathBrief).expect(200).expect(({ body }) => expect(body.questions[0].textAnswer).toBe('Новая аудитория'));
+    await staff('get', '/api/briefs/' + reopened.id).expect(200).expect(({ body }) => expect(body.questions[0].textAnswer).toBe(''));
   });
 
   it('keeps the internal plan unlimited and session lifetimes independent', async () => {

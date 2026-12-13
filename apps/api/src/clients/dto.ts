@@ -2,6 +2,11 @@ import { Transform, Type } from 'class-transformer';
 import { IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsOptional, IsString, MaxLength, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
 import { AttachmentDto } from '../files/attachments';
 
+export class ClientDocumentVisibilityDto {
+  @IsBoolean()
+  portalVisible!: boolean;
+}
+
 export class ClientContactDto {
   @IsString()
   @MinLength(1, { message: 'Укажите имя контакта' })

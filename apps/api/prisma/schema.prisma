@@ -53,6 +53,7 @@ enum BriefStatus {
   DRAFT
   SENT
   COMPLETED
+  CLOSED
 }
 
 enum ClientStatus {
@@ -100,6 +101,7 @@ enum TaskLifecycleStatus {
 enum ReportStatus {
   DRAFT
   ON_REVIEW
+  PUBLISHED
   SENT
   APPROVED
 }
@@ -125,12 +127,15 @@ enum NotificationType {
   TASK_DONE
   TASK_COMMENT
   REPORT_READY
+  CLIENT_APPROVAL
 }
 
 enum ApprovalStatus {
   PENDING
   APPROVED
   REJECTED
+  DRAFT
+  REVOKED
 }
 
 // --- 1. Организация и пользователи ---
@@ -237,6 +242,7 @@ model CompanyMember {
   workspaceSessions           WorkspaceSession[]
   workspaceCodes              WorkspaceCode[]
   portalCard                  Client?                   @relation("ClientPortalMembership")
+  receivedApprovals            ClientApproval[]          @relation("ApprovalRecipient")
 
   @@unique([companyId, userId])
   @@index([userId])
@@ -474,6 +480,8 @@ model Client {
   documents               ClientDocument[]
   comments                ClientComment[]
   projectScopedClientRefs Project[]        @relation("ProjectScopedClient")
+  approvals               ClientApproval[]
+  reportPublications      ReportPublication[]
   calendarEvents          CalendarEvent[]
 
   @@unique([companyId, id])
@@ -498,6 +506,7 @@ model ClientComment {
 }
 
 model ClientDocument {
+  portalVisible Boolean @default(false)
   id           String   @id @default(cuid())
   clientId     String
   uploadedById String?
@@ -539,12 +548,22 @@ model ClientBrief {
   publicToken     String      @unique
   createdAt       DateTime    @default(now())
   completedAt     DateTime?
+  title           String?
+  revision        Int @default(1)
+  priorBriefId    String? @unique
+  linkNonce       String? @db.Uuid
+  linkDigest      String? @unique
+  linkExpiresAt   DateTime?
+  linkRevokedAt   DateTime?
+  controlledLink  Boolean @default(false)
 
   client           Client                 @relation(fields: [clientId], references: [id], onDelete: Restrict)
   briefTemplate    BriefTemplate?         @relation(fields: [briefTemplateId], references: [id], onDelete: SetNull)
   questions        ClientBriefQuestion[]
   answers          BriefAnswer[]
   deliveryAttempts BriefDeliveryAttempt[]
+  priorBrief       ClientBrief? @relation("ClientBriefRevisions", fields: [priorBriefId], references: [id], onDelete: Restrict)
+  nextBrief        ClientBrief? @relation("ClientBriefRevisions")
 
   @@index([clientId])
   @@index([briefTemplateId])
@@ -1056,6 +1075,7 @@ model Report {
   archivedAt  DateTime?
   projectId   String
   companyId   String
+  authorId    String?
   periodMonth DateTime     @db.Date
   /// Отчётный месяц, формат «2026-05».
   month       String
@@ -1125,6 +1145,15 @@ model ClientApproval {
   companyId     String
   projectId     String
   taskId        String?
+  clientId      String?
+  recipientUserId String?
+  priorApprovalId String? @unique
+  version       Int @default(1)
+  materials     Json @default("[]")
+  readyAt       DateTime?
+  readyById     String?
+  sentAt        DateTime?
+  revokedAt     DateTime?
   requestedById String?
   respondedById String?
   title         String
@@ -1143,10 +1172,15 @@ model ClientApproval {
   respondedBy    User?   @relation("ApprovalResponder", fields: [respondedById], references: [id], onDelete: SetNull)
   companyProject Project @relation("ClientApprovalCompanyProject", fields: [companyId, projectId], references: [companyId, id], onDelete: NoAction, onUpdate: NoAction, map: "ClientApprovalCompanyProject_fk")
   projectTask    Task?   @relation("ClientApprovalProjectTask", fields: [projectId, taskId], references: [projectId, id], onDelete: NoAction, onUpdate: NoAction, map: "ClientApprovalProjectTask_fk")
+  previous       ClientApproval? @relation("ApprovalVersions", fields: [priorApprovalId], references: [id], onDelete: Restrict)
+  next           ClientApproval? @relation("ApprovalVersions")
+  targetClient   Client? @relation(fields: [companyId, clientId], references: [companyId, id], onDelete: NoAction, onUpdate: NoAction)
+  recipient      CompanyMember? @relation("ApprovalRecipient", fields: [companyId, recipientUserId], references: [companyId, userId], onDelete: NoAction, onUpdate: NoAction)
 
   @@index([companyId, status])
   @@index([projectId, status])
   @@index([taskId])
+  @@index([companyId, clientId, recipientUserId])
 }
 
 model ActivityLog {
@@ -1295,6 +1329,7 @@ model ProjectMetricRevision {
 
 enum DeliveryStatus {
   QUEUED
+  SENDING
   ACCEPTED
   DELIVERED
   FAILED
@@ -1313,12 +1348,21 @@ model ReportPublication {
   pdfRef      String?
   publishedAt DateTime @default(now())
   publisherId String?
+  audienceClientId String?
 
   report     Report                  @relation(fields: [reportId], references: [id], onDelete: Restrict)
   links      ReportPublicationLink[]
   deliveries ReportDeliveryAttempt[]
+  pdf ReportPublicationPdf?
+  audienceClient Client? @relation(fields: [audienceClientId], references: [id], onDelete: Restrict)
 
   @@unique([reportId, version])
+}
+
+model ReportPublicationPdf {
+  publicationId String @id @db.Uuid
+  bytes         Bytes
+  publication   ReportPublication @relation(fields: [publicationId], references: [id], onDelete: Restrict)
 }
 
 model ReportPublicationLink {
@@ -1330,6 +1374,7 @@ model ReportPublicationLink {
   createdAt     DateTime  @default(now())
 
   publication ReportPublication @relation(fields: [publicationId], references: [id], onDelete: Restrict)
+  deliveries ReportDeliveryAttempt[]
 
   @@index([publicationId])
 }
@@ -1342,12 +1387,17 @@ model ReportDeliveryAttempt {
   status        DeliveryStatus        @default(QUEUED)
   actorId       String?
   queuedAt      DateTime              @default(now())
+  startedAt     DateTime?
   resolvedAt    DateTime?
   failureCode   String?
+  linkId        String?                @db.Uuid
+  requestId     String?                @db.Uuid
 
   publication ReportPublication @relation(fields: [publicationId], references: [id], onDelete: Restrict)
+  link ReportPublicationLink? @relation(fields: [linkId], references: [id], onDelete: Restrict)
 
   @@index([publicationId, queuedAt])
+  @@unique([publicationId, requestId])
 }
 
 model BriefDeliveryAttempt {
@@ -1357,12 +1407,16 @@ model BriefDeliveryAttempt {
   status      DeliveryStatus @default(QUEUED)
   actorId     String?
   queuedAt    DateTime       @default(now())
+  startedAt   DateTime?
   resolvedAt  DateTime?
   failureCode String?
+  requestId   String? @db.Uuid
+  linkNonce   String? @db.Uuid
 
   brief ClientBrief @relation(fields: [briefId], references: [id], onDelete: Restrict)
 
   @@index([briefId, queuedAt])
+  @@unique([briefId, requestId])
 }
 
 enum CalendarEventKind {
@@ -1747,6 +1801,7 @@ enum WorkspaceFileScope {
   CLIENT
   CHAT
   EXPENSE
+  APPROVAL
 }
 
 model WorkspaceFile {

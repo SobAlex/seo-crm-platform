@@ -2,6 +2,7 @@ import { throwIfForeignKeyConflict } from '../common/helpers';
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -9,8 +10,9 @@ import type { Action } from '@crm/access';
 import { metricMonth, nextMonth, percentage, visibility } from '../analytics/metrics';
 import { NotificationType, Prisma, ReportStatus, TaskLifecycleStatus } from '@prisma/client';
 import { AuthPayload } from '../auth/auth.types';
+import { scopeFor } from '../access';
+import { currentActor, lockCompany } from '../auth/membership-policy';
 import { primaryContactEmail, primaryContactEmailSelection } from '../clients/primary-contact';
-import { MailQueueService } from '../mail/mail.queue';
 import { NotificationsService } from '../notifications/notifications.service';
 import { projectWhere, reportWhere, taskViewWhere } from '../object-access';
 import { PrismaService } from '../prisma/prisma.service';
@@ -119,34 +121,27 @@ function shortName(user: { firstName: string; lastName: string }): string {
   return initial ? `${initial}. ${user.lastName}` : user.lastName;
 }
 
-function reportUrl(token: string): string {
-  const origin = (process.env.FRONTEND_URL || process.env.WEB_ORIGIN || 'http://localhost:3000').replace(/\/$/, '');
-  return `${origin}/public/reports/${token}`;
-}
-
 @Injectable()
 export class ReportsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly mailQueue: MailQueueService,
     private readonly notifications: NotificationsService,
   ) {}
 
   async generateReport(actor: AuthPayload, projectId: string, month: string, summaryText?: string) {
-    const project = await this.prisma.project.findFirst({
-      where: { ...projectWhere(actor, 'report.draft'), id: resolveProjectId(projectId) },
-      select: { id: true, companyId: true },
-    });
-    if (!project) throw new NotFoundException('Проект не найден');
-
-    const snapshot = await this.buildSnapshot(actor, project.id, month);
     const { periodMonth } = monthRange(month);
-    const existing = await this.prisma.report.findUnique({
-      where: { projectId_month: { projectId: project.id, month } },
-    });
     const summary = summaryText === undefined ? undefined : summaryText.trim() || null;
-
     const saved = await this.prisma.$transaction(async (tx) => {
+      await lockCompany(tx, actor.companyId);
+      const live = await currentActor(tx, actor);
+      const project = await tx.project.findFirst({
+        where: { ...projectWhere(live, 'report.draft'), id: resolveProjectId(projectId), archivedAt: null },
+        select: { id: true, companyId: true },
+      });
+      if (!project) throw new NotFoundException('Проект не найден');
+      const existing = await tx.report.findUnique({ where: { projectId_month: { projectId: project.id, month } } });
+      if (existing) await this.assertDraftAuthority(tx, live, existing);
+      const snapshot = await this.buildSnapshot(live, project.id, month, tx);
       if (existing) {
         const result = await tx.report.updateMany({
           where: { id: existing.id, status: { in: EDITABLE_STATUSES }, archivedAt: null },
@@ -162,6 +157,7 @@ export class ReportsService {
             data: {
               projectId: project.id,
               companyId: project.companyId,
+              authorId: live.sub,
               periodMonth,
               month,
               title: reportTitle(month),
@@ -227,7 +223,7 @@ export class ReportsService {
         month: row.month,
         title: row.title,
         status: row.status,
-        publicToken: row.publicToken,
+        publicToken: !row.authorId && row.sentAt ? row.publicToken : null,
         summaryText: row.summaryText,
         sentAt: row.sentAt,
         sentToEmail: row.sentToEmail,
@@ -277,7 +273,7 @@ export class ReportsService {
       month: report.month,
       title: report.title,
       status: report.status,
-      publicToken: report.publicToken,
+      publicToken: !report.authorId && report.sentAt ? report.publicToken : null,
       summaryText: report.summaryText ?? '',
       sentAt: report.sentAt,
       approvedAt: report.approvedAt,
@@ -301,13 +297,17 @@ export class ReportsService {
     reportId: string,
     dto: { title?: string; summaryText?: string; taskIds?: string[] },
   ) {
-    const report = await this.owned(actor, reportId, 'report.draft');
-    const snapshot = readSnapshot(report.snapshot, report.month);
+    await this.prisma.$transaction(async (tx) => {
+      await lockCompany(tx, actor.companyId);
+      const live = await currentActor(tx, actor);
+      const report = await this.owned(live, reportId, 'report.draft', tx);
+      await this.assertDraftAuthority(tx, live, report);
+      const snapshot = readSnapshot(report.snapshot, report.month);
 
     if (dto.taskIds) {
       const { start, end } = monthRange(report.month);
-      const selected = await this.prisma.task.findMany({
-        where: { ...taskViewWhere(actor), id: { in: dto.taskIds }, projectId: report.projectId },
+      const selected = await tx.task.findMany({
+        where: { ...taskViewWhere(live), id: { in: dto.taskIds }, projectId: report.projectId },
         include: { timeLogs: { where: { loggedAt: { gte: start, lt: end } } }, statusHistory: { where: { newStatus: TaskLifecycleStatus.DONE }, orderBy: { createdAt: 'desc' }, take: 1 } },
         orderBy: { createdAt: 'asc' },
       });
@@ -327,7 +327,6 @@ export class ReportsService {
       });
     }
 
-    await this.prisma.$transaction(async (tx) => {
       const result = await tx.report.updateMany({
         where: { id: report.id, status: { in: EDITABLE_STATUSES }, archivedAt: null },
         data: {
@@ -345,96 +344,55 @@ export class ReportsService {
       }
     });
 
-    return this.getReport(actor, report.id);
+    return this.getReport(actor, reportId);
   }
 
   async deleteReport(actor: AuthPayload, reportId: string) {
-    const report = await this.owned(actor, reportId, 'report.draft');
-    if (report.status !== ReportStatus.DRAFT) {
-      throw new ConflictException('Удалить можно только черновик отчёта');
-    }
     try {
-      const deleted = await this.prisma.report.deleteMany({ where: { id: report.id, status: ReportStatus.DRAFT } });
-      if (!deleted.count) throw new ConflictException('Статус отчёта изменился');
+      return await this.prisma.$transaction(async (tx) => {
+        await lockCompany(tx, actor.companyId);
+        const live = await currentActor(tx, actor);
+        const report = await this.owned(live, reportId, 'report.draft', tx);
+        await this.assertDraftAuthority(tx, live, report);
+        if (report.status !== 'DRAFT') throw new ConflictException('В архив можно отправить черновик');
+        if (await tx.reportPublication.count({ where: { reportId } })) {
+          throw new ConflictException('У отчёта есть история публикаций');
+        }
+        await tx.report.update({ where: { id: reportId }, data: { archivedAt: new Date() } });
+        return { id: reportId };
+      });
     } catch (error) {
-      throwIfForeignKeyConflict(error, 'Опубликованный отчёт и история отправки должны быть сохранены');
+      throwIfForeignKeyConflict(error, 'Опубликованный отчёт и история отправки сохраняются');
       throw error;
     }
-    return { id: report.id };
   }
 
   async updateStatus(actor: AuthPayload, reportId: string, status: ReportStatus) {
-    const report = await this.owned(actor, reportId, 'report.draft');
-    if (report.status !== ReportStatus.DRAFT || status !== ReportStatus.ON_REVIEW) {
-      throw new BadRequestException('Черновик можно передать на внутреннюю проверку');
-    }
-    const result = await this.prisma.report.updateMany({
-      where: { id: report.id, status: ReportStatus.DRAFT, archivedAt: null },
-      data: { status },
+    await this.prisma.$transaction(async (tx) => {
+      await lockCompany(tx, actor.companyId);
+      const live = await currentActor(tx, actor);
+      const report = await this.owned(live, reportId, status === 'DRAFT' ? 'report.review' : 'report.draft', tx);
+      if (report.status === status) return;
+      if (report.status === 'DRAFT' && status === 'ON_REVIEW') {
+        await this.assertDraftAuthority(tx, live, report);
+      } else if (status === 'DRAFT' && (report.status === 'ON_REVIEW' || report.status === 'PUBLISHED')) {
+        // A separate working revision can be opened after review or publication.
+      } else {
+        throw new ConflictException('Переход статуса отчёта недоступен');
+      }
+      await tx.report.update({ where: { id: report.id }, data: { status } });
+      await tx.activityLog.create({ data: { companyId: live.companyId, projectId: report.projectId, actorId: live.sub,
+        action: 'report.status', entity: 'Report', entityId: report.id, summary: 'Изменён статус черновика отчёта',
+        metadata: { previous: report.status, status },
+      } });
     });
-    if (!result.count) throw new ConflictException('Статус отчёта изменился');
-    return this.present(report.id);
-  }
-
-  async sendReport(actor: AuthPayload, reportId: string, email?: string) {
-    const report = await this.prisma.report.findFirst({
-      where: { ...reportWhere(actor, 'report.publish'), id: reportId },
-      include: {
-        company: { select: { name: true } },
-        project: {
-          include: {
-            client: {
-              select: {
-                contactEmail: true,
-                contacts: primaryContactEmailSelection,
-              },
-            },
-          },
-        },
-      },
-    });
-    if (!report) throw new NotFoundException('Отчёт не найден');
-
-    if (report.status === ReportStatus.DRAFT) {
-      throw new ConflictException('Перед отправкой передайте отчёт на внутреннюю проверку');
-    }
-    const resolved = email?.trim() || primaryContactEmail(report.project.client);
-    const to = resolved.trim().toLowerCase();
-    if (!to) {
-      throw new BadRequestException('Укажите email получателя или добавьте контакт клиента');
-    }
-
-    const updated = await this.prisma.report.update({
-      where: { id: report.id },
-      data: {
-        status: ReportStatus.SENT,
-        sentAt: new Date(),
-        sentToEmail: to,
-      },
-    });
-
-    this.mailQueue.enqueueMail({
-      kind: 'report',
-      to,
-      reportUrl: reportUrl(updated.publicToken),
-      title: updated.title,
-      companyName: report.company.name,
-    });
-
-    return {
-      id: updated.id,
-      status: updated.status,
-      sentAt: updated.sentAt,
-      sentToEmail: updated.sentToEmail,
-      publicToken: updated.publicToken,
-      message: 'Письмо с отчётом поставлено в очередь',
-    };
+    return this.present(reportId);
   }
 
   async getPublicReport(publicToken: string) {
     const report = await this.prisma.report.findFirst({
       where: {
-        publicToken,
+        publicToken, authorId: null, publications: { none: {} },
         status: { in: [ReportStatus.SENT, ReportStatus.APPROVED] },
         sentAt: { not: null },
         archivedAt: null,
@@ -472,7 +430,7 @@ export class ReportsService {
       title, reportNote, spentHours, completedAt,
     }));
     return {
-      token: report.publicToken,
+      legacy: true,
       title: report.title,
       month: report.month,
       monthLabel: monthLabel(report.month),
@@ -490,7 +448,7 @@ export class ReportsService {
         domain: report.project.domain ?? '',
         clientName: report.project.client?.name ?? '',
       },
-      snapshot: { ...snapshot, tasks },
+      snapshot: { ...snapshot, tasks: tasks.map(({ title, reportNote, completedAt }) => ({ title, reportNote, completedAt })) },
     };
   }
 
@@ -517,12 +475,20 @@ export class ReportsService {
     });
   }
 
-  private async owned(actor: AuthPayload, reportId: string, action: Action) {
-    const report = await this.prisma.report.findFirst({
+  private async owned(actor: AuthPayload, reportId: string, action: Action, db: Prisma.TransactionClient = this.prisma) {
+    const report = await db.report.findFirst({
       where: { ...reportWhere(actor, action), id: reportId },
     });
     if (!report) throw new NotFoundException('Отчёт не найден');
     return report;
+  }
+
+  private async assertDraftAuthority(db: Prisma.TransactionClient, actor: AuthPayload, report: { id: string; authorId: string | null }) {
+    if (report.authorId === actor.sub) return;
+    if (scopeFor(actor, 'report.review') !== 'deny' && await db.report.findFirst({
+      where: { ...reportWhere(actor, 'report.review'), id: report.id }, select: { id: true },
+    })) return;
+    throw new ForbiddenException('Черновик редактирует автор или сотрудник с правом проверки');
   }
 
   private async present(id: string) {
@@ -551,25 +517,25 @@ export class ReportsService {
       month: report.month,
       title: report.title,
       status: report.status,
-      publicToken: report.publicToken,
+      publicToken: !report.authorId && report.sentAt ? report.publicToken : null,
       summaryText: report.summaryText,
       snapshot: readSnapshot(report.snapshot, report.month),
     };
   }
 
-  private async buildSnapshot(actor: AuthPayload, projectId: string, month: string): Promise<ReportSnapshot> {
+  private async buildSnapshot(actor: AuthPayload, projectId: string, month: string, db: Prisma.TransactionClient): Promise<ReportSnapshot> {
     const { start, end } = monthRange(month);
-    const source = await this.prisma.projectSource.findUnique({ where: { projectId }, select: { searchEngine: true } });
+    const source = await db.projectSource.findUnique({ where: { projectId }, select: { searchEngine: true } });
     const [metric, queries, tasks] = await Promise.all([
-      this.prisma.projectMonthlyMetric.findUnique({ where: { projectId_month: { projectId, month } } }),
-      this.prisma.searchQuery.findMany({
+      db.projectMonthlyMetric.findUnique({ where: { projectId_month: { projectId, month } } }),
+      db.searchQuery.findMany({
         where: { projectId, archivedAt: null },
         include: { positions: {
           where: { checkedAt: { gte: start, lt: end }, engine: { equals: source?.searchEngine ?? 'YANDEX', mode: 'insensitive' } },
           orderBy: [{ checkedAt: 'desc' }, { id: 'desc' }], take: 1,
         } },
       }),
-      this.prisma.task.findMany({
+      db.task.findMany({
         where: { ...taskViewWhere(actor), projectId, isInReport: true },
         include: {
           timeLogs: { where: { loggedAt: { gte: start, lt: end } } },

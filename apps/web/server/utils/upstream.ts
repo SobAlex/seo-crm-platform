@@ -1,4 +1,4 @@
-import { createError, getRequestIP, type H3Event } from 'h3'
+import { createError, getRequestIP, sendStream, setResponseHeader, type H3Event } from 'h3'
 
 export function apiOrigin() {
   return useRuntimeConfig().apiBase
@@ -43,4 +43,16 @@ export async function upstream<T>(path: string, options: Parameters<typeof $fetc
       : 'Не удалось выполнить запрос'
     throw createError({ statusCode, data: { message: detail } })
   }
+}
+
+export async function upstreamPdf(event: H3Event, path: string) {
+  const response = await fetch(upstreamUrl(path), { headers: bffHeaders(event), redirect: 'error' })
+  if (!response.ok || !response.body) throw createError({ statusCode: response.status })
+  setResponseHeader(event, 'Content-Type', 'application/pdf')
+  setResponseHeader(event, 'Content-Disposition', 'attachment; filename="seo-report.pdf"')
+  setResponseHeader(event, 'Cache-Control', 'private, no-store')
+  setResponseHeader(event, 'Referrer-Policy', 'no-referrer')
+  setResponseHeader(event, 'X-Robots-Tag', 'noindex, nofollow, noarchive')
+  setResponseHeader(event, 'X-Content-Type-Options', 'nosniff')
+  return sendStream(event, response.body)
 }

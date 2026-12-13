@@ -489,11 +489,9 @@ const taskEstimate = computed(() => {
   return ESTIMATE
 })
 const doneSubtasksCount = computed(() => taskMeta.subtasks.filter(s => s.status === 'DONE').length)
-const open = computed(() => currentTaskStatus.value !== 'done')
 
 const actionOk = computed(() => ({
   progress: currentTaskStatus.value === 'planned' && canSubmitTask.value,
-  wait_client: open.value && currentTaskStatus.value !== 'waiting' && currentTaskStatus.value !== 'review',
   submit: currentTaskStatus.value === 'progress' && canSubmitTask.value,
   accept: currentTaskStatus.value === 'review' && setter.value,
   rework: currentTaskStatus.value === 'review' && setter.value
@@ -515,7 +513,7 @@ const projectAssigneeOptions = computed(() => {
 
 const reasonPop = ref<{ ask: (anchor: HTMLElement, opts?: ReasonOptions) => Promise<string | null> } | null>(null)
 
-async function act(action: 'progress' | 'wait_client' | 'submit' | 'accept' | 'rework', e?: MouseEvent) {
+async function act(action: 'progress' | 'submit' | 'accept' | 'rework', e?: MouseEvent) {
   if (!actionOk.value[action]) return
   const who = shortName(auth.user.value ? `${auth.user.value.firstName} ${auth.user.value.lastName}`.trim() : user.value.name)
   const time = () => `<span class="tabular-nums">${stamp(new Date())}</span>`
@@ -523,10 +521,6 @@ async function act(action: 'progress' | 'wait_client' | 'submit' | 'accept' | 'r
   if (remoteLoaded.value) {
     if (action === 'progress') {
       await changeTaskStatus('progress')
-      return
-    }
-    if (action === 'wait_client') {
-      await changeTaskStatus('waiting')
       return
     }
     if (action === 'submit') {
@@ -556,14 +550,6 @@ async function act(action: 'progress' | 'wait_client' | 'submit' | 'accept' | 'r
     addHistory(`${who} перевёл задачу в работу`, 'bg-blue-500')
     scrollFeed()
     return notify('Задача снова в работе', 'success')
-  }
-  if (action === 'wait_client') {
-    task.status = 'WAITING_CLIENT'
-    task.dates.waiting = '18.06'
-    pushEvent({ system: true, text: `${esc(who)} поставил задачу в ожидание клиента · ${time()}` })
-    addHistory(`${who} перевёл задачу в ожидание клиента`, 'bg-sky-500')
-    scrollFeed()
-    return notify('Задача переведена в статус: Ждёт ответа клиента', 'warning')
   }
   if (action === 'submit') {
     task.status = 'review'
@@ -601,12 +587,6 @@ async function act(action: 'progress' | 'wait_client' | 'submit' | 'accept' | 'r
 
 const canSubtask = computed(() => can('task.create') && !hasRole(['contractor']))
 const SUBTASK_TIP = 'Подрядчик не может создавать задачи другим участникам'
-
-const requestOpen = ref(false)
-
-async function onClientRequestSubmitted(summary: string) {
-  await changeTaskStatus('waiting', false, summary || undefined)
-}
 
 function syncEditFormFromMeta() {
   taskEdit.title = remoteTitle.value
@@ -1270,24 +1250,8 @@ onMounted(async () => {
         </div>
       </section>
 
-      <section class="bg-white rounded-3xl p-5 shadow-card space-y-3">
-        <h3 class="text-sm font-semibold tracking-tight">Ожидание клиента</h3>
-        <p class="text-xs text-zinc-500 leading-relaxed">Если работа упирается в доступы или согласование, поставьте задачу на паузу: срок не считается просроченным.</p>
-        <button
-          v-if="currentTaskStatus === 'waiting'"
-          type="button"
-          :disabled="statusUpdating || !canChangeStatus"
-          class="w-full h-9 rounded-full text-xs font-medium bg-[#0071e3] text-white hover:bg-[#0062c3] flex items-center justify-center transition disabled:opacity-50 disabled:cursor-not-allowed"
-          @click="act('progress')"
-        >Возобновить работу</button>
-        <button
-          v-else
-          type="button"
-          :disabled="statusUpdating || currentTaskStatus === 'done'"
-          class="w-full h-9 rounded-full text-xs font-medium bg-white border border-zinc-200 text-zinc-700 hover:bg-zinc-50 flex items-center justify-center transition disabled:opacity-50 disabled:cursor-not-allowed"
-          @click="requestOpen = true"
-        >Запросить у клиента</button>
-      </section>
+      <ProjectApprovalsPanel v-if="taskMeta.projectId && !hasRole(['contractor'])" :project-id="taskMeta.projectId"
+        :task-id="taskApiId()" :task-status="taskMeta.lifecycleStatus" :reporter-id="details?.reporterId" @changed="reloadTask" />
 
       <section class="bg-white rounded-2xl shadow-card p-4 lg:p-6">
         <h3 class="text-sm font-semibold tracking-tight mb-3">Атрибуты</h3>
@@ -1527,7 +1491,6 @@ onMounted(async () => {
       </section>
     </template>
 
-    <TaskClientRequestModal v-model="requestOpen" @submitted="onClientRequestSubmitted" />
     <TaskReasonPopover ref="reasonPop" />
   </PageSplit>
   <PageRegistry v-else title="Задача">
