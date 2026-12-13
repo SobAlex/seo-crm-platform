@@ -72,8 +72,8 @@ export class BillingService {
     if (members + invites >= subscription.maxMembers) throw new ForbiddenException('Лимит активных сотрудников исчерпан');
   }
 
-  async assertEntitlement(actor: AuthPayload, code: 'ai' | 'integrations') {
-    const subscription = await this.prisma.subscription.findFirst({
+  async assertEntitlement(actor: AuthPayload, code: 'ai' | 'integrations', tx: Prisma.TransactionClient = this.prisma) {
+    const subscription = await tx.subscription.findFirst({
       where: {
         companyId: actor.companyId,
         status: SubscriptionStatus.ACTIVE,

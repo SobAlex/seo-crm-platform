@@ -774,6 +774,7 @@ model ProjectMetricFact {
   acceptedTasksCount Int       @default(0)
   spentHours         Decimal   @default(0) @db.Decimal(8, 2)
   isManualInput      Boolean   @default(true)
+  manualFields       String[]  @default([])
 
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
@@ -864,6 +865,8 @@ model SearchQuery {
   projectId String
   project   Project               @relation(fields: [projectId], references: [id], onDelete: Cascade)
   query     String
+  normalizedKey String?
+  archivedAt DateTime?
   targetUrl String?
   frequency Int?
   isMarker  Boolean               @default(false)
@@ -872,6 +875,7 @@ model SearchQuery {
 
   @@index([projectId])
   @@index([projectId, isMarker])
+  @@unique([projectId, normalizedKey])
 }
 
 model SearchQueryPosition {
@@ -1544,9 +1548,20 @@ model IntegrationSyncRun {
   failureCode  String?
 
   resource ProjectIntegrationResource @relation(fields: [resourceId], references: [id], onDelete: Restrict)
+  observation ProjectMetricObservation?
 
   @@unique([resourceId, operationKey])
   @@index([resourceId, queuedAt])
+}
+
+model ProjectMetricObservation {
+  runId       String   @id @db.Uuid
+  periodMonth DateTime @db.Date
+  observedAt  DateTime
+  traffic     Int?
+  leads       Int?
+
+  run IntegrationSyncRun @relation(fields: [runId], references: [id], onDelete: Restrict)
 }
 
 enum AnalysisKind {

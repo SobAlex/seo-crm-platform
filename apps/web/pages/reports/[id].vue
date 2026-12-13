@@ -1,9 +1,7 @@
 <script setup lang="ts">
 // report.html → отчёт за месяц из PostgreSQL (/api/reports/:id). Сотрудник редактирует summaryText и состав задач,
 // клиент (?view=client, ?print=1 или роль client) — чистый документ без сайдбара, готовый к печати в PDF.
-import ReportChart from '~/components/reports/ReportChart.vue'
 import ReportSendModal from '~/components/reports/ReportSendModal.vue'
-import type { ReportChartData } from '~/types/reports'
 import { renderSafeMessageHtml } from '~/types/task'
 
 definePageMeta({
@@ -22,7 +20,7 @@ const notify = useNotify()
 const clientView = computed(() => route.query.view === 'client' || route.query.print === '1' || role.value === 'client')
 
 type KpiKey = 'traffic' | 'leads' | 'top10'
-interface MetricPair { plan: number; fact: number; pct: number }
+interface MetricPair { plan: number | null; fact: number | null; pct: number | null }
 interface ApiReportDetail {
   id: string
   projectId: string
@@ -78,7 +76,16 @@ const monthLower = computed(() => monthTitle.value.charAt(0).toLowerCase() + mon
 
 useHead({ title: () => `${report.value?.title || `Отчёт по проекту ${report.value?.domain || ''}`} — ${monthTitle.value}` })
 
-function toneByPct(pct: number) {
+function formatMetric(value: number | null) {
+  return value?.toLocaleString('ru-RU') ?? '—'
+}
+
+function formatPct(value: number | null) {
+  return value === null ? '—' : value + '%'
+}
+
+function toneByPct(pct: number | null) {
+  if (pct === null) return 'text-zinc-500'
   return pct >= 100 ? 'text-emerald-700' : pct >= 90 ? 'text-amber-700' : 'text-zinc-600'
 }
 
@@ -93,9 +100,9 @@ const staffKpi = computed(() => {
   if (!m) return []
   const doneCount = report.value?.snapshot.tasks.length ?? 0
   return [
-    { label: 'Трафик', value: m.traffic.fact.toLocaleString('ru-RU'), note: `${m.traffic.pct}% плана`, tone: toneByPct(m.traffic.pct) },
-    { label: 'Лиды', value: m.leads.fact.toLocaleString('ru-RU'), note: `${m.leads.pct}% плана`, tone: toneByPct(m.leads.pct) },
-    { label: 'Топ-10', value: m.top10.fact.toLocaleString('ru-RU'), note: `${m.top10.pct}% плана`, tone: toneByPct(m.top10.pct) },
+    { label: 'Трафик', value: formatMetric(m.traffic.fact), note: m.traffic.pct === null ? 'Данных для сравнения нет' : formatPct(m.traffic.pct) + ' плана', tone: toneByPct(m.traffic.pct) },
+    { label: 'Лиды', value: formatMetric(m.leads.fact), note: m.leads.pct === null ? 'Данных для сравнения нет' : formatPct(m.leads.pct) + ' плана', tone: toneByPct(m.leads.pct) },
+    { label: 'Топ-10', value: formatMetric(m.top10.fact), note: m.top10.pct === null ? 'Данных для сравнения нет' : formatPct(m.top10.pct) + ' плана', tone: toneByPct(m.top10.pct) },
     { label: 'Включено работ', value: String(doneCount), note: `из ${report.value?.availableTasks.length ?? doneCount}`, tone: 'text-emerald-700' }
   ]
 })
@@ -104,9 +111,9 @@ const clientKpis = computed(() => {
   const m = report.value?.snapshot.metrics
   if (!m) return []
   const map: Record<KpiKey, { key: KpiKey; label: string; value: string; plan: string; pct: string; tone: string }> = {
-    traffic: { key: 'traffic', label: 'Поисковый трафик', value: m.traffic.fact.toLocaleString('ru-RU'), plan: m.traffic.plan.toLocaleString('ru-RU'), pct: `${m.traffic.pct}%`, tone: toneByPct(m.traffic.pct) },
-    leads: { key: 'leads', label: 'Целевые обращения', value: m.leads.fact.toLocaleString('ru-RU'), plan: m.leads.plan.toLocaleString('ru-RU'), pct: `${m.leads.pct}%`, tone: toneByPct(m.leads.pct) },
-    top10: { key: 'top10', label: 'Запросов в ТОП-10', value: m.top10.fact.toLocaleString('ru-RU'), plan: m.top10.plan.toLocaleString('ru-RU'), pct: `${m.top10.pct}%`, tone: toneByPct(m.top10.pct) }
+    traffic: { key: 'traffic', label: 'Поисковый трафик', value: formatMetric(m.traffic.fact), plan: formatMetric(m.traffic.plan), pct: formatPct(m.traffic.pct), tone: toneByPct(m.traffic.pct) },
+    leads: { key: 'leads', label: 'Целевые обращения', value: formatMetric(m.leads.fact), plan: formatMetric(m.leads.plan), pct: formatPct(m.leads.pct), tone: toneByPct(m.leads.pct) },
+    top10: { key: 'top10', label: 'Запросов в ТОП-10', value: formatMetric(m.top10.fact), plan: formatMetric(m.top10.plan), pct: formatPct(m.top10.pct), tone: toneByPct(m.top10.pct) }
   }
   return activeKpis.value.map(k => map[k])
 })
@@ -114,30 +121,6 @@ const clientKpis = computed(() => {
 const kpiCols = computed(() => {
   const visible = clientKpis.value.length + 1
   return visible <= 1 ? 'grid-cols-1 sm:grid-cols-2' : visible === 2 ? 'grid-cols-2' : visible === 3 ? 'grid-cols-2 lg:grid-cols-3' : 'grid-cols-2 lg:grid-cols-4'
-})
-
-const charts = computed<Record<KpiKey, ReportChartData>>(() => {
-  const m = report.value?.snapshot.metrics
-  const pairChart = (title: string, label: string, color: string, pair?: MetricPair): ReportChartData => {
-    const plan = pair?.plan ?? 0
-    const fact = pair?.fact ?? 0
-    const pct = pair?.pct ?? 0
-    const maxVal = Math.max(plan, fact, 10)
-    return {
-      title,
-      label,
-      color,
-      summary: `Факт ${fact.toLocaleString('ru-RU')} · план ${plan.toLocaleString('ru-RU')} · ${pct}%`,
-      fact: [Math.round(fact * 0.7), Math.round(fact * 0.85), fact],
-      plan: [Math.round(plan * 0.7), Math.round(plan * 0.85), plan],
-      yLabels: ['0', String(Math.round(maxVal * 0.5)), String(maxVal)]
-    }
-  }
-  return {
-    traffic: pairChart('Динамика поискового трафика', 'Трафик', '#0071e3', m?.traffic),
-    leads: pairChart('Динамика целевых обращений', 'Лиды', '#059669', m?.leads),
-    top10: pairChart('Позиции в ТОП-10', '% в ТОП-10', '#7c3aed', m?.top10)
-  }
 })
 
 async function loadReport() {
@@ -247,14 +230,6 @@ const TIP_COMPOSE = 'Составлять отчёты может сотрудн
       <section v-if="report.summaryText" class="bg-white rounded-2xl shadow-card p-4 lg:p-6 print:shadow-none print:border print:border-zinc-200">
         <h2 class="text-sm font-semibold tracking-tight mb-2">Комментарий по итогам месяца</h2>
         <p class="text-sm text-zinc-700 leading-relaxed whitespace-pre-line">{{ report.summaryText }}</p>
-      </section>
-
-      <section class="space-y-4">
-        <article v-for="key in activeKpis" :key="key" class="bg-white rounded-2xl shadow-card p-4 lg:p-6 print:shadow-none print:border print:border-zinc-200 print:break-inside-avoid">
-          <h3 class="text-sm font-semibold tracking-tight text-ink">{{ charts[key].title }}</h3>
-          <p class="text-xs text-zinc-500 mt-0.5 mb-4">{{ charts[key].summary }} · факт — сплошная · план — пунктир</p>
-          <ReportChart :id="key" :chart="charts[key]" />
-        </article>
       </section>
 
       <section class="space-y-4">

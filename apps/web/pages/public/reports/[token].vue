@@ -3,7 +3,7 @@ import { renderSafeMessageHtml } from '~/types/task'
 
 definePageMeta({ layout: 'public' })
 
-interface MetricPair { plan: number; fact: number; pct: number }
+interface MetricPair { plan: number | null; fact: number | null; pct: number | null }
 interface PublicReport {
   title: string
   monthLabel: string
@@ -47,14 +47,14 @@ const cards = computed(() => {
   ]
 })
 
-function fmt(value: number, suffix = '') {
+function fmt(value: number | null, suffix = '') {
+  if (value === null) return '—'
   const text = Number.isInteger(value) ? value.toLocaleString('ru-RU') : value.toLocaleString('ru-RU', { maximumFractionDigits: 1 })
   return text + suffix
 }
 
 function bar(pair: MetricPair) {
-  if (!pair.plan) return pair.fact ? '100%' : '0%'
-  return `${Math.min(100, Math.round((pair.fact / pair.plan) * 100))}%`
+  return `${Math.min(100, Math.max(0, pair.pct ?? 0))}%`
 }
 
 function hours(value: number) {
@@ -121,7 +121,7 @@ function printReport() {
           <article v-for="card in cards" :key="card.label" class="report-avoid bg-white rounded-2xl shadow-card p-4 print:shadow-none print:border print:border-zinc-200">
             <p class="text-xs text-zinc-500">{{ card.label }}</p>
             <p class="mt-2 text-2xl font-semibold tabular-nums tracking-tight">{{ fmt(card.fact, card.suffix) }}</p>
-            <p class="mt-1 text-xs text-zinc-500">план {{ fmt(card.plan, card.suffix) }} · {{ card.pct }}%</p>
+            <p class="mt-1 text-xs text-zinc-500">план {{ fmt(card.plan, card.suffix) }} <template v-if="card.pct !== null">· {{ card.pct }}%</template></p>
             <div class="mt-3 h-1.5 rounded-full bg-zinc-100 overflow-hidden">
               <div class="h-full rounded-full bg-zinc-900" :style="{ width: bar(card) }" />
             </div>

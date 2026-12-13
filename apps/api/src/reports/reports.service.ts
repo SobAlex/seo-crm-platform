@@ -6,6 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import type { Action } from '@crm/access';
+import { metricMonth, nextMonth, percentage, visibility } from '../analytics/metrics';
 import { NotificationType, Prisma, ReportStatus, TaskLifecycleStatus } from '@prisma/client';
 import { AuthPayload } from '../auth/auth.types';
 import { primaryContactEmail, primaryContactEmailSelection } from '../clients/primary-contact';
@@ -21,9 +22,9 @@ const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', '�
 const EDITABLE_STATUSES: ReportStatus[] = [ReportStatus.DRAFT, ReportStatus.ON_REVIEW];
 
 export interface MetricPair {
-  plan: number;
-  fact: number;
-  pct: number;
+  plan: number | null;
+  fact: number | null;
+  pct: number | null;
 }
 
 export interface ReportSnapshot {
@@ -49,11 +50,6 @@ function asNumber(value: { toString(): string } | number | null | undefined): nu
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-function pct(fact: number, plan: number): number {
-  if (!plan) return 0;
-  return Math.round((fact / plan) * 100);
-}
-
 function round1(value: number): number {
   return Math.round(value * 10) / 10;
 }
@@ -69,9 +65,8 @@ export function reportTitle(month: string): string {
 }
 
 function monthRange(month: string): { start: Date; end: Date; periodMonth: Date } {
-  const [year, raw] = month.split('-').map(Number);
-  const start = new Date(Date.UTC(year!, raw! - 1, 1));
-  const end = new Date(Date.UTC(year!, raw!, 1));
+  const start = new Date(metricMonth(month) + '-01T00:00:00.000Z');
+  const end = nextMonth(month);
   return { start, end, periodMonth: start };
 }
 
@@ -80,7 +75,7 @@ function inRange(date: Date | null | undefined, start: Date, end: Date): boolean
 }
 
 function emptySnapshot(month: string): ReportSnapshot {
-  const blank = { plan: 0, fact: 0, pct: 0 };
+  const blank = { plan: null, fact: null, pct: null };
   return {
     month,
     metrics: { traffic: blank, leads: blank, top10: blank, visibilityTop10: null },
@@ -95,9 +90,9 @@ export function readSnapshot(value: unknown, month: string): ReportSnapshot {
   const pair = (key: 'traffic' | 'leads' | 'top10'): MetricPair => {
     const item = metrics?.[key];
     return {
-      plan: asNumber(item?.plan),
-      fact: asNumber(item?.fact),
-      pct: asNumber(item?.pct),
+      plan: item?.plan == null ? null : asNumber(item.plan),
+      fact: item?.fact == null ? null : asNumber(item.fact),
+      pct: item?.pct == null ? null : asNumber(item.pct),
     };
   };
   const tasks = Array.isArray(raw.tasks) ? raw.tasks : [];
@@ -564,18 +559,15 @@ export class ReportsService {
 
   private async buildSnapshot(actor: AuthPayload, projectId: string, month: string): Promise<ReportSnapshot> {
     const { start, end } = monthRange(month);
-    const [plan, fact, queries, tasks] = await Promise.all([
-      this.prisma.projectMetricPlan.findUnique({ where: { projectId_periodMonth: { projectId, periodMonth: start } } }),
-      this.prisma.projectMetricFact.findUnique({ where: { projectId_periodMonth: { projectId, periodMonth: start } } }),
+    const source = await this.prisma.projectSource.findUnique({ where: { projectId }, select: { searchEngine: true } });
+    const [metric, queries, tasks] = await Promise.all([
+      this.prisma.projectMonthlyMetric.findUnique({ where: { projectId_month: { projectId, month } } }),
       this.prisma.searchQuery.findMany({
-        where: { projectId },
-        include: {
-          positions: {
-            where: { checkedAt: { gte: start, lt: end } },
-            orderBy: { checkedAt: 'desc' },
-            take: 1,
-          },
-        },
+        where: { projectId, archivedAt: null },
+        include: { positions: {
+          where: { checkedAt: { gte: start, lt: end }, engine: { equals: source?.searchEngine ?? 'YANDEX', mode: 'insensitive' } },
+          orderBy: [{ checkedAt: 'desc' }, { id: 'desc' }], take: 1,
+        } },
       }),
       this.prisma.task.findMany({
         where: { ...taskViewWhere(actor), projectId, isInReport: true },
@@ -587,17 +579,13 @@ export class ReportsService {
       }),
     ]);
 
-    const positioned = queries.filter((query) => query.positions[0]);
-    const inTop = positioned.filter((query) => query.positions[0]!.position <= 10).length;
-    const visibilityTop10 = positioned.length ? round1((inTop / positioned.length) * 100) : null;
-
-    const traffic = { plan: plan?.targetTraffic ?? 0, fact: fact?.factTraffic ?? 0, pct: 0 };
-    const leads = { plan: plan?.targetLeads ?? 0, fact: fact?.factLeads ?? 0, pct: 0 };
-    const topFact = asNumber(fact?.factTop10);
-    const top10 = { plan: plan ? asNumber(plan.targetTop10) : 0, fact: topFact, pct: 0 };
-    traffic.pct = pct(traffic.fact, traffic.plan);
-    leads.pct = pct(leads.fact, leads.plan);
-    top10.pct = pct(top10.fact, top10.plan);
+    const visibilityTop10 = visibility(queries);
+    const metricPair = (plan: number | null | undefined, fact: number | null | undefined) => ({
+      plan: plan ?? null, fact: fact ?? null, pct: percentage(fact, plan),
+    });
+    const traffic = metricPair(metric?.plannedTraffic, metric?.actualTraffic);
+    const leads = metricPair(metric?.plannedLeads, metric?.actualLeads);
+    const top10 = metricPair(metric?.plannedTop10, metric?.actualTop10);
 
     const included = tasks.filter((task) => this.taskInMonth(task, start, end));
 

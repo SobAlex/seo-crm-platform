@@ -44,12 +44,7 @@ export interface FactSaved {
   values: Record<MetricKey, number>
 }
 
-export interface SourceConnected {
-  type: 'metrika' | 'webmaster' | 'gsc' | 'callibri'
-  name: string
-  id: string
-  account: string
-}
+
 
 export interface TeamMember {
   id: string

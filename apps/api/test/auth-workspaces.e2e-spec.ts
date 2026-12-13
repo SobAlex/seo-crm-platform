@@ -3,6 +3,7 @@ import { Test } from '@nestjs/testing';
 import { randomBytes, randomUUID } from 'node:crypto';
 import request from 'supertest';
 import type { App } from 'supertest/types';
+import { METRIC_PROVIDER, type AnalyticsProvider } from '../src/analytics/analytics.provider';
 import { AppModule } from '../src/app.module';
 import { challengeFor, digest, workspaceHost } from '../src/auth/auth-config';
 import { requestValidation } from '../src/auth/input-validation';
@@ -29,6 +30,7 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
   let a: Tenant;
   let b: Tenant;
   let sharedInB: string;
+  const readProvider = jest.fn<ReturnType<AnalyticsProvider['read']>, Parameters<AnalyticsProvider['read']>>();
   const savedEnv = { ...process.env };
 
   beforeAll(async () => {
@@ -41,6 +43,7 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
       CRM_DEPLOYMENT: 'isolated-test', CRM_REGISTRATION_PLAN: 'trial', CRM_TRIAL_VERSION: '1',
     });
     const module = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(METRIC_PROVIDER).useValue({ read: readProvider })
       .overrideProvider(MailService).useValue({
         sendAccountLink: (to: string, url: string) => capture(to, url),
         sendInvite: (to: string, data: InviteMail) => capture(to, data.inviteUrl),
@@ -705,6 +708,88 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
       .expect(({ body }) => expect(body.questions[0].question).toBe('Цель проекта'));
     await call('delete', '/api/templates/briefs/' + sourceBrief.id, tenant.workspace, tenant.host).expect(200);
     await call('get', '/api/templates/briefs/' + sourceBrief.id, tenant.workspace, tenant.host).expect(404);
+  });
+
+  it('preserves semantic history and applies mock provider data only to matching project resources and non-manual fields', async () => {
+    const tenant = await register('metrics');
+    const foreign = await register('metrics-other');
+    const [project, other] = await Promise.all([tenant, foreign].map((company) => prisma.project.create({
+      data: { name: 'Метрики', companyId: company.id },
+    })));
+    const path = '/api/projects/' + project.id;
+    const month = '2028-02';
+    const imported = (rawText: string) => call('post', path + '/queries/import', tenant.workspace, tenant.host).send({ rawText });
+    await imported('  Тест  фразы; /catalog; 21\nтест фразы; /other; 24\nВторая фраза').expect(201)
+      .expect(({ body }) => expect(body).toMatchObject({ imported: 2, duplicates: 1 }));
+    const query = await prisma.searchQuery.findFirstOrThrow({ where: { projectId: project.id, normalizedKey: 'тест фразы' } });
+    await prisma.searchQueryPosition.createMany({ data: [
+      { queryId: query.id, engine: 'YANDEX', position: 5, checkedAt: new Date('2028-02-29T23:59:59.999Z') },
+      { queryId: query.id, engine: 'GOOGLE', position: 80, checkedAt: new Date('2028-02-29T23:59:59.999Z') },
+      { queryId: query.id, engine: 'YANDEX', position: 100, checkedAt: new Date('2028-03-01T00:00:00.000Z') },
+    ] });
+    await imported('Вторая фраза').expect(201).expect(({ body }) => expect(body.archived).toBe(1));
+    await imported('тест фразы; /new; 40\nВторая фраза').expect(201);
+    await imported('фраза; 2147483648').expect(400);
+    expect(await prisma.searchQuery.findUniqueOrThrow({ where: { id: query.id } })).toMatchObject({
+      archivedAt: null, targetUrl: '/new', frequency: 40,
+    });
+    expect(await prisma.searchQueryPosition.count({ where: { queryId: query.id } })).toBe(3);
+
+    await call('put', path + '/metrics/plans', tenant.workspace, tenant.host)
+      .send({ items: [{ month: '2027-12', plannedTraffic: 100 }, { month, plannedTraffic: 30, plannedTop10: 10.25 }] }).expect(200);
+    await call('put', path + '/metrics/facts', tenant.workspace, tenant.host)
+      .send({ items: [{ month, actualTraffic: 0 }] }).expect(200);
+    const resources = await Promise.all([[tenant, project], [foreign, other]].map(async ([company, candidate]) => {
+      const connection = await prisma.integrationConnection.create({ data: {
+        companyId: company.id, provider: 'YANDEX_METRIKA', accountKey: 'mock-only', status: 'CONNECTED',
+      } });
+      return prisma.projectIntegrationResource.create({ data: {
+        companyId: company.id, projectId: candidate.id, connectionId: connection.id, resourceKey: '877211',
+      } });
+    }));
+    const run = (resourceId: string, requestId: string) => call('post', path + '/analytics/resources/' + resourceId + '/measurements', tenant.workspace, tenant.host)
+      .send({ month, requestId });
+    await run(resources[1].id, randomUUID()).expect(404);
+    expect(readProvider).not.toHaveBeenCalled();
+    readProvider.mockResolvedValueOnce({ traffic: 300, leads: 0 });
+    const attempt = randomUUID();
+    await run(resources[0].id, attempt).expect(201).expect(({ body }) => expect(body).toMatchObject({
+      month, status: 'SUCCEEDED', observation: { traffic: 300, leads: 0 },
+    }));
+    await run(resources[0].id, attempt).expect(201);
+    expect(readProvider).toHaveBeenCalledTimes(1);
+    expect(readProvider).toHaveBeenCalledWith(expect.objectContaining({ companyId: tenant.id, projectId: project.id, connectionId: resources[0].connectionId }));
+    readProvider.mockRejectedValueOnce(new Error('private mock failure'));
+    await run(resources[0].id, randomUUID()).expect(201).expect(({ body }) => expect(body).toEqual({
+      month, status: 'FAILED', failureCode: 'PROVIDER_ERROR', observation: null,
+    }));
+
+    await call('get', path + '/analytics/dashboard?month=' + month, tenant.workspace, tenant.host).expect(200)
+      .expect(({ body }) => expect(body).toMatchObject({
+        month, visibilityTop10: 100, monthKeys: ['2027-12', month],
+        kpi: { traffic: { fact: 0, plan: 30, source: 'manual', pct: 0 }, leads: { fact: 0, plan: null, source: 'automatic' },
+          top10: { fact: null, plan: 10.25, source: 'missing', pct: null } },
+      }));
+    await call('get', path + '/kpi?month=' + month, tenant.workspace, tenant.host).expect(200)
+      .expect(({ body }) => expect(body).toMatchObject({ traffic: { actual: 0, planned: 30 }, top10: { actual: null, planned: 10.25 } }));
+    await call('get', '/api/projects?kpiMonth=2028-01', tenant.workspace, tenant.host).expect(200)
+      .expect(({ body }) => expect(body[0].targetTraffic).toBeNull());
+    const { body: report } = await call('post', '/api/reports/generate', tenant.workspace, tenant.host)
+      .send({ projectId: project.id, month }).expect(201);
+    await call('get', '/api/reports/' + report.id, tenant.workspace, tenant.host).expect(200)
+      .expect(({ body }) => expect(body.snapshot.metrics).toMatchObject({
+        traffic: { fact: 0, plan: 30, pct: 0 }, top10: { fact: null, plan: 10.25, pct: null }, visibilityTop10: 100,
+      }));
+
+    await prisma.companyIntegration.create({ data: {
+      companyId: tenant.id, serviceType: 'YANDEX_METRIKA', status: 'CONNECTED', config: { account: 'private-placeholder', accessToken: 'private-placeholder' },
+    } });
+    await call('get', '/api/integrations', tenant.workspace, tenant.host).expect(200).expect(({ body }) => {
+      expect(body.find((row: { service: string }) => row.service === 'YANDEX_METRIKA')).toMatchObject({ availability: 'MANUAL_ONLY' });
+      expect(JSON.stringify(body)).not.toContain('private-placeholder');
+    });
+    await call('put', '/api/integrations/YANDEX_METRIKA', tenant.workspace, tenant.host)
+      .send({ status: 'CONNECTED', config: { token: 'test-only' } }).expect(400);
   });
 
   it('keeps the internal plan unlimited and session lifetimes independent', async () => {

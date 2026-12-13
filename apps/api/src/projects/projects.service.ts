@@ -4,6 +4,7 @@ import { Prisma, ProjectRole, ProjectStatus, TaskLifecycleStatus } from '@prisma
 import { AuthPayload } from '../auth/auth.types';
 import { currentActor, lockCompany } from '../auth/membership-policy';
 import { assertCan, assertCanWithContext, scopeFor } from '../access';
+import { calendarMonth, metricMonth, percentage } from '../analytics/metrics';
 import { BillingService, countsAsStaff } from '../billing/billing.service';
 import { resolveClientId } from '../clients/clients.service';
 import { throwIfForeignKeyConflict } from '../common/helpers';
@@ -32,15 +33,13 @@ import { responsibleMember } from './team';
 import { BudgetService } from './budget/budget.service';
 
 function monthDate(value?: string): Date {
-  const match = value?.match(/^(\d{4})-(\d{2})$/);
-  if (!match) return new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1));
-  return new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, 1));
+  return new Date(metricMonth(value) + '-01T00:00:00.000Z');
 }
 
 function monthEndDate(value: string): Date {
-  const match = value.match(/^(\d{4})-(\d{2})$/);
-  if (!match) return monthDate(value);
-  return new Date(Date.UTC(Number(match[1]), Number(match[2]), 0));
+  const last = monthDate(value);
+  last.setUTCMonth(last.getUTCMonth() + 1, 0);
+  return last;
 }
 
 function toPlanMonth(date: Date | null | undefined): string | null {
@@ -49,17 +48,13 @@ function toPlanMonth(date: Date | null | undefined): string | null {
 }
 
 function addMonths(base: Date, offset: number): Date {
-  return new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth() + offset, 1));
+  const month = monthDate(calendarMonth(base));
+  month.setUTCMonth(month.getUTCMonth() + offset);
+  return month;
 }
 
 function money(value: Prisma.Decimal | null): number | null {
   return value == null ? null : Number(value);
-}
-
-function normalizeMonthParam(raw?: string): string {
-  if (raw && /^\d{4}-(0[1-9]|1[0-2])$/.test(raw)) return raw;
-  const now = new Date();
-  return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
 type PlanWork = {
@@ -84,7 +79,7 @@ export class ProjectsService {
     const role = assertCan(actor, 'project.view');
     const accessScope = scopeFor(actor, 'project.view');
     const onlyMine = accessScope === 'member' || scopeParam === 'my' || scopeParam === 'mine';
-    const kpiMonth = normalizeMonthParam(rawKpiMonth);
+    const kpiMonth = metricMonth(rawKpiMonth);
 
     const rows = await this.prisma.project.findMany({
       where: {
@@ -95,7 +90,6 @@ export class ProjectsService {
         client: { select: { name: true, hourlyRate: true } },
         members: { select: { userId: true } },
         _count: { select: { tasks: { where: taskViewWhere(actor) } } },
-        metricPlans: { orderBy: { periodMonth: 'asc' }, take: 1 },
         monthlyMetrics: { where: { month: kpiMonth }, take: 1 },
         tasks: {
           where: taskViewWhere(actor),
@@ -127,8 +121,8 @@ export class ProjectsService {
         status: row.status,
         monthlyBudget: showFee ? money(row.monthlyBudget) : null,
         taskCount: row._count.tasks,
-        targetTraffic: mm?.plannedTraffic ?? row.metricPlans[0]?.targetTraffic ?? 0,
-        targetLeads: mm?.plannedLeads ?? row.metricPlans[0]?.targetLeads ?? 0,
+        targetTraffic: mm?.plannedTraffic ?? null,
+        targetLeads: mm?.plannedLeads ?? null,
         startDate: row.startDate,
         kpiMonth,
         metrics: {
@@ -148,11 +142,9 @@ export class ProjectsService {
   ) {
     const accessScope = scopeFor(actor, 'metrics.view');
     const onlyMine = accessScope === 'member' || params.scope === 'my' || params.scope === 'mine';
-    const kpiMonth = normalizeMonthParam(params.kpiMonth);
-    const fromMonth =
-      params.fromMonth && /^\d{4}-(0[1-9]|1[0-2])$/.test(params.fromMonth) ? params.fromMonth : undefined;
-    const toMonth =
-      params.toMonth && /^\d{4}-(0[1-9]|1[0-2])$/.test(params.toMonth) ? params.toMonth : undefined;
+    const kpiMonth = metricMonth(params.kpiMonth);
+    const fromMonth = params.fromMonth && metricMonth(params.fromMonth);
+    const toMonth = params.toMonth && metricMonth(params.toMonth);
     const [rangeFrom, rangeTo] =
       fromMonth && toMonth && fromMonth > toMonth ? [toMonth, fromMonth] : [fromMonth, toMonth];
 
@@ -178,9 +170,9 @@ export class ProjectsService {
         scope: onlyMine ? 'my' : 'all',
         activeProjectsCount: 0,
         kpi: {
-          traffic: { actual: null, plan: 0 },
-          leads: { actual: null, plan: 0 },
-          top10: { actual: null, plan: 0 },
+          traffic: { actual: null, plan: null },
+          leads: { actual: null, plan: null },
+          top10: { actual: null, plan: null },
           works: { done: 0, total: 0 },
           hours: { spent: 0, limit: 0 },
         },
@@ -214,13 +206,11 @@ export class ProjectsService {
     };
 
     const trafficActual = sumNullable(kpiMetricRows.map((r) => r.actualTraffic));
-    const trafficPlan = sumNullable(kpiMetricRows.map((r) => r.plannedTraffic)) ?? 0;
+    const trafficPlan = sumNullable(kpiMetricRows.map((r) => r.plannedTraffic));
     const leadsActual = sumNullable(kpiMetricRows.map((r) => r.actualLeads));
-    const leadsPlan = sumNullable(kpiMetricRows.map((r) => r.plannedLeads)) ?? 0;
-    const top10ActualRaw = avgNullable(kpiMetricRows.map((r) => r.actualTop10));
-    const top10PlanRaw = avgNullable(kpiMetricRows.map((r) => r.plannedTop10));
-    const top10Actual = top10ActualRaw != null ? Math.round(top10ActualRaw) : null;
-    const top10Plan = top10PlanRaw != null ? Math.round(top10PlanRaw) : 0;
+    const leadsPlan = sumNullable(kpiMetricRows.map((r) => r.plannedLeads));
+    const top10Actual = avgNullable(kpiMetricRows.map((r) => r.actualTop10));
+    const top10Plan = avgNullable(kpiMetricRows.map((r) => r.plannedTop10));
 
     const monthTasks = tasks.filter((t) => (t.planMonth ?? toPlanMonth(t.deadline)) === kpiMonth);
     const worksDone = monthTasks.filter((t) => t.lifecycleStatus === TaskLifecycleStatus.DONE).length;
@@ -853,8 +843,7 @@ export class ProjectsService {
   }
 
   async upsertMetricPlans(actor: AuthPayload, id: string, dto: UpsertMetricPlansDto) {
-    const project = await this.ownedProject(actor, id, 'project.update');
-    await this.prisma.$transaction(async (tx) => {
+    const projectId = await this.planning(actor, id, async (tx, _, project) => {
       for (const item of dto.items) {
         const values = {
           targetTraffic: item.plannedTraffic,
@@ -869,13 +858,13 @@ export class ProjectsService {
           create: { ...key, ...values },
         });
       }
+      return project.id;
     });
-    return this.listMonthlyMetrics(actor, project.id);
+    return this.listMonthlyMetrics(actor, projectId);
   }
 
   async upsertMetricFacts(actor: AuthPayload, id: string, dto: UpsertMetricFactsDto) {
-    const project = await this.ownedProject(actor, id, 'project.update');
-    await this.prisma.$transaction(async (tx) => {
+    const projectId = await this.planning(actor, id, async (tx, _, project) => {
       for (const item of dto.items) {
         const values = {
           factTraffic: item.actualTraffic,
@@ -884,15 +873,24 @@ export class ProjectsService {
         };
         if (Object.values(values).every((value) => value === undefined)) continue;
         const key = { projectId: project.id, periodMonth: monthDate(item.month) };
-        const manual = { ...values, isManualInput: true, observedAt: new Date(), sourceRef: null };
+        const prior = await tx.projectMetricFact.findUnique({
+          where: { projectId_periodMonth: key }, select: { manualFields: true },
+        });
+        const fields = new Set(prior?.manualFields ?? []);
+        for (const [field, value] of [['traffic', item.actualTraffic], ['leads', item.actualLeads], ['top10', item.actualTop10]] as const) {
+          if (value === null) fields.delete(field);
+          else if (value !== undefined) fields.add(field);
+        }
+        const manual = { ...values, isManualInput: fields.size > 0, manualFields: [...fields] };
         await tx.projectMetricFact.upsert({
           where: { projectId_periodMonth: key },
           update: manual,
           create: { ...key, ...manual },
         });
       }
+      return project.id;
     });
-    return this.listMonthlyMetrics(actor, project.id);
+    return this.listMonthlyMetrics(actor, projectId);
   }
 
   async upsertFact(actor: AuthPayload, id: string, dto: ProjectMetricFactDto) {
@@ -914,19 +912,15 @@ export class ProjectsService {
       actualLeads: savedMonthly?.actualLeads ?? null,
       actualTop10: savedMonthly?.actualTop10 ?? null,
       periodMonth: monthDate(dto.month),
-      factTraffic: savedMonthly?.actualTraffic ?? 0,
-      factLeads: savedMonthly?.actualLeads ?? 0,
-      factTop10: savedMonthly?.actualTop10 ?? 0,
+      factTraffic: savedMonthly?.actualTraffic ?? null,
+      factLeads: savedMonthly?.actualLeads ?? null,
+      factTop10: savedMonthly?.actualTop10 ?? null,
     };
   }
 
   async getKpiForMonth(actor: AuthPayload, id: string, rawMonth?: string) {
     const projectRow = await this.ownedProject(actor, id, 'metrics.view');
-    const monthMatch = rawMonth?.match(/^\d{4}-(0[1-9]|1[0-2])$/);
-    const now = new Date();
-    const month = monthMatch
-      ? rawMonth!
-      : `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+    const month = metricMonth(rawMonth);
 
     const [budget, monthlyMetric, tasks] = await Promise.all([
       this.budget.read(actor, projectRow.id, month, undefined, true),
@@ -946,27 +940,22 @@ export class ProjectsService {
     const displayedLimit = budget.availableHours ?? budget.projectManualHoursLimit;
     const hoursLimit = displayedLimit === null ? null : Number(displayedLimit);
 
-    const calcPct = (actual: number | null | undefined, planned: number | null | undefined) => {
-      if (planned == null || planned <= 0 || actual == null) return null;
-      return Math.round((actual / planned) * 100);
-    };
-
     return {
       month,
       traffic: {
         actual: monthlyMetric?.actualTraffic ?? null,
         planned: monthlyMetric?.plannedTraffic ?? null,
-        pct: calcPct(monthlyMetric?.actualTraffic, monthlyMetric?.plannedTraffic),
+        pct: percentage(monthlyMetric?.actualTraffic, monthlyMetric?.plannedTraffic),
       },
       leads: {
         actual: monthlyMetric?.actualLeads ?? null,
         planned: monthlyMetric?.plannedLeads ?? null,
-        pct: calcPct(monthlyMetric?.actualLeads, monthlyMetric?.plannedLeads),
+        pct: percentage(monthlyMetric?.actualLeads, monthlyMetric?.plannedLeads),
       },
       top10: {
         actual: monthlyMetric?.actualTop10 ?? null,
         planned: monthlyMetric?.plannedTop10 ?? null,
-        pct: calcPct(monthlyMetric?.actualTop10, monthlyMetric?.plannedTop10),
+        pct: percentage(monthlyMetric?.actualTop10, monthlyMetric?.plannedTop10),
       },
       tasks: {
         done: tasksDone,

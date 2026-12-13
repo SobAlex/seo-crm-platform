@@ -41,9 +41,9 @@ interface OverviewPayload {
   scope: 'all' | 'my'
   activeProjectsCount: number
   kpi: {
-    traffic: { actual: number | null; plan: number }
-    leads: { actual: number | null; plan: number }
-    top10: { actual: number | null; plan: number }
+    traffic: { actual: number | null; plan: number | null }
+    leads: { actual: number | null; plan: number | null }
+    top10: { actual: number | null; plan: number | null }
     works: { done: number; total: number }
     hours: { spent: number; limit: number }
   }
@@ -60,8 +60,8 @@ interface ApiProjectListItem {
   status: string
   monthlyBudget: number | null
   taskCount: number
-  targetTraffic: number
-  targetLeads: number
+  targetTraffic: number | null
+  targetLeads: number | null
   metrics?: {
     traffic: { actual: number | null; plan: number | null }
     leads: { actual: number | null; plan: number | null }
@@ -195,7 +195,7 @@ const COLUMNS: { key: SortKey; label: string; cls: string }[] = [
 
 const createOpen = ref(false)
 
-function buildMetricSummary(label: string, actual: number | null, plan: number, suffix = ''): SummaryCard {
+function buildMetricSummary(label: string, actual: number | null, plan: number | null, suffix = ''): SummaryCard {
   const digits = suffix === '%' ? 1 : 0
   const fmt = (v: number) => `${v.toLocaleString('ru-RU', { maximumFractionDigits: digits })}${suffix}`
   if (!plan || plan <= 0) {
@@ -203,7 +203,7 @@ function buildMetricSummary(label: string, actual: number | null, plan: number, 
     return {
       label,
       value: actual != null ? fmt(actual) : '—',
-      of: 'план не задан',
+      of: plan === null ? 'план не задан' : `из ${fmt(plan)}`,
       bar: emptyTheme.bar,
       style: 'width: 0%',
       note: '—',
@@ -309,7 +309,7 @@ function mapRowMetric(
   const digits = key === 'top10' ? 1 : 0
   const suffix = key === 'top10' ? '%' : ''
   const fmt = (v: number) => `${v.toLocaleString('ru-RU', { maximumFractionDigits: digits })}${suffix}`
-  if (actual == null && (plan == null || plan <= 0)) return { cell: null, pct: null }
+  if (actual == null && plan == null) return { cell: null, pct: null }
   if (plan != null && plan > 0 && actual != null) {
     const pct = Math.round((actual / plan) * 100)
     return {
@@ -322,7 +322,7 @@ function mapRowMetric(
       value: actual != null ? fmt(actual) : '—',
       pct: '—',
       tone: 'zinc',
-      plan: plan != null && plan > 0 ? fmt(plan) : 'не задан',
+      plan: plan != null ? fmt(plan) : 'не задан',
       metric: key
     },
     pct: null
@@ -367,8 +367,8 @@ async function loadProjects() {
     })
     rows.value = list.map((project) => {
       const m = project.metrics
-      const tr = mapRowMetric('traffic', m?.traffic.actual, m?.traffic.plan ?? (project.targetTraffic || null))
-      const ld = mapRowMetric('leads', m?.leads.actual, m?.leads.plan ?? (project.targetLeads || null))
+      const tr = mapRowMetric('traffic', m?.traffic.actual, m?.traffic.plan ?? project.targetTraffic)
+      const ld = mapRowMetric('leads', m?.leads.actual, m?.leads.plan ?? project.targetLeads)
       const t10 = mapRowMetric('top10', m?.top10.actual, m?.top10.plan)
       const worksDone = m?.works.done ?? 0
       const worksTotal = m?.works.total ?? 0
