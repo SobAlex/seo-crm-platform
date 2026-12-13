@@ -544,6 +544,7 @@ const tabOptions = computed(() => [
   { value: 'roadmap', label: 'Дорожная карта' },
   { value: 'month', label: 'План месяца' },
   { value: 'reports', label: 'Отчёты', disabled: !canAny('report.view', 'portal.view'), tip: TIP_TEAM },
+  { value: 'budget', label: 'Бюджет и расходы', disabled: !can('finance.hours.view'), tip: TIP_TEAM },
   { value: 'sources', label: 'Источники', disabled: hasRole(['contractor']), tip: DENY_TIP }
 ])
 
@@ -1081,6 +1082,7 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
     </div>
 
     <!-- ОТЧЁТЫ -->
+    <ProjectBudgetPanel v-else-if="tab === 'budget'" :project-id="projectKey" :default-month="kpiMonth" />
     <div v-else-if="tab === 'reports'" class="space-y-6">
       <section class="bg-white rounded-2xl shadow-card overflow-hidden">
         <div class="px-4 lg:px-6 py-4">

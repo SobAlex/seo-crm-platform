@@ -590,6 +590,51 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
     expect(await prisma.taskTimeLog.count({ where: { taskId: task.id, userId: tenant.userId, enteredById: tenant.userId } })).toBe(1);
   });
 
+  it('uses the same monthly ledger for project and task expenses and retains the period conditions', async () => {
+    const tenant = await register('project-budget');
+    const now = new Date();
+    const day = now.toISOString().slice(0, 10);
+    const month = day.slice(0, 7);
+    const nextMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString().slice(0, 7);
+    const { body: project } = await call('post', '/api/projects', tenant.workspace, tenant.host)
+      .send({ name: 'Бюджетный проект', budgetMonthly: 60000, ratePerHour: 1500 }).expect(201);
+    const { body: task } = await call('post', '/api/tasks', tenant.workspace, tenant.host)
+      .send({ title: 'Расходы задачи', projectId: project.id }).expect(201);
+    const path = '/api/projects/' + project.id + '/budget';
+    await call('post', '/api/tasks/' + task.id + '/time', tenant.workspace, tenant.host)
+      .send({ hours: 18, loggedAt: day }).expect(201);
+
+    const base = { description: 'Работы по проекту', category: 'DEVELOPMENT', incurredOn: day };
+    const requestId = randomUUID();
+    const add = () => call('post', path + '/expenses', tenant.workspace, tenant.host)
+      .send({ ...base, amount: '15000', source: 'PROJECT_BUDGET', taskId: task.id, requestId });
+    const results = await Promise.all([add().expect(201), add().expect(201)]);
+    expect(results[0].body.id).toBe(results[1].body.id);
+    const { body: separate } = await call('post', path + '/expenses', tenant.workspace, tenant.host)
+      .send({ ...base, amount: '25000', source: 'CLIENT_SEPARATE' }).expect(201);
+    const summary = async () => (await call('get', path + '?month=' + month, tenant.workspace, tenant.host).expect(200)).body;
+    expect(await summary()).toMatchObject({
+      originalHours: '40.00', availableHours: '30.00', remainingHours: '12.00', spentHours: '18.00',
+      remainingBudget: '18000.00', separateExpenses: '25000.00', budgetExpenses: '15000.00',
+    });
+    const { body: taskView } = await call('get', path + '?month=' + month + '&taskId=' + task.id, tenant.workspace, tenant.host).expect(200);
+    expect(taskView.expenses.map(({ id }: { id: string }) => id)).toEqual([results[0].body.id]);
+
+    await call('put', '/api/projects/' + project.id, tenant.workspace, tenant.host)
+      .send({ name: 'Бюджетный проект', budgetMonthly: 80000, ratePerHour: 2000 }).expect(200);
+    expect(await summary()).toMatchObject({ budget: '60000.00', hourlyRate: '1500.00' });
+    const { body: future } = await call('get', path + '?month=' + nextMonth, tenant.workspace, tenant.host).expect(200);
+    expect(future).toMatchObject({ budget: '80000.00', hourlyRate: '2000.00', spentHours: '0.00' });
+
+    await call('patch', path + '/expenses/' + results[0].body.id, tenant.workspace, tenant.host)
+      .send({ amount: '40000', reason: 'Уточнена стоимость работы' }).expect(200);
+    await call('patch', path + '/expenses/' + separate.id, tenant.workspace, tenant.host)
+      .send({ voided: true, reason: 'Запись отменена' }).expect(200);
+    const corrected = await summary();
+    expect(corrected).toMatchObject({ budgetOverrun: true, remainingBudget: '-7000.00', separateExpenses: '0.00' });
+    expect(corrected.history).toHaveLength(2);
+  });
+
   it('keeps the internal plan unlimited and session lifetimes independent', async () => {
     delete process.env.CRM_DEPLOYMENT;
     process.env.CRM_REGISTRATION_PLAN = 'internal-test';

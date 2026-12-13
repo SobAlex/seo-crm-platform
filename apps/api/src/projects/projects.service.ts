@@ -24,6 +24,7 @@ import {
 } from './dto';
 import { projectSlug, resolveProjectId } from './slugs';
 import { responsibleMember } from './team';
+import { BudgetService } from './budget/budget.service';
 
 function monthDate(value?: string): Date {
   const match = value?.match(/^(\d{4})-(\d{2})$/);
@@ -61,6 +62,7 @@ export class ProjectsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly billing: BillingService,
+    private readonly budget: BudgetService,
   ) {}
 
   async list(actor: AuthPayload, rawKpiMonth?: string, scopeParam?: string) {
@@ -588,6 +590,11 @@ export class ProjectsService {
       await lockCompany(tx, actor.companyId);
       const actingMember = await currentActor(tx, actor);
       const current = await this.ownedProject(actingMember, id, 'project.update', tx);
+      const changesBudget = dto.budgetMonthly !== undefined && dto.budgetMonthly !== money(current.monthlyBudget);
+      const changesRate = dto.ratePerHour !== undefined && dto.ratePerHour !== money(current.hourlyRate);
+      if (changesBudget || changesRate) {
+        await this.ownedProject(actingMember, id, 'finance.budget.manage', tx);
+      }
       const wasArchived = current.status === ProjectStatus.ARCHIVED || current.archivedAt !== null;
       const archiveChanged = dto.status !== undefined && (dto.status === ProjectStatus.ARCHIVED) !== wasArchived;
       if (archiveChanged) await this.ownedProject(actingMember, id, 'project.archive', tx);
@@ -904,17 +911,8 @@ export class ProjectsService {
       ? rawMonth!
       : `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
 
-    const [project, monthlyMetric, tasks] = await Promise.all([
-      this.prisma.project.findUnique({
-        where: { id: projectRow.id },
-        select: {
-          id: true,
-          monthlyBudget: true,
-          hourlyRate: true,
-          monthlyHoursLimit: true,
-          client: { select: { hourlyRate: true } },
-        },
-      }),
+    const [budget, monthlyMetric, tasks] = await Promise.all([
+      this.budget.read(actor, projectRow.id, month, undefined, true),
       this.prisma.projectMonthlyMetric.findUnique({
         where: { projectId_month: { projectId: projectRow.id, month } },
       }),
@@ -927,14 +925,9 @@ export class ProjectsService {
     const monthTasks = tasks.filter((t) => (t.planMonth ?? toPlanMonth(t.deadline)) === month);
     const tasksTotal = monthTasks.length;
     const tasksDone = monthTasks.filter((t) => t.lifecycleStatus === TaskLifecycleStatus.DONE).length;
-    const spentHours =
-      Math.round(monthTasks.reduce((sum, t) => sum + (Number(t.actualHours) || 0), 0) * 100) / 100;
-
-    const budget = money(project?.monthlyBudget ?? null);
-    const rate = money(project?.hourlyRate ?? null) ?? money(project?.client?.hourlyRate ?? null);
-    const hoursLimit =
-      money(project?.monthlyHoursLimit ?? null) ??
-      (budget != null && rate != null && rate > 0 ? Math.round(budget / rate) : null);
+    const spentHours = Number(budget.spentHours);
+    const displayedLimit = budget.availableHours ?? budget.projectManualHoursLimit;
+    const hoursLimit = displayedLimit === null ? null : Number(displayedLimit);
 
     const calcPct = (actual: number | null | undefined, planned: number | null | undefined) => {
       if (planned == null || planned <= 0 || actual == null) return null;

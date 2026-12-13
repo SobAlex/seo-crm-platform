@@ -753,7 +753,8 @@ export class TasksService {
 
   async listTime(actor: AuthPayload, id: string) {
     const task = await this.load(actor, id);
-    assertCanWithContext(actor, 'time.view', this.contextFor(actor, task));
+    const ctx = this.contextFor(actor, task);
+    assertCanWithContext(actor, 'time.view', ctx);
     const entries = await this.prisma.taskTimeLog.findMany({
       where: { taskId: id, ...(actor.role === 'contractor' ? { userId: actor.sub } : {}) },
       orderBy: [{ loggedAt: 'desc' }, { id: 'desc' }],
@@ -762,7 +763,12 @@ export class TasksService {
         user: { select: { firstName: true, lastName: true } },
       },
     });
-    return entries.map((entry) => ({ ...entry, hours: Number(entry.hours) }));
+    return entries.map((entry) => ({
+      ...entry,
+      hours: Number(entry.hours),
+      canCorrect: !task.archivedAt && !task.project.archivedAt && task.project.status !== 'ARCHIVED' &&
+        can(actor.role, 'time.approve', { ...ctx, isAuthor: entry.userId === actor.sub }),
+    }));
   }
 
   async logTime(actor: AuthPayload, id: string, dto: TaskTimeDto) {

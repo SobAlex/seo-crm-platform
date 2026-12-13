@@ -12,7 +12,7 @@ import type { Response } from 'express';
 import { assertCan, scopeFor } from '../access';
 import type { TenantContext } from '../auth/auth.types';
 import { AllowExternalRoles, type TenantRequest, WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
-import { taskViewWhere } from '../object-access';
+import { projectWhere, taskViewWhere } from '../object-access';
 import { PrismaService } from '../prisma/prisma.service';
 import { STAGED_FILE_TTL_MS } from './attachments';
 import {
@@ -112,6 +112,22 @@ export class FilesController {
           this.prisma.clientComment.findFirst({ where: { clientId: file.scopeId, attachments: match, client }, select }),
         ]);
         return Boolean(document || comment);
+      }
+      case 'EXPENSE': {
+        const canView = scopeFor(actor, 'finance.expense.view') !== 'deny';
+        const canWrite = scopeFor(actor, 'finance.expense.write') !== 'deny';
+        if (!canView && !canWrite) return false;
+        const project = projectWhere(actor, canView ? 'finance.expense.view' : 'finance.expense.write');
+        return Boolean(await this.prisma.projectExpense.findFirst({
+          where: {
+            id: file.scopeId,
+            companyId: actor.companyId,
+            attachment: { path: ['url'], equals: url },
+            period: { project },
+            ...(!canView && { authorId: actor.sub, task: taskViewWhere(actor) }),
+          },
+          select,
+        }));
       }
       case 'CHAT':
         return Boolean(await this.prisma.chatMessage.findFirst({

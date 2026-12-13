@@ -293,7 +293,7 @@ export class ReportsService {
         id: t.id,
         title: t.title,
         reportNote: t.reportNote ?? '',
-        spentHours: asNumber(t.actualHours) || asNumber(t.plannedHours),
+        spentHours: asNumber(t.actualHours),
         status: t.lifecycleStatus,
         isInReport: t.isInReport,
         included: includedIds.has(t.id),
@@ -310,17 +310,17 @@ export class ReportsService {
     const snapshot = readSnapshot(report.snapshot, report.month);
 
     if (dto.taskIds) {
+      const { start, end } = monthRange(report.month);
       const selected = await this.prisma.task.findMany({
         where: { ...taskViewWhere(actor), id: { in: dto.taskIds }, projectId: report.projectId },
-        include: { timeLogs: true, statusHistory: { where: { newStatus: TaskLifecycleStatus.DONE }, orderBy: { createdAt: 'desc' }, take: 1 } },
+        include: { timeLogs: { where: { loggedAt: { gte: start, lt: end } } }, statusHistory: { where: { newStatus: TaskLifecycleStatus.DONE }, orderBy: { createdAt: 'desc' }, take: 1 } },
         orderBy: { createdAt: 'asc' },
       });
       if (selected.length !== new Set(dto.taskIds).size) {
         throw new BadRequestException('Выбранные задачи должны принадлежать отчётному проекту');
       }
       snapshot.tasks = selected.map((task) => {
-        const logged = task.timeLogs.reduce((sum, row) => sum + asNumber(row.hours), 0);
-        const spent = asNumber(task.actualHours) || logged;
+        const spent = task.timeLogs.reduce((sum, row) => sum + asNumber(row.hours), 0);
         const doneAt = task.statusHistory[0]?.createdAt ?? null;
         return {
           id: task.id,
@@ -580,7 +580,7 @@ export class ReportsService {
       this.prisma.task.findMany({
         where: { ...taskViewWhere(actor), projectId, isInReport: true },
         include: {
-          timeLogs: true,
+          timeLogs: { where: { loggedAt: { gte: start, lt: end } } },
           statusHistory: { where: { newStatus: TaskLifecycleStatus.DONE }, orderBy: { createdAt: 'desc' }, take: 1 },
         },
         orderBy: { createdAt: 'asc' },
@@ -605,8 +605,7 @@ export class ReportsService {
       month,
       metrics: { traffic, leads, top10, visibilityTop10 },
       tasks: included.map((task) => {
-        const logged = task.timeLogs.reduce((sum, row) => sum + asNumber(row.hours), 0);
-        const spent = asNumber(task.actualHours) || logged;
+        const spent = task.timeLogs.reduce((sum, row) => sum + asNumber(row.hours), 0);
         const doneAt = task.statusHistory[0]?.createdAt ?? null;
         return {
           id: task.id,

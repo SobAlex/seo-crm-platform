@@ -201,6 +201,7 @@ model User {
   comments           TaskComment[]
   timeLogs           TaskTimeLog[] @relation("TaskTimeAuthor")
   enteredTimeLogs    TaskTimeLog[] @relation("TaskTimeEnteredBy")
+  projectExpenses    ProjectExpense[]
   statusChanges      TaskStatusHistory[]
   notifications      Notification[]
   requestedApprovals ClientApproval[]    @relation("ApprovalRequester")
@@ -632,6 +633,7 @@ model Project {
   reportCompanyProjectRefs         Report[]                     @relation("ReportCompanyProject")
   clientApprovalCompanyProjectRefs ClientApproval[]             @relation("ClientApprovalCompanyProject")
   workingRoadmaps                  ProjectRoadmap[]
+  budgetPeriods                    ProjectBudgetPeriod[]
   metricRevisions                  ProjectMetricRevision[]
   calendarEvents                   CalendarEvent[]
   integrationResources             ProjectIntegrationResource[]
@@ -946,6 +948,7 @@ model Task {
   reportTaskProjectTaskRefs     ReportTask[]             @relation("ReportTaskProjectTask")
   clientApprovalProjectTaskRefs ClientApproval[]         @relation("ClientApprovalProjectTask")
   participantHistory            TaskParticipantHistory[]
+  projectExpenses               ProjectExpense[]
 
   @@unique([projectId, id])
   @@unique([companyId, id])
@@ -1662,10 +1665,66 @@ model AuthRateLimit {
   @@index([windowStart])
 }
 
+enum ProjectExpenseCategory {
+  DEVELOPMENT
+  COPYWRITING
+  PROMOTION
+  SERVICES
+  DESIGN
+  OTHER
+}
+
+enum ProjectExpenseSource {
+  PROJECT_BUDGET
+  CLIENT_SEPARATE
+}
+
+model ProjectBudgetPeriod {
+  companyId   String
+  projectId   String
+  periodMonth DateTime @db.Date
+  budget      Decimal? @db.Decimal(12, 2)
+  hourlyRate  Decimal? @db.Decimal(10, 2)
+  currency    String   @default("RUB") @db.Char(3)
+  createdAt   DateTime @default(now())
+
+  project  Project          @relation(fields: [companyId, projectId], references: [companyId, id], onDelete: Restrict, onUpdate: NoAction)
+  expenses ProjectExpense[]
+
+  @@id([companyId, projectId, periodMonth])
+}
+
+model ProjectExpense {
+  id           String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId    String
+  projectId    String
+  periodMonth  DateTime               @db.Date
+  taskId       String?
+  incurredOn   DateTime               @db.Date
+  category     ProjectExpenseCategory
+  source       ProjectExpenseSource
+  description  String
+  amount       Decimal                @db.Decimal(12, 2)
+  attachment   Json?
+  authorId     String
+  requestId    String?                @db.Uuid
+  voidedAt     DateTime?
+  createdAt    DateTime               @default(now())
+
+  period ProjectBudgetPeriod @relation(fields: [companyId, projectId, periodMonth], references: [companyId, projectId, periodMonth], onDelete: Restrict, onUpdate: NoAction)
+  task   Task?               @relation(fields: [projectId, taskId], references: [projectId, id], onDelete: Restrict, onUpdate: NoAction)
+  author User                @relation(fields: [authorId], references: [id], onDelete: Restrict)
+
+  @@index([companyId, projectId, periodMonth, incurredOn])
+  @@index([projectId, taskId])
+  @@unique([companyId, authorId, requestId])
+}
+
 enum WorkspaceFileScope {
   TASK
   CLIENT
   CHAT
+  EXPENSE
 }
 
 model WorkspaceFile {

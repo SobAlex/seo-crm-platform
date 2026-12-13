@@ -323,6 +323,8 @@ function pushEvent(entry: Omit<TaskComment, 'id'> & { id?: string }) {
 const canReport = computed(() => can('report.draft'))
 const canWrite = computed(() => can('task.update'))
 const draftHours = ref(0)
+const shareWithParticipants = ref(false)
+const timeLedger = ref<{ refresh: () => Promise<void> } | null>(null)
 
 async function onSend(d: CommentDraft) {
   const text = (d.html || '').trim() || commentDraftToText(d, d.files.length ? 'Вложение' : d.hours ? 'Списано время' : 'Комментарий')
@@ -335,12 +337,15 @@ async function onSend(d: CommentDraft) {
       const saved = await crmFetch<ApiCommentPayload>(`/api/tasks/${id}/comments`, {
         method: 'POST',
         credentials: 'include',
-        body: { text, isInReport: !!d.report, hours: d.hours || undefined, attachments }
+        body: {
+          text, isInReport: !!d.report, hours: d.hours || undefined, attachments, requestId: crypto.randomUUID(),
+          audience: shareWithParticipants.value ? 'participants' : 'internal'
+        }
       })
       remoteComments.value.push(mapApiCommentRow(saved, user.value.name))
       if (d.hours > 0) {
-        taskEdit.spent = String(Number(taskEdit.spent || 0) + d.hours)
-        taskMeta.actualHours = Number(taskMeta.actualHours || 0) + d.hours
+        await reloadTask()
+        await timeLedger.value?.refresh()
       }
       draftHours.value = 0
       scrollFeed()
@@ -1044,6 +1049,20 @@ onMounted(async () => {
       </div>
     </section>
 
+    <TaskTimeLedger
+      v-if="can('time.view')"
+      ref="timeLedger"
+      :task-id="taskApiId()"
+      :can-log="details?.capabilities.logTime ?? false"
+      @changed="reloadTask"
+    />
+
+    <ProjectBudgetPanel
+      v-if="taskMeta.projectId && can('finance.hours.view')"
+      :project-id="taskMeta.projectId"
+      :task-id="taskApiId()"
+    />
+
     <section v-if="remoteLoaded && taskMeta.parent" class="bg-white rounded-2xl shadow-card overflow-hidden">
       <div class="px-4 lg:px-6 py-4 flex items-center justify-between gap-3 border-b border-zinc-100">
         <h3 class="text-sm font-semibold tracking-tight">Родительская задача</h3>
@@ -1152,6 +1171,10 @@ onMounted(async () => {
         <CommonFeedMessage v-for="c in all" :key="c.id" :c="c" :can-report="canReport" :highlighted="highlightedCommentId === c.id" @flip="flip" />
       </ul>
 
+      <label class="my-2 flex items-center gap-2 text-xs text-zinc-600">
+        <UToggle v-model="shareWithParticipants" aria-label="Показать всем участникам задачи" />
+        Показать всем участникам задачи, включая подрядчика
+      </label>
       <CommonRichComposer
         :can-write="canWrite"
         :show-report-toggle="true"
