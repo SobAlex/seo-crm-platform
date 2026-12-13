@@ -95,7 +95,8 @@ export class TasksService {
     if (result.notice?.recipient && result.notice.recipient !== actor.sub) {
       const { recipient, ...notice } = result.notice;
       await this.notifications.createNotification({
-        ...notice, companyId: actor.companyId, userId: recipient, link: '/tasks/' + id,
+        ...notice, companyId: actor.companyId, userId: recipient, actorId: actor.sub, objectId: id,
+        eventKey: `transition:${id}:${result.task.updatedAt.toISOString()}:${notice.type}`, link: '/tasks/' + id,
       });
     }
     return this.present(result.task);
@@ -582,6 +583,24 @@ export class TasksService {
           reportNote: dto.reportNote === undefined ? undefined : dto.reportNote?.trim() || null,
         },
       });
+      const notices = [];
+      if (assigned !== undefined) {
+        for (const userId of new Set([assigned, current.assigneeId].filter((userId): userId is string => Boolean(userId)))) {
+          notices.push({ companyId: liveActor.companyId, userId, actorId: liveActor.sub, objectId: id,
+            type: 'TASK_PARTICIPANTS' as const, eventKey: `task:primary:${id}:${task.updatedAt.toISOString()}`,
+            title: 'Изменён исполнитель', message: task.title, link: '/tasks/' + id,
+          });
+        }
+      }
+      if (deadline !== undefined && deadline?.getTime() !== current.deadline?.getTime()) {
+        for (const userId of new Set([task.reporterId, task.assigneeId, ...current.assignees.map(person => person.userId)].filter((userId): userId is string => Boolean(userId)))) {
+          notices.push({ companyId: liveActor.companyId, userId, actorId: liveActor.sub, objectId: id,
+            type: 'TASK_DEADLINE' as const, eventKey: `task:deadline:changed:${id}:${task.updatedAt.toISOString()}`,
+            title: 'Изменён срок задачи', message: task.title, link: '/tasks/' + id,
+          });
+        }
+      }
+      await this.notifications.record(tx, notices);
       return { task, assigned };
     });
     await this.notifyAssignment(actor, result.task, result.assigned);
@@ -608,6 +627,21 @@ export class TasksService {
       const updated = await tx.task.update({ where: { id }, data: { reporterId, assigneeId } });
       await this.replaceParticipants(tx, id, actor.companyId, assigneeId, 'COLLABORATOR', dto.collaboratorIds);
       await this.replaceParticipants(tx, id, actor.companyId, assigneeId, 'WATCHER', dto.watcherIds);
+      const previous = new Set(current.assignees.map(person => `${person.role}:${person.userId}`));
+      const changes = new Set<string>();
+      for (const [role, ids] of [['COLLABORATOR', dto.collaboratorIds], ['WATCHER', dto.watcherIds]] as const) {
+        if (!ids) continue;
+        const after = new Set(ids);
+        for (const userId of ids) if (!previous.has(`${role}:${userId}`)) changes.add(userId);
+        for (const person of current.assignees) if (person.role === role && !after.has(person.userId)) changes.add(person.userId);
+      }
+      if (changedAssignee && current.assigneeId) changes.add(current.assigneeId);
+      if (reporterId !== current.reporterId) { changes.add(reporterId); changes.add(current.reporterId); }
+      await this.notifications.record(tx, [...changes].map(userId => ({ companyId: liveActor.companyId,
+        userId, actorId: liveActor.sub, objectId: id, type: 'TASK_PARTICIPANTS',
+        eventKey: `task:participants:${id}:${updated.updatedAt.toISOString()}`, title: 'Изменён состав задачи',
+        message: 'Изменилось участие в задаче.', link: '/tasks/' + id,
+      })));
       return { updated, assigned: changedAssignee ? assigneeId : null };
     });
     await this.notifyAssignment(actor, result.updated, result.assigned);
@@ -671,11 +705,12 @@ export class TasksService {
   }
 
   private async notifyAssignment(
-    actor: AuthPayload, task: { id: string; title: string }, userId?: string | null,
+    actor: AuthPayload, task: { id: string; title: string; updatedAt: Date }, userId?: string | null,
   ) {
     if (!userId || userId === actor.sub) return;
     await this.notifications.createNotification({
-      companyId: actor.companyId, userId, type: 'TASK_ASSIGNED', title: 'Новая задача',
+      companyId: actor.companyId, userId, type: 'TASK_ASSIGNED', title: 'Новая задача', actorId: actor.sub, objectId: task.id,
+      eventKey: `task:assignment:${task.id}:${task.updatedAt.toISOString()}`,
       message: 'Вас назначили исполнителем задачи: ' + task.title, link: '/tasks/' + task.id,
     });
   }
@@ -742,10 +777,10 @@ export class TasksService {
     await Promise.all(recipients.map((recipient) => this.notifications.createNotification({
       companyId: actor.companyId,
       userId: recipient.userId,
-      type: 'TASK_COMMENT',
+      type: 'TASK_COMMENT', actorId: actor.sub, objectId: id, eventKey: 'task:comment:' + saved.id,
       title: 'Новый комментарий к задаче',
       message: 'Участник добавил комментарий к задаче.',
-      link: recipient.role === 'contractor' ? '/tasks/assigned' : '/tasks/' + id,
+      link: recipient.role === 'contractor' ? '/tasks/assigned?task=' + id : '/tasks/' + id,
     })));
     return {
       id: saved.id,

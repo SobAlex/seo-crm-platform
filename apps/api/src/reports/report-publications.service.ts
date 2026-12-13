@@ -1,17 +1,18 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, type ReportPublicationResponse } from '@prisma/client';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { isEmail } from 'class-validator';
 import { centralOrigin, digest, internalBffSecret, tokenPattern } from '../auth/auth-config';
-import { assertCanWithContext } from '../access';
+import { assertCanWithContext, scopeFor } from '../access';
 import type { AuthPayload } from '../auth/auth.types';
 import { currentActor, lockCompany } from '../auth/membership-policy';
 import { primaryContactEmail } from '../clients/primary-contact';
 import { MailService, type MailResult } from '../mail/mail.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { reportWhere } from '../object-access';
 import { PrismaService } from '../prisma/prisma.service';
 import { responsibleMember } from '../projects/team';
-import type { SendReportDto } from './dto';
+import type { RespondReportDto, SendReportDto } from './dto';
 import { publicReportDocument, REPORT_METRIC_LABELS, type ReportDocument, type ReportMetric } from './report-document';
 import { renderReportPdf } from './report-pdf';
 import { monthLabel, readSnapshot } from './reports.service';
@@ -39,13 +40,17 @@ function document(value: Prisma.JsonValue): ReportDocument {
 
 const deliverySelect = { id: true, recipient: true, channel: true, status: true, actorId: true, queuedAt: true,
   startedAt: true, resolvedAt: true, failureCode: true } satisfies Prisma.ReportDeliveryAttemptSelect;
+const responseSelect = { status: true, comment: true, respondedAt: true } as const;
+const responseFields = (response: Pick<ReportPublicationResponse, keyof typeof responseSelect> | null) => ({
+  clientResponse: response?.status ?? null, clientResponseComment: response?.comment ?? null, clientRespondedAt: response?.respondedAt ?? null,
+});
 
 @Injectable()
 export class ReportPublicationsService implements OnModuleInit, OnModuleDestroy {
   private timer: NodeJS.Timeout | undefined;
   private draining: Promise<void> | undefined;
 
-  constructor(private readonly prisma: PrismaService, private readonly mail: MailService) {}
+  constructor(private readonly prisma: PrismaService, private readonly mail: MailService, private readonly notifications: NotificationsService) {}
 
   onModuleInit() {
     this.timer = setInterval(() => this.wake(), 2000);
@@ -67,13 +72,15 @@ export class ReportPublicationsService implements OnModuleInit, OnModuleDestroy 
       select: { id: true, status: true, project: { select: { client: { select: { contacts: CONTACTS } } } },
         publications: { orderBy: { version: 'desc' }, select: {
           id: true, version: true, publisherId: true, publishedAt: true, pdfRef: true,
+          response: { select: responseSelect },
           links: { select: { id: true, expiresAt: true, revokedAt: true, createdAt: true }, orderBy: { createdAt: 'desc' } },
           deliveries: { select: deliverySelect, orderBy: { queuedAt: 'desc' } },
         } },
       },
     });
     if (!report) throw new NotFoundException('Отчёт не найден');
-    return { publications: report.publications, contacts: report.project.client?.contacts ?? [] };
+    return { publications: report.publications.map(({ response, ...version }) => ({ ...version, ...responseFields(response) })),
+      contacts: report.project.client?.contacts ?? [] };
   }
 
   async publish(actor: AuthPayload, reportId: string) {
@@ -190,12 +197,12 @@ export class ReportPublicationsService implements OnModuleInit, OnModuleDestroy 
 
   async portalList(actor: AuthPayload) {
     const rows = await this.prisma.reportPublication.findMany({ where: this.portalWhere(actor),
-      orderBy: [{ publishedAt: 'desc' }, { id: 'asc' }], select: { id: true, content: true, pdfRef: true },
+      orderBy: [{ publishedAt: 'desc' }, { id: 'asc' }], select: { id: true, content: true, pdfRef: true, response: { select: responseSelect } },
     });
     return rows.flatMap((row) => {
       if (!row.content || Array.isArray(row.content) || typeof row.content !== 'object' || row.content.kind !== 'report-v1') return [];
       const report = document(row.content);
-      return [{ id: row.id, ...publicReportDocument(report), pdfAvailable: Boolean(row.pdfRef) }];
+      return [{ id: row.id, ...publicReportDocument(report), ...responseFields(row.response), pdfAvailable: Boolean(row.pdfRef) }];
     });
   }
 
@@ -204,6 +211,53 @@ export class ReportPublicationsService implements OnModuleInit, OnModuleDestroy 
       publication: this.portalWhere(actor) }, select: { bytes: true } });
     if (!row) throw new NotFoundException('Версия отчёта не найдена');
     return Buffer.from(row.bytes);
+  }
+
+  async respond(actor: AuthPayload, publicationId: string, dto: RespondReportDto) {
+    const comment = dto.comment?.trim() || null;
+    if (dto.status === 'REJECTED' && !comment) throw new BadRequestException('Укажите причину отклонения');
+    return this.prisma.$transaction(async tx => {
+      const live = await this.lockActor(tx, actor);
+      const row = await tx.reportPublication.findFirst({ where: { ...this.portalWhere(live), id: publicationId },
+        select: { response: { select: responseSelect }, version: true, publisherId: true,
+          deliveries: { where: { status: { in: ['ACCEPTED', 'DELIVERED'] }, actorId: { not: null } },
+            orderBy: [{ queuedAt: 'desc' }, { id: 'desc' }], select: { actorId: true } },
+          report: { select: { id: true, projectId: true, title: true, authorId: true } },
+        },
+      });
+      if (!row) throw new NotFoundException('Версия отчёта не найдена');
+      if (row.response) {
+        if (row.response.status !== dto.status || row.response.comment !== comment) {
+          throw new ConflictException('Ответ на эту версию уже записан');
+        }
+        return responseFields(row.response);
+      }
+      const saved = await tx.reportPublicationResponse.create({
+        data: { publicationId, status: dto.status, comment, respondedById: live.sub },
+        select: responseSelect,
+      });
+      const candidates = [...new Set([...row.deliveries.map(delivery => delivery.actorId), row.report.authorId, row.publisherId]
+        .filter((id): id is string => Boolean(id)))];
+      const staff = candidates.length ? await tx.companyMember.findMany({
+        where: { companyId: live.companyId, userId: { in: candidates }, isActive: true, blockedAt: null, user: { blockedAt: null } },
+        select: { userId: true, role: true, projectMemberMembershipRefs: { where: { projectId: row.report.projectId }, select: { id: true } } },
+      }) : [];
+      const recipient = candidates.find(id => staff.some(member => {
+        if (member.userId !== id) return false;
+        const scope = scopeFor({ ...live, role: member.role }, 'report.view');
+        return scope === 'workspace' || scope === 'member' && member.projectMemberMembershipRefs.length > 0;
+      }));
+      const title = dto.status === 'APPROVED' ? 'Клиент согласовал отчёт' : 'Клиент отклонил отчёт';
+      await tx.activityLog.create({ data: { companyId: live.companyId, projectId: row.report.projectId, actorId: live.sub,
+        entity: 'ReportPublication', entityId: publicationId, action: 'report.client.responded', summary: title,
+        metadata: { reportId: row.report.id, version: row.version, status: dto.status },
+      } });
+      if (recipient) await this.notifications.record(tx, [{ companyId: live.companyId, userId: recipient,
+        type: 'REPORT_READY', title, message: `${row.report.title} · версия ${row.version}`, link: '/reports/' + row.report.id,
+        eventKey: 'report:client:' + publicationId, objectId: row.report.id, actorId: live.sub,
+      }]);
+      return responseFields(saved);
+    });
   }
 
   private portalWhere(actor: AuthPayload): Prisma.ReportPublicationWhereInput {

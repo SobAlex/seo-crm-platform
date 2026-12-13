@@ -149,6 +149,7 @@ export class FilesController {
         return Boolean(await this.prisma.chatMessage.findFirst({
           where: {
             roomId: file.scopeId,
+            deletedAt: null,
             attachments: match,
             room: { companyId: actor.companyId, members: { some: { userId: actor.sub } } },
           },

@@ -36,6 +36,16 @@ function expenseDto(expense: ProjectExpense) {
 export class BudgetService {
   constructor(private readonly prisma: PrismaService) {}
 
+  async readSummaries(actor: AuthPayload, projectIds: string[], month: string) {
+    const summaries = new Map<string, Awaited<ReturnType<BudgetService['read']>>>();
+    for (let index = 0; index < projectIds.length; index += 8) {
+      await Promise.all(projectIds.slice(index, index + 8).map(async id => {
+        summaries.set(id, await this.read(actor, id, month, undefined, true));
+      }));
+    }
+    return summaries;
+  }
+
   async read(actor: AuthPayload, rawId: string, rawMonth?: string, taskId?: string, summaryOnly = false) {
     const now = monthKey(new Date());
     const month = rawMonth ?? now;

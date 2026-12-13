@@ -1,3 +1,4 @@
+import { NotificationsService } from '../notifications/notifications.service';
 import { BadRequestException, ConflictException, Injectable, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { BriefStatus, Prisma, type ClientBrief } from '@prisma/client';
 import { isEmail } from 'class-validator';
@@ -29,7 +30,7 @@ export class BriefsService implements OnModuleInit, OnModuleDestroy {
   private timer: NodeJS.Timeout | undefined;
   private running: Promise<void> | undefined;
 
-  constructor(private readonly prisma: PrismaService, private readonly mail: MailService) {}
+  constructor(private readonly prisma: PrismaService, private readonly mail: MailService, private readonly notifications: NotificationsService) {}
 
   onModuleInit() {
     this.timer = setInterval(() => this.wake(), 2000);
@@ -120,6 +121,15 @@ export class BriefsService implements OnModuleInit, OnModuleDestroy {
           completedAt: new Date(),
         },
       });
+      const owner = await tx.briefDeliveryAttempt.findFirst({ where: { briefId: brief.id, actorId: { not: null } },
+        orderBy: [{ queuedAt: 'desc' }, { id: 'desc' }], select: { actorId: true },
+      }) ?? await tx.activityLog.findFirst({ where: { entity: 'ClientBrief', entityId: brief.id, action: 'brief.link.issued' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { actorId: true },
+      });
+      if (owner?.actorId) await this.notifications.record(tx, [{ companyId: current.client.companyId, userId: owner.actorId,
+        type: 'BRIEF_COMPLETED', eventKey: 'brief:completed:' + brief.id, objectId: brief.id,
+        title: 'Клиент заполнил бриф', message: 'Ответы сохранены в рабочей анкете.', link: '/brief/' + brief.id,
+      }]);
     });
 
     const refreshed = await this.findByTokenOrFail(publicToken);

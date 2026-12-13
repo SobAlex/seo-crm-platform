@@ -27,7 +27,12 @@ const detailError = ref('')
 const detailPending = ref(false)
 const saving = ref(false)
 const notify = useNotify()
+const route = useRoute()
 let detailRequest = 0
+
+watch(() => route.query.task, value => {
+  if (typeof value === 'string' && value) void openTask(value)
+}, { immediate: true })
 
 async function openTask(id: string) {
   const request = ++detailRequest
@@ -88,6 +93,10 @@ const labels: Record<string, string> = {
 
 <template>
   <PageRegistry title="Назначенные задачи">
+    <details class="mb-4 rounded-2xl bg-white p-4 shadow-card">
+      <summary class="cursor-pointer font-semibold">Мой рабочий обзор</summary>
+      <WorkDashboard class="mt-4" external />
+    </details>
     <p v-if="pending" role="status" class="text-sm text-zinc-500">Загружаем задачи…</p>
     <div v-else-if="error" class="space-y-2">
       <p role="alert" class="text-sm text-red-700">Не удалось загрузить задачи.</p>

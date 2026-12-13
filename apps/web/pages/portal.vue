@@ -21,6 +21,8 @@ const { data: portal, pending, error, refresh, clear } = useAsyncData('client-po
 type Metric = { plan: number | null; fact: number | null }
 interface PublishedReport {
   id: string; title: string; monthLabel: string; version: number; summaryText: string | null; pdfAvailable: boolean
+  clientResponse: 'APPROVED' | 'REJECTED' | null
+  clientResponseComment: string | null
   project: { name: string }
   snapshot: { metrics: Partial<Record<'traffic' | 'leads' | 'top10', Metric>>; tasks: { title: string; reportNote: string | null }[] }
 }
@@ -40,16 +42,17 @@ const metricNames = { traffic: 'Трафик', leads: 'Лиды', top10: 'Зап
 const approvalLabels: Record<string, string> = { PENDING: 'Ожидает ответа', APPROVED: 'Принято', REJECTED: 'Отклонено', REVOKED: 'Отозвано' }
 function expired(dueDate: string | null) { return Boolean(dueDate && new Date(dueDate).getTime() <= Date.now()) }
 function printMetric(value: number | null) { return value?.toLocaleString('ru-RU') ?? '—' }
-async function respond(id: string, status: 'APPROVED' | 'REJECTED') {
+async function respond(id: string, status: 'APPROVED' | 'REJECTED', kind: 'approvals' | 'publications' = 'approvals') {
   if (responding.value) return
   responding.value = id
+  const reload = kind === 'publications' ? refreshPublications : refreshApprovals
   try {
-    await crmFetch(`/api/portal/approvals/${id}/respond`, { method: 'POST', body: { status, comment: comments[id] || undefined } })
+    await crmFetch(`/api/portal/${kind}/${id}/respond`, { method: 'POST', body: { status, comment: comments[id] || undefined } })
     delete comments[id]
-    await refreshApprovals()
+    await reload()
     notify('Ответ сохранён', 'success')
   } catch (error) {
-    await refreshApprovals()
+    await reload()
     notify(apiErrorMessage(error), 'error')
   } finally {
     responding.value = ''
@@ -134,6 +137,18 @@ function refreshPortal() {
             </template>
           </dl>
           <UButton v-if="publication.pdfAvailable" color="white" :to="`/api/portal/publications/${publication.id}/pdf`" external>Скачать PDF</UButton>
+          <div v-if="publication.clientResponse" class="space-y-1 text-sm">
+            <p class="font-medium">{{ approvalLabels[publication.clientResponse] }}</p>
+            <p v-if="publication.clientResponseComment" class="whitespace-pre-wrap break-words">{{ publication.clientResponseComment }}</p>
+          </div>
+          <div v-else class="space-y-2">
+            <UiField label="Комментарий к отчёту"><UTextarea v-model="comments[publication.id]" maxlength="4000" /></UiField>
+            <div class="flex flex-wrap gap-2">
+              <UButton :disabled="Boolean(responding)" @click="respond(publication.id, 'APPROVED', 'publications')">Согласовать отчёт</UButton>
+              <UButton color="white" :disabled="Boolean(responding) || !comments[publication.id]?.trim()"
+                @click="respond(publication.id, 'REJECTED', 'publications')">Отклонить отчёт</UButton>
+            </div>
+          </div>
         </details>
       </section>
       <section v-if="portal.briefs.length" class="space-y-3">

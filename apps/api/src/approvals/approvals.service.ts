@@ -1,3 +1,4 @@
+import { NotificationsService } from '../notifications/notifications.service';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, type ClientApproval, type TaskLifecycleStatus } from '@prisma/client';
 import { assertCan, assertCanWithContext } from '../access';
@@ -23,7 +24,7 @@ function present(row: ClientApproval) {
 
 @Injectable()
 export class ApprovalsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly notifications: NotificationsService) {}
 
   async list(actor: AuthPayload, rawProject: string, taskId?: string) {
     const project = await this.project(this.prisma, actor, rawProject);
@@ -93,6 +94,11 @@ export class ApprovalsService {
       if (row.readyAt && row.readyById === live.sub) return present(row);
       const saved = await tx.clientApproval.update({ where: { id }, data: { readyAt: new Date(), readyById: live.sub } });
       await this.log(tx, live, row, 'approval.ready', 'Постановщик подтвердил готовность материалов');
+      const managers = await tx.projectMember.findMany({ where: { companyId: live.companyId, projectId: project.id, projectRole: 'PM' }, select: { userId: true } });
+      await this.notifications.record(tx, managers.map(({ userId }) => ({ companyId: live.companyId, userId, actorId: live.sub,
+        type: 'CLIENT_APPROVAL', objectId: row.id, eventKey: `approval:ready:${row.id}:${saved.readyAt?.toISOString()}`,
+        title: 'Материалы готовы к отправке', message: row.title, link: '/tasks/' + row.taskId,
+      })));
       return present(saved);
     });
   }
@@ -123,9 +129,10 @@ export class ApprovalsService {
       const sent = await tx.clientApproval.update({ where: { id }, data: { clientId: client.id, recipientUserId: client.portalUserId,
         requestedById: live.sub, status: 'PENDING', sentAt: new Date() } });
       await this.log(tx, live, row, 'approval.sent', 'Согласование отправлено клиенту');
-      await tx.notification.create({ data: { companyId: live.companyId, userId: client.portalUserId, type: 'CLIENT_APPROVAL',
+      await this.notifications.record(tx, [{ companyId: live.companyId, userId: client.portalUserId, type: 'CLIENT_APPROVAL',
+        objectId: row.id, eventKey: 'approval:sent:' + row.id, actorId: live.sub,
         title: 'Новое согласование', message: row.title, link: '/portal',
-      } });
+      }]);
       return present(sent);
     });
   }
@@ -168,10 +175,10 @@ export class ApprovalsService {
       const ids = [row.requestedById, task?.reporterId].filter((value): value is string => Boolean(value));
       const notify = await tx.companyMember.findMany({ where: { companyId: live.companyId, userId: { in: ids }, isActive: true,
         blockedAt: null, role: { notIn: ['client', 'contractor'] } }, select: { userId: true } });
-      if (notify.length) await tx.notification.createMany({ data: notify.map(({ userId }) => ({ companyId: live.companyId,
-        userId, type: 'CLIENT_APPROVAL', title: dto.status === 'APPROVED' ? 'Клиент принял материалы' : 'Клиент отклонил материалы',
+      await this.notifications.record(tx, notify.map(({ userId }) => ({ companyId: live.companyId,
+        userId, type: 'CLIENT_APPROVAL', objectId: row.id, eventKey: 'approval:responded:' + row.id, actorId: live.sub, title: dto.status === 'APPROVED' ? 'Клиент принял материалы' : 'Клиент отклонил материалы',
         message: row.title, link: row.taskId ? sameTask(row.taskId) : '/projects/' + row.projectId,
-      })) });
+      })));
       return present(updated);
     });
   }

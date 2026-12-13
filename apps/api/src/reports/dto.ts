@@ -1,6 +1,6 @@
-import { ReportStatus } from '@prisma/client';
+import { ReportClientResponse, ReportStatus } from '@prisma/client';
 import { Transform } from 'class-transformer';
-import { IsArray, IsEmail, IsEnum, IsIn, IsOptional, IsString, IsUUID, Matches, MaxLength, MinLength } from 'class-validator';
+import { IsArray, IsEmail, IsEnum, IsIn, IsISO8601, IsOptional, IsString, IsUUID, Matches, MaxLength, MinLength } from 'class-validator';
 
 export class GenerateReportDto {
   @IsString()
@@ -17,6 +17,11 @@ export class GenerateReportDto {
 }
 
 export class UpdateReportDto {
+  @IsOptional()
+  @IsISO8601({ strict: true, strictSeparator: true })
+  @Matches(/(?:Z|[+-]\d{2}:\d{2})$/i)
+  dueAt?: string | null;
+
   @IsOptional()
   @IsString()
   @MinLength(1)
@@ -57,4 +62,14 @@ export class SendReportDto {
   @Transform(({ value }) => (typeof value === 'string' && value.trim() === '' ? undefined : value))
   @IsEmail({}, { message: 'Укажите корректный email' })
   email?: string;
+}
+
+export class RespondReportDto {
+  @IsEnum(ReportClientResponse)
+  status!: ReportClientResponse;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  comment?: string;
 }

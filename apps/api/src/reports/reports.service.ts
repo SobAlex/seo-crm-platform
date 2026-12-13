@@ -176,7 +176,7 @@ export class ReportsService {
       return report;
     });
 
-    await this.notifyReportReady(actor.companyId, saved.projectId, saved.title);
+    await this.notifyReportReady(actor, saved.projectId, saved.id, saved.title);
     return this.present(saved.id);
   }
 
@@ -275,6 +275,7 @@ export class ReportsService {
       publicToken: !report.authorId && report.sentAt ? report.publicToken : null,
       summaryText: report.summaryText ?? '',
       sentAt: report.sentAt,
+      dueAt: report.dueAt,
       approvedAt: report.approvedAt,
       sentToEmail: report.sentToEmail,
       snapshot: readSnapshot(report.snapshot, report.month),
@@ -294,7 +295,7 @@ export class ReportsService {
   async updateReport(
     actor: AuthPayload,
     reportId: string,
-    dto: { title?: string; summaryText?: string; taskIds?: string[] },
+    dto: { title?: string; summaryText?: string; taskIds?: string[]; dueAt?: string | null },
   ) {
     await this.prisma.$transaction(async (tx) => {
       await lockCompany(tx, actor.companyId);
@@ -330,6 +331,7 @@ export class ReportsService {
         where: { id: report.id, status: { in: EDITABLE_STATUSES }, archivedAt: null, trashedAt: null },
         data: {
           ...(dto.title?.trim() ? { title: dto.title.trim() } : {}),
+          ...(dto.dueAt !== undefined ? { dueAt: dto.dueAt === null ? null : new Date(dto.dueAt) } : {}),
           ...(dto.summaryText !== undefined ? { summaryText: dto.summaryText.trim() || null } : {}),
           ...(dto.taskIds ? { snapshot: snapshot as unknown as Prisma.InputJsonValue } : {}),
         },
@@ -432,7 +434,8 @@ export class ReportsService {
     };
   }
 
-  private async notifyReportReady(companyId: string, projectId: string, title: string) {
+  private async notifyReportReady(actor: AuthPayload, projectId: string, reportId: string, title: string) {
+    const companyId = actor.companyId;
     const [owner, pm] = await Promise.all([
       this.prisma.companyMember.findFirst({
         where: { companyId, role: 'owner', isActive: true },
@@ -451,7 +454,7 @@ export class ReportsService {
       type: NotificationType.REPORT_READY,
       title: 'Отчёт готов',
       message: `Месячный отчёт «${title}» сформирован и готов к отправке.`,
-      link: '/reports',
+      objectId: reportId, actorId: actor.sub, eventKey: 'report:ready:' + reportId, link: '/reports/' + reportId,
     });
   }
 

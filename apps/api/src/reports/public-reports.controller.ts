@@ -1,7 +1,8 @@
-import { Controller, Get, Header, Param, ParseUUIDPipe, Req, StreamableFile, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Header, Param, ParseUUIDPipe, Post, Req, StreamableFile, UseGuards } from '@nestjs/common';
 import { AllowExternalRoles, type TenantRequest, WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
 import { ReportPublicationsService } from './report-publications.service';
 import { ReportsService } from './reports.service';
+import { RespondReportDto } from './dto';
 
 @Controller('api/public/reports')
 export class PublicReportsController {
@@ -34,6 +35,11 @@ export class PortalReportsController {
   @Get()
   list(@Req() req: TenantRequest) {
     return this.publications.portalList(req.user);
+  }
+
+  @Post(':publicationId/respond')
+  respond(@Req() req: TenantRequest, @Param('publicationId', new ParseUUIDPipe()) publicationId: string, @Body() dto: RespondReportDto) {
+    return this.publications.respond(req.user, publicationId, dto);
   }
 
   @Get(':publicationId/pdf')

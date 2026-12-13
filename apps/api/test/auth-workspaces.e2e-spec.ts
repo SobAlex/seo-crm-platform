@@ -8,6 +8,7 @@ import { AppModule } from '../src/app.module';
 import { challengeFor, digest, workspaceHost } from '../src/auth/auth-config';
 import { requestValidation } from '../src/auth/input-validation';
 import { MailService, type InviteMail } from '../src/mail/mail.service';
+import { WorkRemindersService } from '../src/notifications/work-reminders.service';
 import { PrismaService } from '../src/prisma/prisma.service';
 
 jest.setTimeout(30_000);
@@ -545,6 +546,13 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
       data: { taskId: task.id, userId: tenant.userId, hours: 4, comment: 'Внутреннее обсуждение', loggedAt: new Date() },
     });
     const path = '/api/tasks/assigned/' + task.id;
+    const { body: hidden } = await call('post', '/api/tasks', tenant.workspace, tenant.host)
+      .send({ projectId: project.id, title: 'Другая внутренняя задача' }).expect(201);
+    await call('get', '/api/dashboard?scope=all', session, tenant.host).expect(200).expect(({ body }) => {
+      expect(body.widgets.find((widget: { key: string }) => widget.key === 'myTasks').items[0].id).toBe(task.id);
+      expect(JSON.stringify(body)).not.toContain(hidden.id);
+      expect(body.catalog.map((item: { key: string }) => item.key)).not.toContain('budget');
+    });
     const { body: detail } = await call('get', path, session, tenant.host).expect(200);
     expect(detail).toEqual({
       id: task.id,
@@ -560,6 +568,8 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
     await call('get', '/api/tasks/' + task.id, session, tenant.host).expect(403);
     await call('put', '/api/tasks/' + task.id, tenant.workspace, tenant.host).send({ assigneeId: null }).expect(200);
     await call('get', path, session, tenant.host).expect(404);
+    await call('get', '/api/dashboard', session, tenant.host).expect(200)
+      .expect(({ body }) => expect(JSON.stringify(body)).not.toContain(task.id));
     expect(await prisma.taskTimeLog.count({ where: { taskId: task.id } })).toBe(2);
   });
 
@@ -870,6 +880,20 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
     const staff = (verb: 'get' | 'post' | 'patch' | 'put' | 'delete', path: string) => call(verb, path, tenant.workspace, tenant.host);
     const portal = (verb: 'get' | 'post', path: string, session = actual) => call(verb, path, session, tenant.host);
     const { body: project } = await staff('post', '/api/projects').send({ name: 'Проект клиента', clientId: client.id }).expect(201);
+    const { body: report } = await staff('post', '/api/reports/generate').send({ projectId: project.id, month: '2026-12' }).expect(201);
+    const reportPath = '/api/reports/' + report.id;
+    await staff('put', reportPath + '/status').send({ status: 'ON_REVIEW' }).expect(200);
+    const { body: publication } = await staff('post', reportPath + '/publications').expect(201);
+    const reply = (session: string, status: string, comment?: string) =>
+      portal('post', '/api/portal/publications/' + publication.id + '/respond', session).send({ status, comment });
+    await reply(outsider, 'APPROVED').expect(404);
+    await reply(actual, 'REJECTED').expect(400);
+    await reply(actual, 'REJECTED', 'Уточните метрики').expect(201);
+    await reply(actual, 'REJECTED', 'Уточните метрики').expect(201);
+    await reply(actual, 'APPROVED').expect(409);
+    await portal('get', '/api/portal/publications').expect(200)
+      .expect(({ body }) => expect(body[0]).toMatchObject({ id: publication.id, clientResponse: 'REJECTED' }));
+    expect(await prisma.notification.count({ where: { companyId: tenant.id, userId: tenant.userId, eventKey: 'report:client:' + publication.id } })).toBe(1);
     const { body: task } = await staff('post', '/api/tasks').send({ projectId: project.id, title: 'Результат', assigneeId: tenant.userId }).expect(201);
     for (const action of ['start', 'submit']) await staff('post', '/api/tasks/' + task.id + '/transition').send({ action }).expect(201);
     const { body: upload } = await staff('post', '/api/files/upload').attach('file', Buffer.from('Клиентский материал'), 'material.txt').expect(201);
@@ -973,6 +997,96 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
     await api('get', '/api/auth/me').expect(401);
     expect((await prisma.workspaceSlug.findUniqueOrThrow({ where: { slug: tenant.slug } })).companyId).toBe(tenant.id);
     expect(await prisma.taskTimeLog.count({ where: { taskId: task.id } })).toBe(1);
+  });
+
+  it('keeps concurrent chats unique and removes message text, previews, notifications and attachment access', async () => {
+    const tenant = await register('chat-operations');
+    const address = email('chat-peer');
+    await invite(tenant, address, 'seo_specialist').expect(201);
+    const { body: joined } = await accept(mailbox.get(address)!).expect(201);
+    const session = await enter(joined.sessionToken, tenant.host);
+    const { body: peer } = await call('get', '/api/auth/me', session, tenant.host).expect(200);
+    const open = (token: string, targetUserId: string) =>
+      call('post', '/api/chat/rooms/direct', token, tenant.host).send({ targetUserId }).expect(201);
+    const [left, right] = await Promise.all([open(tenant.workspace, peer.id), open(session, tenant.userId)]);
+    expect(left.body.id).toBe(right.body.id);
+    const path = '/api/chat/rooms/' + left.body.id + '/messages';
+    const { body: file } = await call('post', '/api/files/upload', tenant.workspace, tenant.host)
+      .attach('file', Buffer.from('private chat attachment'), 'chat-attachment.txt').expect(201);
+    const requestId = randomUUID();
+    const text = 'Внутреннее сообщение для удаления';
+    const send = () => call('post', path, tenant.workspace, tenant.host).send({ text, requestId, attachments: [{ url: file.url, name: 'chat-attachment.txt' }] }).expect(201);
+    const [first, retry] = await Promise.all([send(), send()]);
+    expect(first.body.id).toBe(retry.body.id);
+    const target = path + '/' + first.body.id;
+    await call('get', '/api/chat/unread-count', session, tenant.host).expect(200).expect({ unreadCount: 1 });
+    await call('get', '/api/files/' + file.id, session, tenant.host).expect(200);
+    await call('delete', target, session, tenant.host).expect(403);
+    await call('delete', target, b.workspace, b.host).expect(404);
+    await call('delete', target, tenant.workspace, tenant.host).expect(200);
+    await call('delete', target, tenant.workspace, tenant.host).expect(200);
+    await call('get', '/api/chat/unread-count', session, tenant.host).expect(200).expect({ unreadCount: 0 });
+    await call('get', path, session, tenant.host).expect(200).expect(({ body }) => {
+      expect(body.messages).toHaveLength(1);
+      expect(body.messages[0]).toMatchObject({ text: 'Сообщение удалено', attachments: [] });
+      expect(body.room.lastMessage.preview).toBe('Сообщение удалено');
+      expect(JSON.stringify(body)).not.toContain(text);
+    });
+    await call('get', '/api/files/' + file.id, session, tenant.host).expect(404);
+    await call('get', '/api/notifications', session, tenant.host).expect(200).expect(({ body }) => expect(body.items).toEqual([]));
+    expect(await prisma.chatMessage.findUnique({ where: { id: first.body.id } })).toMatchObject({ text, deletedById: tenant.userId });
+  });
+
+  it('projects scheduled work and due reports into calendar and invalidates obsolete reminders', async () => {
+    const tenant = await register('work-calendar');
+    const staff = (method: Parameters<typeof call>[0], path: string) => call(method, path, tenant.workspace, tenant.host);
+    const now = new Date();
+    const before = new Date(now.getTime() - 3600000).toISOString();
+    const due = new Date(now.getTime() + 7200000).toISOString();
+    const next = new Date(now.getTime() + 10800000).toISOString();
+    const until = new Date(now.getTime() + 86400000).toISOString();
+    const { body: project } = await staff('post', '/api/projects').send({ name: 'Календарь работ' }).expect(201);
+    const { body: task } = await staff('post', '/api/tasks')
+      .send({ projectId: project.id, title: 'Работа по сроку', assigneeId: tenant.userId, deadline: due }).expect(201);
+    const { body: report } = await staff('post', '/api/reports/generate').send({ projectId: project.id, month: '2026-12' }).expect(201);
+    await staff('put', '/api/reports/' + report.id).send({ dueAt: '2026-12-13T15:30:00' }).expect(400);
+    await staff('put', '/api/reports/' + report.id).send({ dueAt: due }).expect(200);
+    const eventData = { title: 'Обсуждение работы', description: 'Повестка', kind: 'MEETING', startsAt: due, durationMin: 25,
+      remindAt: before, projectId: project.id };
+    const { body: event } = await staff('post', '/api/calendar/events').send(eventData).expect(201);
+    const query = '/api/calendar?from=' + encodeURIComponent(before) + '&to=' + encodeURIComponent(until);
+    await staff('get', query).expect(200).expect(({ body }) => {
+      expect(body.events).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: task.id, startsAt: due, kind: 'TASK' }),
+        expect.objectContaining({ id: report.id, startsAt: due, kind: 'REPORT' }),
+        expect.objectContaining({ id: event.id, startsAt: due, kind: 'MEETING', editable: true }),
+      ]));
+    });
+    await call('get', query + '&projectId=' + project.id, b.workspace, b.host).expect(404);
+    await call('put', '/api/calendar/events/' + event.id, b.workspace, b.host).send(eventData).expect(404);
+    const reminders = app.get(WorkRemindersService);
+    await Promise.all([reminders.run(now), reminders.run(now)]);
+    const oldEvent = `task:deadline:soon:${task.id}:${due}`;
+    expect(await prisma.notification.count({ where: { companyId: tenant.id, eventKey: oldEvent } })).toBe(1);
+    const old = await prisma.notification.findFirstOrThrow({ where: { companyId: tenant.id, eventKey: oldEvent } });
+    await staff('put', '/api/tasks/' + task.id).send({ deadline: next }).expect(200);
+    await staff('delete', '/api/calendar/events/' + event.id).expect(200);
+    await staff('get', query).expect(200).expect(({ body }) => {
+      expect(body.events.some((row: { id: string }) => row.id === event.id)).toBe(false);
+      expect(body.events.find((row: { id: string }) => row.id === task.id).startsAt).toBe(next);
+    });
+    await staff('put', '/api/notifications/' + old.id + '/read').expect(404);
+    await staff('put', '/api/notifications/settings').send({ disabled: ['deadlines'] }).expect(200);
+    await reminders.run(now);
+    expect(await prisma.notification.count({ where: { companyId: tenant.id, eventKey: `task:deadline:soon:${task.id}:${next}` } })).toBe(0);
+    const settings = { widgets: ['events', 'activeProjects'], month: '2026-12', projectId: project.id, scope: 'all' };
+    await staff('put', '/api/dashboard/settings').send(settings).expect(200);
+    await staff('get', '/api/dashboard').expect(200).expect(({ body }) => {
+      expect(body.widgets.map((widget: { key: string }) => widget.key)).toEqual(settings.widgets);
+      expect(body.settings.projectId).toBe(project.id);
+    });
+    await call('get', '/api/dashboard', b.workspace, b.host).expect(200)
+      .expect(({ body }) => expect(body.settings.projectId).toBe(''));
   });
 
   it('keeps the internal plan unlimited and session lifetimes independent', async () => {

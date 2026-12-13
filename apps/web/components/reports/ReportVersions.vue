@@ -8,6 +8,9 @@ interface Publication {
   version: number
   publishedAt: string
   pdfRef: string | null
+  clientResponse: 'APPROVED' | 'REJECTED' | null
+  clientResponseComment: string | null
+  clientRespondedAt: string | null
   links: { id: string; createdAt: string; revokedAt: string | null; expiresAt: string | null }[]
   deliveries: { id: string; recipient: string; channel: 'LINK' | 'PDF'; status: string; queuedAt: string; failureCode: string | null }[]
 }
@@ -75,6 +78,10 @@ async function revokeLink(version: Publication, linkId: string) {
     <p v-if="!releases.length" class="text-sm text-zinc-500">У отчёта пока нет опубликованных версий.</p>
     <details v-for="version in releases" :key="version.id" class="rounded-xl border border-zinc-200 p-3" :open="version === releases[0]">
       <summary class="cursor-pointer text-sm font-medium">Версия {{ version.version }} · {{ fmtDate(version.publishedAt) }}</summary>
+      <div v-if="version.clientResponse" class="mt-3 text-sm">
+        <p>{{ version.clientResponse === 'APPROVED' ? 'Клиент согласовал' : 'Клиент отклонил' }} · {{ fmtDate(version.clientRespondedAt) }}</p>
+        <p v-if="version.clientResponseComment" class="whitespace-pre-wrap break-words text-zinc-600">{{ version.clientResponseComment }}</p>
+      </div>
       <div class="mt-3 flex flex-wrap gap-2">
         <UButton v-if="version.pdfRef" color="white" :to="`${base}/${version.id}/pdf`" external>Скачать PDF</UButton>
         <UButton v-if="can('report.send')" color="white" @click="selected = version; sendOpen = true">Отправить по email</UButton>

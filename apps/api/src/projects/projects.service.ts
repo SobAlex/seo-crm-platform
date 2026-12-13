@@ -88,16 +88,17 @@ export class ProjectsService {
       },
       orderBy: { createdAt: 'desc' },
       include: {
-        client: { select: { name: true, hourlyRate: true } },
+        client: { select: { name: true } },
         members: { select: { userId: true } },
         _count: { select: { tasks: { where: taskViewWhere(actor) } } },
         monthlyMetrics: { where: { month: kpiMonth }, take: 1 },
         tasks: {
           where: taskViewWhere(actor),
-          select: { lifecycleStatus: true, planMonth: true, deadline: true, actualHours: true },
+          select: { lifecycleStatus: true, planMonth: true, deadline: true },
         },
       },
     });
+    const summaries = await this.budget.readSummaries(actor, rows.map(row => row.id), kpiMonth);
     return rows.map((row) => {
       const isMember = row.members.some((m) => m.userId === actor.sub);
       const showFee = can(role, 'finance.fee.view', { isMember });
@@ -105,13 +106,10 @@ export class ProjectsService {
       const monthTasks = row.tasks.filter((t) => (t.planMonth ?? toPlanMonth(t.deadline)) === kpiMonth);
       const worksDone = monthTasks.filter((t) => t.lifecycleStatus === TaskLifecycleStatus.DONE).length;
       const worksTotal = monthTasks.length;
-      const spentHours =
-        Math.round(monthTasks.reduce((sum, t) => sum + (Number(t.actualHours) || 0), 0) * 100) / 100;
-      const budget = money(row.monthlyBudget);
-      const rate = money(row.hourlyRate) ?? money(row.client?.hourlyRate ?? null);
-      const hoursLimit =
-        money(row.monthlyHoursLimit) ??
-        (budget != null && rate != null && rate > 0 ? Math.round(budget / rate) : null);
+      const summary = summaries.get(row.id)!;
+      const spentHours = Number(summary.spentHours);
+      const limit = summary.availableHours ?? summary.projectManualHoursLimit;
+      const hoursLimit = limit === null ? null : Number(limit);
 
       return {
         id: row.id,
@@ -157,10 +155,6 @@ export class ProjectsService {
       },
       select: {
         id: true,
-        monthlyBudget: true,
-        hourlyRate: true,
-        monthlyHoursLimit: true,
-        client: { select: { hourlyRate: true } },
       },
     });
 
@@ -182,7 +176,7 @@ export class ProjectsService {
       };
     }
 
-    const [kpiMetricRows, allMetricRows, tasks] = await Promise.all([
+    const [kpiMetricRows, allMetricRows, tasks, summaries] = await Promise.all([
       this.prisma.projectMonthlyMetric.findMany({
         where: { projectId: { in: projectIds }, month: kpiMonth },
       }),
@@ -192,8 +186,9 @@ export class ProjectsService {
       }),
       this.prisma.task.findMany({
         where: { ...taskViewWhere(actor), projectId: { in: projectIds } },
-        select: { lifecycleStatus: true, planMonth: true, deadline: true, actualHours: true },
+        select: { lifecycleStatus: true, planMonth: true, deadline: true },
       }),
+      this.budget.readSummaries(actor, projectIds, kpiMonth),
     ]);
 
     const sumNullable = (vals: (number | null | undefined)[]): number | null => {
@@ -216,18 +211,9 @@ export class ProjectsService {
     const monthTasks = tasks.filter((t) => (t.planMonth ?? toPlanMonth(t.deadline)) === kpiMonth);
     const worksDone = monthTasks.filter((t) => t.lifecycleStatus === TaskLifecycleStatus.DONE).length;
     const worksTotal = monthTasks.length;
-    const spentHours =
-      Math.round(monthTasks.reduce((sum, t) => sum + (Number(t.actualHours) || 0), 0) * 100) / 100;
-
-    let hoursLimitTotal = 0;
-    for (const p of activeProjects) {
-      const budget = money(p.monthlyBudget);
-      const rate = money(p.hourlyRate) ?? money(p.client?.hourlyRate ?? null);
-      const lim =
-        money(p.monthlyHoursLimit) ??
-        (budget != null && rate != null && rate > 0 ? Math.round(budget / rate) : 0);
-      hoursLimitTotal += lim;
-    }
+    const spentHours = Math.round([...summaries.values()].reduce((sum, row) => sum + Number(row.spentHours), 0) * 100) / 100;
+    const availableHours = [...summaries.values()].map(row => row.availableHours ?? row.projectManualHoursLimit);
+    const limit = sumNullable(availableHours.map(value => value === null ? null : Number(value)));
 
     const byMonth = new Map<string, typeof allMetricRows>();
     for (const row of allMetricRows) {
@@ -262,7 +248,7 @@ export class ProjectsService {
         leads: { actual: leadsActual, plan: leadsPlan },
         top10: { actual: top10Actual, plan: top10Plan },
         works: { done: worksDone, total: worksTotal },
-        hours: { spent: spentHours, limit: Math.round(hoursLimitTotal * 100) / 100 },
+        hours: { spent: spentHours, limit: limit === null ? null : Math.round(limit * 100) / 100 },
       },
       availableMonths,
       series,

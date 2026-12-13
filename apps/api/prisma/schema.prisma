@@ -128,6 +128,12 @@ enum NotificationType {
   TASK_COMMENT
   REPORT_READY
   CLIENT_APPROVAL
+  TASK_PARTICIPANTS
+  TASK_DEADLINE
+  TASK_REASSIGNMENT
+  BRIEF_COMPLETED
+  CHAT_MESSAGE
+  CALENDAR_REMINDER
 }
 
 enum ApprovalStatus {
@@ -1093,6 +1099,7 @@ model Report {
   sentAt      DateTime?
   sentToEmail String?
   approvedAt  DateTime?
+  dueAt       DateTime? @db.Timestamptz(3)
   createdAt   DateTime     @default(now())
   updatedAt   DateTime     @updatedAt
 
@@ -1133,6 +1140,10 @@ model Notification {
   title     String
   message   String
   link      String?
+  eventKey  String?
+  actorId   String?
+  category  String?
+  objectId  String?
   isRead    Boolean          @default(false)
   createdAt DateTime         @default(now())
 
@@ -1143,6 +1154,7 @@ model Notification {
   @@index([type])
   @@index([companyId, userId, isRead])
   @@index([userId, createdAt])
+  @@unique([companyId, userId, eventKey])
 }
 
 model ClientApproval {
@@ -1226,6 +1238,7 @@ model ChatRoom {
   id          String       @id @default(cuid())
   companyId   String
   type        ChatRoomType @default(DIRECT)
+  directKey   String?
   title       String?
   createdById String?
   createdAt   DateTime     @default(now())
@@ -1237,6 +1250,7 @@ model ChatRoom {
   messages  ChatMessage[]
 
   @@index([companyId, updatedAt])
+  @@unique([companyId, directKey])
 }
 
 model ChatMember {
@@ -1257,6 +1271,9 @@ model ChatMessage {
   id          String   @id @default(cuid())
   roomId      String
   senderId    String?
+  requestId   String? @db.Uuid
+  deletedAt   DateTime?
+  deletedById String?
   text        String   @db.Text
   attachments Json?
   createdAt   DateTime @default(now())
@@ -1266,6 +1283,7 @@ model ChatMessage {
 
   @@index([roomId, createdAt])
   @@index([senderId])
+  @@unique([roomId, senderId, requestId])
 }
 
 enum TaskParticipantRole {
@@ -1345,6 +1363,11 @@ enum ReportDeliveryChannel {
   PDF
 }
 
+enum ReportClientResponse {
+  APPROVED
+  REJECTED
+}
+
 model ReportPublication {
   id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   reportId    String
@@ -1359,9 +1382,19 @@ model ReportPublication {
   links      ReportPublicationLink[]
   deliveries ReportDeliveryAttempt[]
   pdf ReportPublicationPdf?
+  response ReportPublicationResponse?
   audienceClient Client? @relation(fields: [audienceClientId], references: [id], onDelete: Restrict)
 
   @@unique([reportId, version])
+}
+
+model ReportPublicationResponse {
+  publicationId String @id @db.Uuid
+  status ReportClientResponse
+  comment String?
+  respondedAt DateTime @default(now()) @db.Timestamptz(3)
+  respondedById String
+  publication ReportPublication @relation(fields: [publicationId], references: [id], onDelete: Restrict)
 }
 
 model ReportPublicationPdf {
@@ -1444,6 +1477,8 @@ model CalendarEvent {
   durationMin Int
   remindAt    DateTime?         @db.Timestamptz(3)
   createdAt   DateTime          @default(now())
+  createdById String?
+  canceledAt  DateTime? @db.Timestamptz(3)
 
   company      Company               @relation(fields: [companyId], references: [id], onDelete: Restrict)
   project      Project?              @relation(fields: [companyId, projectId], references: [companyId, id], onDelete: Restrict, onUpdate: NoAction)

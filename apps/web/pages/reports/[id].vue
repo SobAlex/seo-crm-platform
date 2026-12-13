@@ -3,6 +3,7 @@
 // клиент (?view=client, ?print=1 или роль client) — чистый документ без сайдбара, готовый к печати в PDF.
 import ReportVersions from '~/components/reports/ReportVersions.vue'
 import { renderSafeMessageHtml } from '~/types/task'
+import { localDateTime } from '~/types/calendar'
 
 definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist'] })
 
@@ -29,6 +30,7 @@ interface ApiReportDetail {
   publicToken: string | null
   summaryText: string
   sentAt: string | null
+  dueAt: string | null
   approvedAt: string | null
   sentToEmail: string | null
   snapshot: {
@@ -45,6 +47,7 @@ const loaded = ref(false)
 const saving = ref(false)
 const editTitle = ref('')
 const editSummary = ref('')
+const editDueAt = ref('')
 const selectedTaskIds = ref<string[]>([])
 const publishing = ref(false)
 const editing = computed(() => Boolean(report.value && ['DRAFT', 'ON_REVIEW'].includes(report.value.status) && can('report.draft')))
@@ -120,6 +123,7 @@ async function loadReport() {
     report.value = data
     editTitle.value = data.title
     editSummary.value = data.summaryText || ''
+    editDueAt.value = data.dueAt ? localDateTime(data.dueAt) : ''
     selectedTaskIds.value = [...data.includedTaskIds]
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
@@ -140,6 +144,7 @@ async function saveReport() {
       body: {
         title: editTitle.value.trim() || report.value.title,
         summaryText: editSummary.value,
+        dueAt: editDueAt.value ? new Date(editDueAt.value).toISOString() : null,
         taskIds: selectedTaskIds.value
       }
     })
@@ -279,6 +284,7 @@ const TIP_COMPOSE = 'Составлять отчёты может сотрудн
       <section class="bg-white rounded-2xl shadow-card p-4 lg:p-6 space-y-4">
         <h3 class="text-sm font-semibold tracking-tight">Редактирование отчёта</h3>
         <UiField label="Заголовок отчёта"><UInput v-model="editTitle" :disabled="!editing" /></UiField>
+        <UiField label="Срок сдачи"><UInput v-model="editDueAt" type="datetime-local" :disabled="!editing" /></UiField>
         <UiField label="Итоговый комментарий для клиента">
           <UTextarea v-model="editSummary" :disabled="!editing" :rows="3" resize placeholder="Резюме результатов месяца и планы на следующий период..." />
         </UiField>
