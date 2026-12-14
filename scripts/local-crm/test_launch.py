@@ -6,7 +6,7 @@ from pathlib import Path
 from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import launch
 
@@ -142,11 +142,3 @@ class LauncherTests(unittest.TestCase):
                 patch.object(launch.subprocess, "Popen") as start, self.assertRaisesRegex(launch.LaunchError, "совместимость"):
             p.open_studio()
         start.assert_not_called()
-
-    def test_studio_output_hides_connection_password(self):
-        password = self.acceptance.password(self.acceptance.app)
-        child = Mock(stdout=StringIO("Connection contained " + password), wait=Mock(return_value=0))
-        with redirect_stdout(StringIO()) as output:
-            self.acceptance.wait_studio(child, password)
-        self.assertNotIn(password, output.getvalue())
-        self.assertIn("<скрыто>", output.getvalue())

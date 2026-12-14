@@ -23,8 +23,8 @@
     "acceptance:backup": "python3 scripts/local-crm/launch.py acceptance backup",
     "dev:backup": "python3 scripts/local-crm/launch.py dev backup",
     "dev:restore": "python3 scripts/local-crm/launch.py dev restore",
-    "acceptance:studio": "python3 scripts/local-crm/launch.py acceptance studio",
-    "dev:studio": "python3 scripts/local-crm/launch.py dev studio"
+    "acceptance:studio": "exec python3 scripts/local-crm/launch.py acceptance studio",
+    "dev:studio": "exec python3 scripts/local-crm/launch.py dev studio"
   },
   "devDependencies": {
     "turbo": "^2.11.10"

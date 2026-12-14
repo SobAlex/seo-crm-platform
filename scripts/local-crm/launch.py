@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import selectors
 import shutil
 import signal
 import socket
@@ -97,6 +98,24 @@ def locked():
     with os.fdopen(fd, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
+
+
+@contextmanager
+def studio_interrupts():
+    requested = None
+
+    def request_stop(signum, _frame):
+        nonlocal requested
+        if requested is None:
+            requested = signum
+
+    signals = (signal.SIGINT, signal.SIGTERM)
+    previous = {signum: signal.signal(signum, request_stop) for signum in signals}
+    try:
+        yield lambda: requested
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
 
 
 def free_port(port):
@@ -701,24 +720,61 @@ class Profile:
         return process, self.password(self.app)
 
     @staticmethod
-    def wait_studio(process, password):
+    def stop_studio(process, first_signal):
+        # The launcher starts Studio in its own session. The pnpm process can
+        # exit before Prisma's listeners and workers leave the process group.
+        group = process.pid
+        stages = [(first_signal, 2), (signal.SIGKILL, 2)]
+        if first_signal != signal.SIGTERM:
+            stages.insert(1, (signal.SIGTERM, 2))
         try:
-            with process.stdout:
-                for line in process.stdout:
-                    print(line.replace(password, "<скрыто>"), end="", flush=True)
-            if process.wait():
-                raise LaunchError("Prisma Studio завершилась с ошибкой.")
-        except KeyboardInterrupt:
-            if process.poll() is None:
-                try:
-                    os.killpg(process.pid, signal.SIGINT)
-                except ProcessLookupError:
-                    pass
-                try:
-                    process.wait(timeout=8)
-                except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGTERM)
-                    process.wait()
+            for signum, grace in stages:
+                os.killpg(group, signum)
+                deadline = time.monotonic() + grace
+                while time.monotonic() < deadline:
+                    process.poll()
+                    os.killpg(group, 0)
+                    time.sleep(0.05)
+        except ProcessLookupError:
+            pass
+        else:
+            # A killed orphan may still appear as a zombie until it is reaped.
+            processes = execute(["ps", "-axo", "pgid=,stat="], capture=True)
+            for line in processes.splitlines():
+                pgid, state = line.split()
+                if pgid == str(group) and not state.startswith("Z"):
+                    raise LaunchError("Не удалось завершить группу процессов Prisma Studio.")
+        try:
+            process.wait(timeout=1)
+        except subprocess.TimeoutExpired as error:
+            raise LaunchError("Не удалось завершить процесс Prisma Studio.") from error
+
+    @staticmethod
+    def wait_studio(process, password, stop_signal):
+        with process.stdout as output, selectors.DefaultSelector() as reader:
+            fd = output.fileno()
+            reader.register(fd, selectors.EVENT_READ)
+            pending = b""
+            try:
+                while not stop_signal():
+                    if reader.select(timeout=0.1):
+                        chunk = os.read(fd, 65536)
+                        if not chunk:
+                            reader.unregister(fd)
+                            continue
+                        *lines, pending = (pending + chunk).split(b"\n")
+                        for line in lines:
+                            print(line.decode(output.encoding, errors="replace").replace(password, "<скрыто>"),
+                                  flush=True)
+                    elif process.poll() is not None:
+                        break
+                if pending and not stop_signal():
+                    print(pending.decode(output.encoding, errors="replace").replace(password, "<скрыто>"),
+                          end="", flush=True)
+            finally:
+                Profile.stop_studio(process, stop_signal() or signal.SIGTERM)
+        if not stop_signal() and process.returncode:
+            raise LaunchError(f"Prisma Studio завершилась с ошибкой (код {process.returncode}).")
 
     def status(self):
         print(f"Ветка: {git('branch', '--show-current')}  Commit: {git('rev-parse', '--short', 'HEAD')}")
@@ -772,11 +828,19 @@ def main():
         return revision
 
     if args.command == "studio":
-        with locked():
-            verify_command()
-            profile.verify_restored()
-            process, password = profile.open_studio()
-        return profile.wait_studio(process, password)
+        with studio_interrupts() as stop_signal:
+            try:
+                with locked():
+                    verify_command()
+                    profile.verify_restored()
+                    if stop_signal():
+                        return
+                    process, password = profile.open_studio()
+            except LaunchError:
+                if stop_signal():
+                    return
+                raise
+            return profile.wait_studio(process, password, stop_signal)
 
     with locked():
         if args.command == "stop":
