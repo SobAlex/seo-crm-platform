@@ -10,10 +10,10 @@ import { requestValidation } from '../src/auth/input-validation';
 import { MailService, type InviteMail } from '../src/mail/mail.service';
 import { WorkRemindersService } from '../src/notifications/work-reminders.service';
 import { PrismaService } from '../src/prisma/prisma.service';
+import { assertDisposableDatabase } from './disposable-database';
 
 jest.setTimeout(30_000);
 
-const isolation = process.env.CRM_E2E_ISOLATED === '1' ? describe : describe.skip;
 const nonce = randomBytes(5).toString('hex');
 const secret = randomBytes(32).toString('hex');
 const pass = 'Stage6-E2E-credential';
@@ -27,7 +27,7 @@ const deliverBrief = jest.fn();
 
 type Tenant = { email: string; slug: string; id: string; userId: string; global: string; workspace: string; host: string };
 
-isolation('Stage 6 authorization against disposable PostgreSQL', () => {
+describe('Stage 6 authorization against disposable PostgreSQL', () => {
   let app: INestApplication<App>;
   let prisma: PrismaService;
   let a: Tenant;
@@ -37,10 +37,7 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
   const savedEnv = { ...process.env };
 
   beforeAll(async () => {
-    const db = new URL(process.env.DATABASE_URL ?? '');
-    if (!/^\/(?:stage5_|stage6_)/.test(db.pathname) || !['localhost', '127.0.0.1'].includes(db.hostname)) {
-      throw new Error('Use a disposable local stage6_* database');
-    }
+    await assertDisposableDatabase();
     Object.assign(process.env, {
       CRM_BFF_SECRET: secret, CRM_CENTRAL_ORIGIN: 'https://crm.test:3443', CRM_WORKSPACE_ZONE: 'crm.test',
       CRM_DEPLOYMENT: 'isolated-test', CRM_REGISTRATION_PLAN: 'trial', CRM_TRIAL_VERSION: '1',
@@ -1423,6 +1420,46 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
         expect(body).toMatchObject({ status: 'EXPIRED', maxProjects: 0, maxMembers: 0 }));
       expect(await prisma.subscriptionPeriod.count({ where: { subscription: { companyId: internal.id } } })).toBe(2);
     } finally { process.env.CRM_REGISTRATION_PLAN = 'trial'; }
+  });
+
+  it('keeps new Internal Test companies empty after registration and re-entry', async () => {
+    process.env.CRM_REGISTRATION_PLAN = 'internal-test';
+    try {
+      const first = await register('clean-first');
+      const second = await register('clean-second');
+      expect(first.id).not.toBe(second.id);
+      expect(first.userId).not.toBe(second.userId);
+
+      for (const tenant of [first, second]) {
+        const device = (await call('post', '/api/auth/login')
+          .send({ email: tenant.email, password: pass }).expect(201)).body.sessionToken;
+        const reopened = await enter(device, tenant.host);
+        expect((await call('get', '/api/auth/me', reopened, tenant.host).expect(200)).body)
+          .toMatchObject({ id: tenant.userId, companyId: tenant.id, role: 'owner' });
+        const other = tenant === first ? second : first;
+        await call('get', '/api/auth/me', reopened, other.host).expect(401);
+
+        const companyId = tenant.id;
+        const company = await prisma.company.findUniqueOrThrow({
+          where: { id: companyId },
+          include: { workspaceSlug: true, members: true, subscription: true, _count: true },
+        });
+        expect(company.workspaceSlug?.slug).toBe(tenant.slug);
+        expect(company.members).toMatchObject([{ userId: tenant.userId, role: 'owner' }]);
+        expect(company.subscription).toMatchObject({ maxProjects: null, maxMembers: null, expiresAt: null });
+        const { members, ...userObjects } = company._count;
+        expect(members).toBe(1);
+        for (const [model, count] of Object.entries(userObjects)) {
+          expect({ model, count }).toEqual({ model, count: 0 });
+        }
+        expect(await prisma.task.count({ where: { companyId } })).toBe(0);
+        expect(await prisma.projectExpense.count({ where: { companyId } })).toBe(0);
+        expect(await prisma.roadmapTemplate.count({ where: { projectType: { companyId } } })).toBe(0);
+        expect(await prisma.monthlyPlanTemplate.count({ where: { projectType: { companyId } } })).toBe(0);
+      }
+    } finally {
+      process.env.CRM_REGISTRATION_PLAN = 'trial';
+    }
   });
 
   it('keeps global identity independent of memberships and revokes only the current device on logout', async () => {

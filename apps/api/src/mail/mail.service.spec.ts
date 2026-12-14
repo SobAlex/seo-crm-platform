@@ -13,6 +13,8 @@ describe('SMTP transport outcomes', () => {
     sockets = [];
     delete process.env.SMTP_USER;
     delete process.env.SMTP_HOST;
+    delete process.env.CRM_RUNTIME_SMTP_MODE;
+    delete process.env.CRM_SMTP_ALLOWED_RECIPIENTS;
     Object.assign(process.env, { CRM_DEPLOYMENT: 'isolated-test', SMTP_SECURE: 'false', SMTP_FROM: 'local@example.test' });
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
@@ -72,6 +74,28 @@ describe('SMTP transport outcomes', () => {
       expect(await mail.deliverReport('recipient@example.test', input)).toEqual(expected);
     },
   );
+
+  it('blocks non-test recipients before contacting the capture server', async () => {
+    await runLocalSmtp(250);
+    process.env.CRM_RUNTIME_SMTP_MODE = 'capture';
+    expect(await mail.deliverReport('recipient@example.com', input)).toEqual({
+      accepted: false, failureCode: 'SMTP_PROFILE_BLOCKED',
+    });
+    expect(sockets).toHaveLength(0);
+    expect(await mail.deliverReport('recipient@example.test', input)).toEqual({ accepted: true });
+  });
+
+  it('rejects an unlisted recipient and a recipient list before real SMTP', async () => {
+    await runLocalSmtp(250);
+    process.env.CRM_RUNTIME_SMTP_MODE = 'real';
+    process.env.CRM_SMTP_ALLOWED_RECIPIENTS = 'owner@example.test';
+    for (const address of ['other@example.test', 'owner@example.test,other@example.test']) {
+      expect(await mail.deliverReport(address, input)).toEqual({
+        accepted: false, failureCode: 'SMTP_PROFILE_BLOCKED',
+      });
+    }
+    expect(sockets).toHaveLength(0);
+  });
 
   it('returns failure when SMTP is unavailable', async () => {
     expect(await mail.deliverReport('recipient@example.test', input)).toEqual({ accepted: false, failureCode: 'SMTP_UNAVAILABLE' });

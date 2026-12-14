@@ -150,7 +150,7 @@ def main():
     parser.add_argument("--inbox", required=True, type=Path)
     args = parser.parse_args()
     with sync_playwright() as session:
-        chromium = session.chromium.launch(executable_path=os.environ.get("CRM_CHROMIUM", "/usr/bin/chromium"),
+        chromium = session.chromium.launch(executable_path=os.environ.get("CRM_CHROMIUM"),
             args=["--no-proxy-server", "--host-resolver-rules=MAP crm.test 127.0.0.1,MAP *.crm.test 127.0.0.1"])
         context = chromium.new_context(ignore_https_errors=True, viewport={"width": 1280, "height": 800})
         owner, owner_email, workspace = auth.register(context, args, "stage-seven-" + uuid4().hex[:9], "Команда проверки этапа")
