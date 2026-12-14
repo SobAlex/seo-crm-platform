@@ -31,12 +31,15 @@ PROFILES = {
     "acceptance": ("crm.test", 3443, 3411, 3412, 3425, 55432),
     "dev": ("crm-dev.test", 3444, 3511, 3512, 3525, 55433),
 }
+STUDIO_PORTS = {"acceptance": 5555, "dev": 5556}
+SMTP_MODE = "CRM_RUNTIME_SMTP_MODE"
+SMTP_RECIPIENTS = "CRM_SMTP_ALLOWED_RECIPIENTS"
 SYSTEM_ENV = {
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL",
     "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "XDG_CACHE_HOME", "COREPACK_HOME",
     "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
     "NODE_USE_ENV_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
-    "NPM_CONFIG_REGISTRY", "npm_config_registry", "CI",
+    "NPM_CONFIG_REGISTRY", "npm_config_registry", "CI", "GITHUB_ACTIONS",
 }
 OVERRIDES = {
     "DATABASE_URL", "DIRECT_URL", "SHADOW_DATABASE_URL", "CRM_PROFILE", "CRM_UPLOADS_DIR",
@@ -325,10 +328,13 @@ class Profile:
         self.verify_database().verify_locale()
         return True
 
+    def database_url(self, role):
+        return f"postgresql://{role}:{self.password(role)}@127.0.0.1:{self.pg}/{self.db}?schema=public"
+
     def env(self, role):
         env = self.clean_env()
         env.update(
-            DATABASE_URL=f"postgresql://{role}:{self.password(role)}@127.0.0.1:{self.pg}/{self.db}?schema=public",
+            DATABASE_URL=self.database_url(role),
             CRM_DEPLOYMENT="isolated-test", CRM_REGISTRATION_PLAN="internal-test",
             CRM_BFF_SECRET=self.config["bff"], CRM_CENTRAL_ORIGIN=self.origin, CRM_WORKSPACE_ZONE=self.zone,
             CRM_UPLOADS_DIR=str(self.uploads), CRM_API_BIND="127.0.0.1", PORT=str(self.api),
@@ -338,25 +344,45 @@ class Profile:
         )
         return env
 
-    def mail_env(self):
-        if self.copy_name:
-            return {"CRM_RUNTIME_SMTP_MODE": "capture"}
-        selected = load_private(self.path / "smtp.json")
-        if not selected or selected.get("mode") == "capture":
-            return {"CRM_RUNTIME_SMTP_MODE": "capture"}
+    def mail_settings(self):
+        path = self.path / "smtp.json"
+        if self.copy_name or not (path.exists() or path.is_symlink()):
+            return {SMTP_MODE: "capture"}
+        try:
+            selected = load_private(path)
+        except ValueError as error:
+            raise LaunchError("Некорректный JSON в smtp.json.") from error
+        if selected == {"mode": "capture"}:
+            return {SMTP_MODE: "capture"}
+        if not isinstance(selected, dict) or selected.get("mode") != "real" or selected.keys() - {"mode", "recipients"}:
+            raise LaunchError("Некорректный профиль SMTP. Проверьте mode и recipients в smtp.json.")
+        settings = {SMTP_MODE: "real"}
+        if "recipients" not in selected and self.name == "acceptance":
+            return settings
         recipients = selected.get("recipients")
-        address = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*\.[A-Za-z]{2,63}")
-        if selected.get("mode") != "real" or not isinstance(recipients, list) or not recipients or any(
-            not isinstance(value, str) or not address.fullmatch(value) for value in recipients
+        address = re.compile(
+            r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@"
+            r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}"
+        )
+        if not isinstance(recipients, list) or not recipients or any(
+            not isinstance(value, str) or not address.fullmatch(value) or len(value) > 254
+            or len(value.partition("@")[0]) > 64 for value in recipients
         ):
-            raise LaunchError("Для настоящей почты укажите список одиночных адресов в smtp.json.")
+            raise LaunchError("В smtp.json требуется непустой список корректных одиночных адресов.")
+        settings[SMTP_RECIPIENTS] = ",".join(recipients)
+        return settings
+
+    def mail_env(self):
+        settings = self.mail_settings()
+        if settings[SMTP_MODE] == "capture":
+            return settings
+        if sys.platform != "darwin" or os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"):
+            raise LaunchError("Реальный SMTP доступен только при ручном запуске на macOS.")
         parsed = execute(["node", ROOT / "scripts/local-crm/read-smtp.cjs", API / ".env"],
-                         cwd=ROOT, env=self.clean_env(), capture=True, check=False)
+                         env=self.clean_env(), capture=True, check=False)
         if parsed.returncode:
             raise LaunchError("Настройте шесть SMTP-переменных в apps/api/.env по локальной инструкции.")
-        env = json.loads(parsed.stdout)
-        env.update(CRM_RUNTIME_SMTP_MODE="real", CRM_SMTP_ALLOWED_RECIPIENTS=",".join(recipients))
-        return env
+        return json.loads(parsed.stdout) | settings
 
     def prisma(self, *args):
         env = self.env(self.migrator)
@@ -459,7 +485,9 @@ class Profile:
         build_env = self.clean_env()
         build_env.update(DATABASE_URL="postgresql://unused:unused@127.0.0.1:1/unused")
         self.build_path.unlink(missing_ok=True)
-        execute([*self.pnpm, "install", "--frozen-lockfile", "--store-dir", RUNTIME / "store"], env=build_env)
+        # pnpm can replace its generated modules directory without a prompt in CI mode.
+        execute([*self.pnpm, "install", "--frozen-lockfile", "--store-dir", RUNTIME / "store"],
+                env=build_env | {"CI": "true"})
         self.prisma("validate")
         self.prisma("generate")
         execute([*self.pnpm, "build"], env=build_env)
@@ -531,23 +559,25 @@ class Profile:
         if load_private(self.build_path) != {"profile": self.profile_id, "revision": revision}:
             raise LaunchError(f"Сначала соберите текущий commit: pnpm {self.name}:update")
         self.certificate()
-        mail_mode = self.mail_env()["CRM_RUNTIME_SMTP_MODE"]
+        mail = self.mail_env()
         for port in (self.api, self.web, self.https, self.smtp):
             free_port(port)
         token = secrets.token_hex(24)
         with (self.path / "logs/supervisor.log").open("ab") as log:
             process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), self.name, "serve", *(["--copy", self.copy_name] if self.copy_name else []), "--token", token],
-                                       stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
+                                       stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True,
+                                       env=self.clean_env() | mail)
         try:
             started = process_signature(process.pid, token)
             if not started:
                 raise LaunchError("Процесс запуска завершился.")
-            save_private(self.process_path, dict(pid=process.pid, token=token, started=started))
+            save_private(self.process_path, dict(pid=process.pid, token=token, started=started,
+                                                 smtp_mode=mail[SMTP_MODE], smtp_limited=SMTP_RECIPIENTS in mail))
             for _ in range(120):
                 if process.poll() is not None:
                     break
                 if self.ready():
-                    print(f"{self.profile_id.upper()} готов: {self.origin}. SMTP: {mail_mode}.")
+                    print(f"{self.profile_id.upper()} готов: {self.origin}. SMTP: {mail[SMTP_MODE]}.")
                     return
                 time.sleep(0.25)
             raise LaunchError(f"CRM не запустилась. Проверьте журналы {self.path / 'logs'}.")
@@ -588,7 +618,9 @@ class Profile:
                        NUXT_PUBLIC_CENTRAL_ORIGIN=self.origin,
                        NITRO_HOST="127.0.0.1", NITRO_PORT=str(self.web))
         api_env = self.env(self.app)
-        api_env.update(self.mail_env())
+        # Use the snapshot selected by start. Editing smtp.json takes effect on restart.
+        api_env.update({key: value for key, value in os.environ.items()
+                        if key.startswith("SMTP_") or key in {SMTP_MODE, SMTP_RECIPIENTS}})
         commands = (
             ("api", ["node", API / "dist/main.js"], API, api_env),
             ("web", ["node", WEB / ".output/server/index.mjs"], WEB, web_env),
@@ -623,10 +655,76 @@ class Profile:
                     proc.kill()
                     proc.wait()
 
+    def print_mail_status(self, running):
+        if running:
+            mode = running.get("smtp_mode")
+            if mode not in {"real", "capture"}:
+                print("SMTP (работает): режим неизвестен до перезапуска CRM.")
+                return
+            label = "работает"
+            limited = running.get("smtp_limited") is True
+        else:
+            try:
+                settings = self.mail_settings()
+            except (LaunchError, OSError):
+                print("SMTP (настроено): ошибка в smtp.json.")
+                return
+            mode = settings[SMTP_MODE]
+            label = "настроено"
+            limited = SMTP_RECIPIENTS in settings
+        suffix = " (список получателей задан)" if limited else ""
+        print(f"SMTP ({label}): {mode}{suffix}")
+
+    def open_studio(self):
+        if not self.config_path.exists():
+            raise LaunchError(f"БД профиля отсутствует. Сначала подготовьте {self.profile_id.upper()}.")
+        self.load()
+        if not self.pg_running():
+            raise LaunchError(f"Кластер {self.profile_id.upper()} остановлен. Запустите профиль перед Studio.")
+        self.verify_database(start=False)
+        if self.pending():
+            raise LaunchError("Схема БД требует обновления. Примените штатную команду update перед Studio.")
+        port = STUDIO_PORTS[self.name]
+        free_port(port)
+        command = [*self.pnpm, "--filter", "api", "exec", "prisma"]
+        env = self.clean_env() | {"DATABASE_URL": self.database_url(self.app)}
+        diff = execute([*command, "migrate", "diff", "--from-schema-datasource", "prisma/schema.prisma",
+                        "--to-schema-datamodel", "prisma/schema.prisma", "--exit-code"],
+                       env=env, capture=True, check=False)
+        if diff.returncode:
+            raise LaunchError("Studio: не подтверждена совместимость схемы. Проверьте статус БД профиля.")
+        print(f"Prisma Studio: {self.db}, http://127.0.0.1:{port}. Остановка: Control+C.", flush=True)
+        process = subprocess.Popen([*command, "studio", "--hostname", "127.0.0.1", "--port", str(port),
+                                    "--browser", "none"], cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+        return process, self.password(self.app)
+
+    @staticmethod
+    def wait_studio(process, password):
+        try:
+            with process.stdout:
+                for line in process.stdout:
+                    print(line.replace(password, "<скрыто>"), end="", flush=True)
+            if process.wait():
+                raise LaunchError("Prisma Studio завершилась с ошибкой.")
+        except KeyboardInterrupt:
+            if process.poll() is None:
+                try:
+                    os.killpg(process.pid, signal.SIGINT)
+                except ProcessLookupError:
+                    pass
+                try:
+                    process.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGTERM)
+                    process.wait()
+
     def status(self):
         print(f"Ветка: {git('branch', '--show-current')}  Commit: {git('rev-parse', '--short', 'HEAD')}")
         print(f"Профиль: {self.profile_id.upper()}  БД: {self.db}  URL: {self.origin}")
-        print(f"CRM: {'работает' if self.active() else 'остановлена'}  HTTPS: {'готов' if self.ready() else 'недоступен'}")
+        running = self.active()
+        print(f"CRM: {'работает' if running else 'остановлена'}  HTTPS: {'готов' if self.ready() else 'недоступен'}")
+        self.print_mail_status(running)
         if not self.config_path.exists():
             print("PostgreSQL: профиль ещё не подготовлен.")
             return
@@ -642,7 +740,7 @@ class Profile:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", choices=PROFILES)
-    parser.add_argument("command", choices=("init", "update", "start", "stop", "status", "backup", "restore", "serve"))
+    parser.add_argument("command", choices=("init", "update", "start", "stop", "status", "backup", "restore", "studio", "serve"))
     parser.add_argument("source", nargs="?")
     parser.add_argument("copy_target", nargs="?")
     parser.add_argument("--copy")
@@ -662,17 +760,29 @@ def main():
     profile = Profile(args.profile, copy_name)
     if args.command == "serve":
         return profile.serve(args.token)
-    with locked():
-        if args.command == "stop":
-            return profile.stop()
-        if args.command == "status":
-            return profile.status()
+
+    def verify_command():
         conflicts = OVERRIDES.intersection(os.environ)
         if conflicts:
             raise LaunchError("Удалите переменные из текущего shell: " + ", ".join(sorted(conflicts)))
         revision = profile.git_revision(args.allow_dev_main)
         profile.check_other()
         profile.tools()
+        return revision
+
+    if args.command == "studio":
+        with locked():
+            verify_command()
+            profile.verify_restored()
+            process, password = profile.open_studio()
+        return profile.wait_studio(process, password)
+
+    with locked():
+        if args.command == "stop":
+            return profile.stop()
+        if args.command == "status":
+            return profile.status()
+        revision = verify_command()
         if args.command == "restore":
             profile.ensure_stopped()
             return profile.restore(args.source)
