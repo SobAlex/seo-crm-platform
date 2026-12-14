@@ -1,9 +1,11 @@
 import { Logger } from '@nestjs/common';
 import { createServer, type Socket } from 'node:net';
+import nodemailer from 'nodemailer';
 import { MailService } from './mail.service';
 
 describe('SMTP transport outcomes', () => {
   const originalEnv = { ...process.env };
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
   const mail = new MailService();
   const input = { title: 'Отчёт', companyName: 'Тест', pdf: Buffer.from('%PDF-1.4\n') };
   let sockets: Socket[];
@@ -26,6 +28,7 @@ describe('SMTP transport outcomes', () => {
     if (listening) await new Promise<void>(resolve => { listening!.close(() => resolve()); });
     listening = undefined;
     process.env = { ...originalEnv };
+    Object.defineProperty(process, 'platform', originalPlatform);
     jest.restoreAllMocks();
   });
 
@@ -85,16 +88,59 @@ describe('SMTP transport outcomes', () => {
     expect(await mail.deliverReport('recipient@example.test', input)).toEqual({ accepted: true });
   });
 
-  it('rejects an unlisted recipient and a recipient list before real SMTP', async () => {
-    await runLocalSmtp(250);
-    process.env.CRM_RUNTIME_SMTP_MODE = 'real';
+  function mockManualSmtp() {
+    Object.defineProperty(process, 'platform', { ...originalPlatform, value: 'darwin' });
+    delete process.env.CI;
+    delete process.env.GITHUB_ACTIONS;
+    delete process.env.NODE_ENV;
+    Object.assign(process.env, {
+      CRM_RUNTIME_SMTP_MODE: 'real', SMTP_HOST: 'smtp.example.test',
+      SMTP_PORT: '587', SMTP_USER: 'test', SMTP_PASS: 'synthetic-password',
+    });
+    const sendMail = jest.fn().mockResolvedValue({ accepted: ['owner@example.test'], rejected: [] });
+    const transport = jest.spyOn(nodemailer, 'createTransport')
+      .mockReturnValue({ sendMail } as unknown as ReturnType<typeof nodemailer.createTransport>);
+    return { transport, sendMail };
+  }
+
+  it('uses real transport without a list, keeps TLS, and waits for mail acceptance', async () => {
+    const { transport, sendMail } = mockManualSmtp();
+    expect(await mail.deliverReport('owner@example.test', input)).toEqual({ accepted: true });
+    expect(transport).toHaveBeenCalledWith(expect.objectContaining({ secure: false, requireTLS: true }));
+    expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({
+      to: 'owner@example.test',
+      attachments: [expect.objectContaining({ contentType: 'application/pdf' })],
+    }));
+    sendMail.mockRejectedValueOnce({ responseCode: 550 });
+    expect(await mail.deliverReport('owner@example.test', input)).toEqual({
+      accepted: false, failureCode: 'SMTP_550',
+    });
+  });
+
+  it('rejects unlisted recipients, multiple recipients and malformed addresses', async () => {
+    const { transport } = mockManualSmtp();
     process.env.CRM_SMTP_ALLOWED_RECIPIENTS = 'owner@example.test';
     for (const address of ['other@example.test', 'owner@example.test,other@example.test']) {
       expect(await mail.deliverReport(address, input)).toEqual({
         accepted: false, failureCode: 'SMTP_PROFILE_BLOCKED',
       });
     }
-    expect(sockets).toHaveLength(0);
+    delete process.env.CRM_SMTP_ALLOWED_RECIPIENTS;
+    expect(await mail.deliverReport('invalid', input)).toEqual({
+      accepted: false, failureCode: 'SMTP_PROFILE_BLOCKED',
+    });
+    expect(transport).not.toHaveBeenCalled();
+    process.env.CRM_SMTP_ALLOWED_RECIPIENTS = 'owner@example.test';
+    expect(await mail.deliverReport('owner@example.test', input)).toEqual({ accepted: true });
+  });
+
+  it.each(['CI', 'GITHUB_ACTIONS', 'NODE_ENV'])('rejects real SMTP in %s', async variable => {
+    const { transport } = mockManualSmtp();
+    process.env[variable] = variable === 'NODE_ENV' ? 'test' : 'true';
+    expect(await mail.deliverReport('owner@example.test', input)).toEqual({
+      accepted: false, failureCode: 'SMTP_PROFILE_BLOCKED',
+    });
+    expect(transport).not.toHaveBeenCalled();
   });
 
   it('returns failure when SMTP is unavailable', async () => {

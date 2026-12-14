@@ -229,6 +229,7 @@ def predecessor_replay(cluster):
 
 
 def core(cluster):
+    run([sys.executable, "-m", "unittest", "discover", "-s", "scripts/local-crm", "-p", "test_*.py", "-v"])
     empty = cluster.database("empty")
     prisma(empty, "validate")
     prisma(empty, "generate")
