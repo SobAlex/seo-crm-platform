@@ -64,6 +64,24 @@ class Proxy(BaseHTTPRequestHandler):
     do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = handle_request
 
 
+class HttpsProxy(ThreadingHTTPServer):
+    request_queue_size = 128
+
+    def __init__(self, address, tls):
+        self.tls = tls
+        super().__init__(address, Proxy)
+
+    def get_request(self):
+        connection, address = super().get_request()
+        try:
+            connection.settimeout(30)
+            # Handshake on the request thread so a slow client cannot block acceptance.
+            return self.tls.wrap_socket(connection, server_side=True, do_handshake_on_connect=False), address
+        except OSError:
+            connection.close()
+            raise
+
+
 class CaptureServer(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
@@ -126,12 +144,11 @@ def main():
     with CaptureServer(("127.0.0.1", args.smtp_port), MailCapture) as smtp:
         smtp.inbox = args.inbox
         threading.Thread(target=smtp.serve_forever, daemon=True).start()
-        with ThreadingHTTPServer(("127.0.0.1", args.https_port), Proxy) as proxy:
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(args.cert, args.key)
+        with HttpsProxy(("127.0.0.1", args.https_port), tls) as proxy:
             proxy.web_port = args.web_port
             proxy.zone = args.zone
-            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            tls.load_cert_chain(args.cert, args.key)
-            proxy.socket = tls.wrap_socket(proxy.socket, server_side=True)
             try:
                 proxy.serve_forever()
             finally:
