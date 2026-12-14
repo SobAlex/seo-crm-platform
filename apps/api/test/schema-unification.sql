@@ -1,9 +1,18 @@
 \set ON_ERROR_STOP on
-SELECT current_database() LIKE 'stage5_%' AS disposable_database \gset
+\if :{?crm_database}
+\else
+DO $$ BEGIN RAISE EXCEPTION 'Run scripts/regression/run.py on a disposable cluster'; END $$;
+\endif
+SELECT current_database() ~ '^stage5_[a-z0-9_]+$'
+  AND current_database() = :'crm_database'
+  AND current_user ~ '^crm_test_[a-z0-9_]+$'
+  AND current_user = :'crm_role'
+  AND host(inet_server_addr()) = '127.0.0.1'
+  AND system_identifier::text = :'crm_system_id'
+  AS disposable_database FROM pg_control_system() \gset
 \if :disposable_database
 \else
-\echo Use a disposable stage5_* database.
-\quit 2
+DO $$ BEGIN RAISE EXCEPTION 'Disposable PostgreSQL identity does not match'; END $$;
 \endif
 
 BEGIN;

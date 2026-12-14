@@ -82,7 +82,7 @@ def main():
     suffix = uuid4().hex[:10]
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
-            executable_path=os.environ.get("CRM_CHROMIUM", "/usr/bin/chromium"),
+            executable_path=os.environ.get("CRM_CHROMIUM"),
             args=["--no-proxy-server", "--host-resolver-rules=MAP crm.test 127.0.0.1,MAP *.crm.test 127.0.0.1"],
         )
         ctx = browser.new_context(ignore_https_errors=True)
@@ -94,9 +94,9 @@ def main():
             a.goto(host_a + "/settings#billing")
             expect(a.get_by_role("heading", name="Внутренний тестовый тариф")).to_be_visible()
             print("PASS isolated Internal Test UI is unlimited and has no expiry", flush=True)
-            return
-        assert billing["maxProjects"] == 100 and billing["maxMembers"] == 100 and billing["expiresAt"]
-        print("PASS Trial contract", flush=True)
+        else:
+            assert billing["maxProjects"] == 100 and billing["maxMembers"] == 100 and billing["expiresAt"]
+            print("PASS Trial contract", flush=True)
 
         other = browser.new_context(ignore_https_errors=True)
         b, b_email, host_b = register(other, args, "beta-" + suffix, "Бета CRM")

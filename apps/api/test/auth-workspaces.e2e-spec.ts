@@ -10,10 +10,10 @@ import { requestValidation } from '../src/auth/input-validation';
 import { MailService, type InviteMail } from '../src/mail/mail.service';
 import { WorkRemindersService } from '../src/notifications/work-reminders.service';
 import { PrismaService } from '../src/prisma/prisma.service';
+import { assertDisposableDatabase } from './disposable-database';
 
 jest.setTimeout(30_000);
 
-const isolation = process.env.CRM_E2E_ISOLATED === '1' ? describe : describe.skip;
 const nonce = randomBytes(5).toString('hex');
 const secret = randomBytes(32).toString('hex');
 const pass = 'Stage6-E2E-credential';
@@ -27,7 +27,7 @@ const deliverBrief = jest.fn();
 
 type Tenant = { email: string; slug: string; id: string; userId: string; global: string; workspace: string; host: string };
 
-isolation('Stage 6 authorization against disposable PostgreSQL', () => {
+describe('Stage 6 authorization against disposable PostgreSQL', () => {
   let app: INestApplication<App>;
   let prisma: PrismaService;
   let a: Tenant;
@@ -37,10 +37,7 @@ isolation('Stage 6 authorization against disposable PostgreSQL', () => {
   const savedEnv = { ...process.env };
 
   beforeAll(async () => {
-    const db = new URL(process.env.DATABASE_URL ?? '');
-    if (!/^\/(?:stage5_|stage6_)/.test(db.pathname) || !['localhost', '127.0.0.1'].includes(db.hostname)) {
-      throw new Error('Use a disposable local stage6_* database');
-    }
+    await assertDisposableDatabase();
     Object.assign(process.env, {
       CRM_BFF_SECRET: secret, CRM_CENTRAL_ORIGIN: 'https://crm.test:3443', CRM_WORKSPACE_ZONE: 'crm.test',
       CRM_DEPLOYMENT: 'isolated-test', CRM_REGISTRATION_PLAN: 'trial', CRM_TRIAL_VERSION: '1',

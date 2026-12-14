@@ -282,9 +282,13 @@ class Profile:
                 raise LaunchError("Фактическая роль или БД PostgreSQL отличается от профиля.")
         return self
 
+    def verify_locale(self):
+        if self.sql(self.admin, "SELECT lower('ТЕСТ') = 'тест';") != "t":
+            raise LaunchError("Кластер не поддерживает сравнение кириллицы. Для переноса данных нужна отдельная копия.")
+
     def create_database(self):
         if self.path.exists() or self.path.is_symlink():
-            self.verify_database()
+            self.verify_database().verify_locale()
             print("Профиль уже подготовлен, БД сохранена.")
             return False
         if self.copy_name:
@@ -294,7 +298,8 @@ class Profile:
         for name in ("tmp", "uploads", "logs", "mail"):
             private_dir(self.path / name, create=True)
         execute(["initdb", "-D", self.data, "--username", self.admin, "--auth-local", "trust",
-                 "--auth-host", "scram-sha-256", "--encoding", "UTF8", "--locale", "C"], env=self.clean_env())
+                 "--auth-host", "scram-sha-256", "--encoding", "UTF8", "--locale", "C",
+                 "--locale-provider=builtin", "--builtin-locale=C.UTF-8"], env=self.clean_env())
         self.start_postgres()
         config = dict(profile=self.profile_id, database=self.db, port=self.pg, app_password=secrets.token_hex(32),
                       migration_password=secrets.token_hex(32), bff=secrets.token_hex(32))
@@ -317,7 +322,7 @@ class Profile:
                 GRANT USAGE, SELECT ON SEQUENCES TO {self.app};
         """)
         save_private(self.config_path, config)
-        self.verify_database()
+        self.verify_database().verify_locale()
         return True
 
     def env(self, role):
@@ -447,6 +452,7 @@ class Profile:
             raise LaunchError("Копия не восстановлена полностью. Выберите новое имя для восстановления.")
 
     def prepare(self, revision):
+        self.verify_locale()
         active, pending = self.migration_history()
         if pending and active:
             self.backup(revision, active)
@@ -514,6 +520,7 @@ class Profile:
             return False
 
     def start(self, revision):
+        self.verify_locale()
         if self.pending():
             raise LaunchError(f"Схема требует обновления: pnpm {self.name}:update")
         if self.active():
