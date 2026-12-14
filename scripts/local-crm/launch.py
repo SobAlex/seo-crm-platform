@@ -376,7 +376,8 @@ class Profile:
         settings = self.mail_settings()
         if settings[SMTP_MODE] == "capture":
             return settings
-        if sys.platform != "darwin" or os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"):
+        if (sys.platform != "darwin" or os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS")
+                or os.environ.get("NODE_ENV") == "test"):
             raise LaunchError("Реальный SMTP доступен только при ручном запуске на macOS.")
         parsed = execute(["node", ROOT / "scripts/local-crm/read-smtp.cjs", API / ".env"],
                          env=self.clean_env(), capture=True, check=False)

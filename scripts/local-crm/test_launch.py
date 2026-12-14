@@ -73,6 +73,14 @@ class LauncherTests(unittest.TestCase):
                 self.acceptance.mail_env()
             execute.assert_not_called()
 
+    def test_node_env_test_blocks_real_smtp_before_reading_credentials(self):
+        self.select(self.acceptance, {"mode": "real"})
+        with patch.object(launch.sys, "platform", "darwin"), \
+                patch.dict(launch.os.environ, {"NODE_ENV": "test"}, clear=True), \
+                patch.object(launch, "execute", side_effect=AssertionError("SMTP loader was called")), \
+                self.assertRaisesRegex(launch.LaunchError, "только при ручном запуске"):
+            self.acceptance.mail_env()
+
     def test_status_uses_runtime_snapshot_and_never_prints_addresses(self):
         self.select(self.acceptance, {"mode": "real", "recipients": ["owner@example.test"]})
         with redirect_stdout(StringIO()) as output:
