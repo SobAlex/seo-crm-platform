@@ -4,10 +4,11 @@ import { BillingModule } from '../billing/billing.module';
 import { MailModule } from '../mail/mail.module';
 import { InvitesController } from './invites.controller';
 import { InvitesService } from './invites.service';
+import { InvitationDeliveryService } from './invitation-delivery.service';
 
 @Module({
   imports: [AuthModule, MailModule, BillingModule],
   controllers: [InvitesController],
-  providers: [InvitesService],
+  providers: [InvitesService, InvitationDeliveryService],
 })
 export class InvitesModule {}

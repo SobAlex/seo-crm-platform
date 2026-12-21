@@ -121,6 +121,7 @@ enum SubscriptionStatus {
 }
 
 enum NotificationType {
+  PROJECT_ASSIGNED
   TASK_ASSIGNED
   TASK_SUBMITTED
   TASK_REWORK
@@ -264,6 +265,7 @@ model Invitation {
   lastName    String?
   tokenDigest String?          @unique
   issuedById  String?
+  requestId   String?          @db.Uuid
   clientId    String?
   acceptedAt  DateTime?
   revokedAt   DateTime?
@@ -275,8 +277,28 @@ model Invitation {
   issuedBy User?   @relation("InvitationIssuer", fields: [issuedById], references: [id], onDelete: SetNull)
   client   Client? @relation("InvitationClient", fields: [companyId, clientId], references: [companyId, id], onDelete: NoAction, onUpdate: NoAction)
 
+  deliveries InvitationDeliveryAttempt[]
+
+  @@unique([companyId, issuedById, requestId])
   @@index([companyId, email])
   @@index([status])
+}
+
+model InvitationDeliveryAttempt {
+  id           String         @id @default(uuid()) @db.Uuid
+  invitationId String
+  requestId    String?        @db.Uuid
+  status       DeliveryStatus @default(QUEUED)
+  queuedAt     DateTime       @default(now())
+  startedAt    DateTime?
+  resolvedAt   DateTime?
+  failureCode  String?
+
+  invitation Invitation @relation(fields: [invitationId], references: [id], onDelete: Cascade)
+
+  @@unique([invitationId, requestId])
+  @@index([invitationId, queuedAt])
+  @@index([status, queuedAt])
 }
 
 model EmployeeVacation {

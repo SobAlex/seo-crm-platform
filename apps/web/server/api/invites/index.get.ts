@@ -1,1 +1,4 @@
-export default defineEventHandler((event) => upstream('/api/invites', { headers: bffHeaders(event) }))
+export default defineEventHandler((event) => upstream('/api/invites', {
+  headers: bffHeaders(event),
+  query: getQuery(event)
+}))

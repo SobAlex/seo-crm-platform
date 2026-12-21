@@ -14,6 +14,7 @@ import type { KpiTone } from '~/utils/kpiColor'
 interface MetricCell { value: string; pct: string; tone: KpiTone; plan: string; metric?: 'traffic' | 'leads' | 'top10' }
 interface ProjectRow {
   id: string
+  canOpen: boolean
   name: string
   site: string
   health: { dot: string; label: string }
@@ -54,13 +55,14 @@ interface OverviewPayload {
 
 interface ApiProjectListItem {
   id: string
+  canOpen: boolean
   slug: string
   name: string
   domain: string | null
   clientName: string
   status: string
   monthlyBudget: number | null
-  taskCount: number
+  taskCount: number | null
   targetTraffic: number | null
   targetLeads: number | null
   metrics?: {
@@ -69,7 +71,7 @@ interface ApiProjectListItem {
     top10: { actual: number | null; plan: number | null }
     works: { done: number; total: number; planned: number }
     hours: { spent: number; limit: number | null }
-  }
+  } | null
 }
 
 interface SummaryCard {
@@ -371,6 +373,7 @@ async function loadProjects() {
 
       return {
         id: project.slug || project.id,
+        canOpen: project.canOpen,
         name: project.name,
         site: [project.domain, project.clientName].filter(Boolean).join(' · ') || '—',
         health: buildHealth([tr.pct, ld.pct, t10.pct]),
@@ -508,7 +511,11 @@ const TD = 'md:px-3 md:py-3 lg:py-4 text-sm min-w-0 before:block before:text-[11
             >
               <template v-for="key in visibleColumns" :key="key">
                 <td v-if="key === 'name'" class="md:px-4 lg:px-6 md:py-3 lg:py-4 col-span-2 md:col-span-1">
-                  <span class="inline-flex items-center gap-2"><span role="img" :aria-label="r.health.label" :title="r.health.label" class="relative flex w-2.5 h-2.5 shrink-0"><span class="relative w-2.5 h-2.5 rounded-full ring-2 ring-white" :class="r.health.dot" /></span><NuxtLink :to="`/projects/${r.id}`" class="text-base font-medium hover:underline">{{ r.name }}</NuxtLink></span>
+                  <span class="inline-flex items-center gap-2">
+                    <span role="img" :aria-label="r.health.label" :title="r.health.label" class="relative flex w-2.5 h-2.5 shrink-0"><span class="relative w-2.5 h-2.5 rounded-full ring-2 ring-white" :class="r.health.dot" /></span>
+                    <NuxtLink v-if="r.canOpen" :to="`/projects/${r.id}`" class="text-base font-medium hover:underline">{{ r.name }}</NuxtLink>
+                    <span v-else class="text-base" title="Детали доступны участникам проекта">{{ r.name }}</span>
+                  </span>
                   <div class="text-xs text-zinc-500 mt-0.5 pl-[18px]">{{ r.site }}</div>
                 </td>
                 <td v-else-if="key === 'status'" data-label="Статус" :class="TD">

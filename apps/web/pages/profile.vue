@@ -14,6 +14,8 @@ const passwords = reactive({ currentPassword: '', password: '' })
 const email = reactive({ email: account.value?.email ?? '', currentPassword: '' })
 interface SessionRow { id: string; createdAt: string; seenAt: string; expiresAt: string; current: boolean }
 const { data: sessions, pending: loading, error: sessionError, refresh } = useAsyncData('global-sessions', () => crmFetch<SessionRow[]>('/api/auth/sessions'), { server: false })
+const { data: workspaces } = useAsyncData('profile-workspaces', auth.workspaces, { server: false })
+const portals = computed(() => (workspaces.value ?? []).filter(workspace => workspace.role === 'client'))
 
 async function act(key: string, action: () => Promise<void>) {
   if (pending.value) return
@@ -81,6 +83,11 @@ function displayTime(value: string) {
         <UButton color="white" :loading="pending === 'logout'" @click="act('logout', async () => { await auth.logout() })">Выйти</UButton>
       </div>
     </header>
+    <section v-if="portals.length" class="flex flex-wrap gap-2" aria-label="Клиентские порталы">
+      <UButton v-for="portal in portals" :key="portal.slug" color="white" :to="portal.href" external>
+        Портал клиента · {{ portal.name }}
+      </UButton>
+    </section>
     <section v-if="token" class="bg-white rounded-3xl shadow-card p-6 space-y-3">
       <h2 class="font-semibold">Подтвердить email</h2>
       <UButton :loading="pending === 'confirm'" @click="confirmEmail">Подтвердить адрес</UButton>

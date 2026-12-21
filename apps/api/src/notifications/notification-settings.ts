@@ -1,7 +1,15 @@
 import { ArrayMaxSize, IsArray, IsIn } from 'class-validator';
 import type { NotificationType, Prisma } from '@prisma/client';
 
-export const CATEGORIES = ['tasks', 'deadlines', 'clients', 'reports', 'chat', 'calendar'] as const;
+export const CATEGORIES = [
+  'tasks',
+  'deadlines',
+  'clients',
+  'reports',
+  'chat',
+  'calendar',
+  'projects',
+] as const;
 export type NotificationCategory = (typeof CATEGORIES)[number];
 
 export class NotificationSettingsDto {
@@ -17,6 +25,7 @@ export function disabledCategories(value: Prisma.JsonValue | undefined): Notific
 }
 
 export function notificationCategory(type: NotificationType): NotificationCategory {
+  if (type === 'PROJECT_ASSIGNED') return 'projects';
   if (type === 'CHAT_MESSAGE') return 'chat';
   if (type === 'CALENDAR_REMINDER') return 'calendar';
   if (type === 'REPORT_READY') return 'reports';
