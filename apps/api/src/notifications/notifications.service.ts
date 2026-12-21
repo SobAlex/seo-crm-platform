@@ -1,5 +1,10 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
-import type { Notification, NotificationType, Prisma } from '@prisma/client';
+import {
+  ProjectStatus,
+  type Notification,
+  type NotificationType,
+  type Prisma,
+} from '@prisma/client';
 import { scopeFor } from '../access';
 import type { AuthPayload } from '../auth/auth.types';
 import { taskViewWhere, reportWhere, projectWhere } from '../object-access';
@@ -79,12 +84,17 @@ export class NotificationsService {
       [...new Set(rows.filter(filter).map(getId).filter((id): id is string => Boolean(id)))];
     const taskCategories = ['tasks', 'deadlines'];
     const taskIds = ids(row => taskCategories.includes(category(row)), taskId);
+    const projectIds = ids(
+      (row) => row.type === 'PROJECT_ASSIGNED',
+      (row) => row.objectId,
+    );
     const roomIds = ids(row => category(row) === 'chat', row => row.objectId);
     const reportIds = ids(row => category(row) === 'reports', row => row.objectId);
     const calendarIds = ids(row => category(row) === 'calendar', row => row.objectId).filter(id => /^[a-f\d-]{36}$/.test(id));
     const approvalIds = ids(row => row.type === 'CLIENT_APPROVAL', row => row.objectId);
     const briefIds = ids(row => row.type === 'BRIEF_COMPLETED', row => row.objectId);
-    const [tasks, chat, reports, calendar, approvals, briefs] = await Promise.all([
+    const [tasks, chat, reports, calendar, approvals, briefs, projects] =
+      await Promise.all([
       taskIds.length && scopeFor(actor, 'task.view') !== 'deny' ? this.prisma.task.findMany({ where: { ...taskViewWhere(actor), id: { in: taskIds } }, select: { id: true, deadline: true, lifecycleStatus: true, primaryMembership: { select: { isActive: true, blockedAt: true, user: { select: { blockedAt: true } } } } } }) : [],
       this.prisma.chatMessage.findMany({ where: { id: { in: roomIds }, deletedAt: null,
         room: { companyId: actor.companyId, members: { some: { userId: actor.sub } } }, }, select: { id: true } }),
@@ -100,15 +110,28 @@ export class NotificationsService {
       briefIds.length && scopeFor(actor, 'client.view') === 'workspace' ? this.prisma.clientBrief.findMany({ where: { id: { in: briefIds },
         trashedAt: null, archivedAt: null, client: { companyId: actor.companyId, archivedAt: null, trashedAt: null },
       }, select: { id: true } }) : [],
+        projectIds.length && scopeFor(actor, 'project.view') !== 'deny'
+          ? this.prisma.project.findMany({
+              where: {
+                ...projectWhere(actor, 'project.view'),
+                id: { in: projectIds },
+                archivedAt: null,
+                status: { not: ProjectStatus.ARCHIVED },
+              },
+              select: { id: true },
+            })
+          : [],
     ]);
     const valid = {
       tasks: new Map(tasks.map(row => [row.id, row])), chat: new Set(chat.map(row => row.id)), reports: new Set(reports.map(row => row.id)),
       calendar: new Map(calendar.map(row => [row.id, row.remindAt?.toISOString()])),
       approvals: new Map(approvals.map(row => [row.id, row])), briefs: new Set(briefs.map(row => row.id)),
+      projects: new Set(projects.map((row) => row.id)),
     };
     return rows.filter(row => {
       const group = category(row);
       const id = row.objectId ?? '';
+      if (group === 'projects') return valid.projects.has(id);
       if (taskCategories.includes(group)) {
         const task = valid.tasks.get(taskId(row) ?? '');
         if (!task) return false;

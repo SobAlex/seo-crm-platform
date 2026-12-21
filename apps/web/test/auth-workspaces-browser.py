@@ -145,7 +145,9 @@ def main():
         invitations.close()
 
         directory_project = "Проект вне команды"
-        assert api(b, "/api/projects", "POST", {"name": directory_project, "domain": "example.test"})["status"] == 201
+        created = api(b, "/api/projects", "POST", {"name": directory_project, "domain": "example.test"})
+        assert created["status"] == 201
+        project = created["data"]
         directory = ctx.new_page()
         directory.goto(host_b + "/projects")
         expect(directory.get_by_text(directory_project, exact=True)).to_be_visible()
@@ -153,6 +155,16 @@ def main():
         capture(directory, "all-projects", full_page=True)
         directory.get_by_role("button", name="Мои", exact=True).click()
         expect(directory.get_by_text(directory_project, exact=True)).to_have_count(0)
+        manager = api(accept, "/api/auth/me")["data"]
+        assert api(b, f"/api/projects/{project['id']}/members", "POST", {
+            "userId": manager["id"], "projectRole": "PM"
+        })["status"] == 200
+        directory.get_by_role("button", name="Уведомления", exact=True).click()
+        notice = directory.get_by_role("button", name=re.compile("Назначение на проект"))
+        expect(notice).to_contain_text(f"«{directory_project}» · Менеджер проекта · Инициатор —")
+        notice.click()
+        directory.wait_for_url(f"{host_b}/projects/{project['slug']}")
+        print("PASS project assignment notice and link", flush=True)
         directory.close()
         assert api(a, "/api/auth/me")["data"]["role"] == "owner"
         assert api(a, "/api/auth/me", headers={"x-forwarded-host": urlparse(host_b).netloc})["data"]["role"] == "owner"
@@ -202,19 +214,34 @@ def main():
         assert select.evaluate("url => fetch(url).then(r => r.status)", link_path) == 404
         print("PASS same-origin file upload/read and cross-company denial", flush=True)
 
+        assert api(b, "/api/clients", "POST", {
+            "name": "Другая карточка клиента", "contactPerson": "Другой контакт",
+            "email": f"other-card-{suffix}@example.test"
+        })["status"] == 201
+        client_email = f"client-{suffix}@example.test"
         card = api(b, "/api/clients", "POST", {
-            "name": "Клиент браузерного теста", "contactPerson": "Тест", "email": f"card-{suffix}@example.test"
+            "name": "Клиент браузерного теста", "contactPerson": "Тестовый контакт", "email": client_email
         })
         assert card["status"] == 201, card["data"]
+        client_admin = other.new_page()
+        client_admin.goto(f"{host_b}/clients/{card['data']['id']}")
+        client_admin.get_by_role("button", name="Пригласить в портал", exact=True).click()
+        invitation_form = client_admin.get_by_role("dialog")
+        expect(invitation_form.get_by_text("Клиент браузерного теста", exact=True)).to_be_visible()
+        expect(invitation_form.get_by_role("combobox")).to_have_count(0)
+        expect(invitation_form.get_by_role("textbox", name="Email контакта")).to_have_value(client_email)
+        expect(invitation_form.get_by_role("textbox", name="Имя контакта")).to_have_value("Тестовый контакт")
+        invitation_form.get_by_role("button", name="Отправить приглашение", exact=True).click()
+        expect(invitation_form).to_have_count(0)
+        client_admin.close()
+        print("PASS client invitation binds the open card and prefills its contact", flush=True)
         for role, path, title in (
             ("client", "/portal", "Портал клиента"),
             ("contractor", "/tasks/assigned", "Назначенные задачи"),
         ):
             address = f"{role}-{suffix}@example.test"
-            data = {"email": address, "role": role}
-            if role == "client":
-                data["clientId"] = card["data"]["id"]
-            assert api(b, "/api/invites", "POST", data)["data"]["delivery"] == "queued"
+            if role == "contractor":
+                assert api(b, "/api/invites", "POST", {"email": address, "role": role})["data"]["delivery"] == "queued"
             outsider = browser.new_context(ignore_https_errors=True)
             page = outsider.new_page()
             page.goto(mail_link(args.inbox, address, "/register", args.origin))

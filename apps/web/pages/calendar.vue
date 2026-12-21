@@ -6,7 +6,7 @@ useHead({ title: 'Календарь — SEO Control' })
 
 interface CalendarData { events: CalendarEvent[]; projects: CalendarChoice[]; clients: CalendarChoice[]; employees: CalendarChoice[] }
 const categoryNames = { tasks: 'Задачи и комментарии', deadlines: 'Сроки задач', clients: 'Брифы и согласования',
-  reports: 'Отчёты', chat: 'Чаты', calendar: 'Рабочий календарь' }
+  reports: 'Отчёты', chat: 'Чаты', calendar: 'Рабочий календарь', projects: 'Назначения на проекты' }
 const tabs = [{ value: 'calendar', label: 'Календарь' }, { value: 'settings', label: 'Уведомления' }]
 const tab = ref('calendar')
 const today = localDay(new Date())

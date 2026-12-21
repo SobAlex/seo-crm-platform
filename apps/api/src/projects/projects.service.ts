@@ -8,6 +8,7 @@ import { calendarMonth, metricMonth, percentage } from '../analytics/metrics';
 import { BillingService, countsAsStaff } from '../billing/billing.service';
 import { resolveClientId } from '../clients/clients.service';
 import { personFullName } from '../common/helpers';
+import { NotificationsService } from '../notifications/notifications.service';
 import { projectWhere, reportWhere, taskViewWhere } from '../object-access';
 import { PrismaService } from '../prisma/prisma.service';
 import {
@@ -68,12 +69,20 @@ type PlanWork = {
   roadmapTaskTemplateId?: string | null;
 };
 
+const projectRoleNames: Record<ProjectRole, string> = {
+  PM: 'Менеджер проекта',
+  SEO_LEAD: 'Руководитель SEO',
+  EXECUTOR: 'SEO-специалист',
+  GUEST: 'Гость',
+};
+
 @Injectable()
 export class ProjectsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly billing: BillingService,
     private readonly budget: BudgetService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   async list(actor: AuthPayload, rawKpiMonth?: string, scopeParam?: string) {
@@ -587,8 +596,20 @@ export class ProjectsService {
           });
         }
       }
-      await this.setResponsibleMember(tx, actingMember, project.id, dto.pmId, 'PM');
-      await this.setResponsibleMember(tx, actingMember, project.id, dto.seoId, 'SEO_LEAD');
+      await this.setResponsibleMember(
+        tx,
+        actingMember,
+        project,
+        dto.pmId,
+        'PM',
+      );
+      await this.setResponsibleMember(
+        tx,
+        actingMember,
+        project,
+        dto.seoId,
+        'SEO_LEAD',
+      );
 
       await tx.activityLog.create({
         data: {
@@ -649,8 +670,20 @@ export class ProjectsService {
           targetKpis: dto.kpis ?? current.targetKpis ?? [],
         },
       });
-      await this.setResponsibleMember(tx, actingMember, project.id, dto.pmId, 'PM');
-      await this.setResponsibleMember(tx, actingMember, project.id, dto.seoId, 'SEO_LEAD');
+      await this.setResponsibleMember(
+        tx,
+        actingMember,
+        project,
+        dto.pmId,
+        'PM',
+      );
+      await this.setResponsibleMember(
+        tx,
+        actingMember,
+        project,
+        dto.seoId,
+        'SEO_LEAD',
+      );
       if (start && (dto.targetTraffic !== undefined || dto.targetLeads !== undefined)) {
         const values = { targetTraffic: dto.targetTraffic, targetLeads: dto.targetLeads };
         const key = { projectId: project.id, periodMonth: start };
@@ -668,11 +701,12 @@ export class ProjectsService {
   private async setResponsibleMember(
     tx: Prisma.TransactionClient,
     actor: AuthPayload,
-    projectId: string,
+    project: { id: string; name: string },
     userId: string | undefined,
     role: 'PM' | 'SEO_LEAD',
   ) {
     if (!userId) return;
+    const projectId = project.id;
     const assignments = await tx.projectMember.findMany({ where: { projectId, projectRole: role } });
     const previous = responsibleMember(assignments, role);
     if (previous?.userId === userId) return;
@@ -690,6 +724,35 @@ export class ProjectsService {
     await this.logTeam(tx, actor, projectId, saved.id, 'project.team.primary', {
       userId, role, previousUserId: previous?.userId ?? null,
     });
+    if (!assignments.some((assignment) => assignment.userId === userId)) {
+      await this.notifyProjectAssignment(tx, actor, project, saved);
+    }
+  }
+
+  private async notifyProjectAssignment(
+    tx: Prisma.TransactionClient,
+    actor: AuthPayload,
+    project: { id: string; name: string },
+    assignment: { id: string; userId: string; projectRole: ProjectRole },
+  ) {
+    if (assignment.userId === actor.sub) return;
+    const initiator = await tx.user.findUnique({
+      where: { id: actor.sub },
+      select: { firstName: true, lastName: true },
+    });
+    await this.notifications.record(tx, [
+      {
+        companyId: actor.companyId,
+        userId: assignment.userId,
+        actorId: actor.sub,
+        objectId: project.id,
+        type: 'PROJECT_ASSIGNED',
+        eventKey: 'project:assignment:' + assignment.id,
+        title: 'Назначение на проект',
+        message: `«${project.name}» · ${projectRoleNames[assignment.projectRole]} · Инициатор — ${personFullName(initiator)}`,
+        link: '/projects/' + projectSlug(project.id),
+      },
+    ]);
   }
 
   private async teamCandidate(tx: Prisma.TransactionClient, actor: AuthPayload, userId: string, role: ProjectRole) {
@@ -780,7 +843,17 @@ export class ProjectsService {
       const key = { projectId: project.id, userId: candidate.userId, projectRole: dto.projectRole };
       const existing = await tx.projectMember.findUnique({ where: { projectId_userId_projectRole: key } });
       const saved = existing ?? await tx.projectMember.create({ data: { ...key, companyId: actor.companyId } });
-      if (!existing) await this.logTeam(tx, current, project.id, saved.id, 'project.team.added', key);
+      if (!existing) {
+        await this.logTeam(
+          tx,
+          current,
+          project.id,
+          saved.id,
+          'project.team.added',
+          key,
+        );
+        await this.notifyProjectAssignment(tx, current, project, saved);
+      }
       const { firstName, lastName, email } = candidate.user;
       return {
         id: saved.id,

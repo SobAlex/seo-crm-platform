@@ -722,6 +722,77 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
     })).toBe(1);
   });
 
+  it('notifies staff of new project assignments once and rechecks access after removal', async () => {
+    const tenant = await register('project-notices');
+    const address = email('project-notices-specialist');
+    await inviteAndDeliver(tenant, address, 'seo_specialist');
+    const accepted = await accept(mailbox.get(address)!).expect(201);
+    const { sessionToken } = accepted.body as { sessionToken: string };
+    const session = await enter(sessionToken, tenant.host);
+    const specialist = await prisma.user.findUniqueOrThrow({
+      where: { email: address },
+    });
+    const owner = await prisma.user.findUniqueOrThrow({
+      where: { email: tenant.email },
+    });
+    const staff = (method: Parameters<typeof call>[0], path: string) =>
+      call(method, path, tenant.workspace, tenant.host);
+    const create = async (name: string, seoId?: string) => {
+      const result = await staff('post', '/api/projects')
+        .send({ name, seoId })
+        .expect(201);
+      return result.body as { id: string; slug: string };
+    };
+    const initial = await create('Первое назначение', specialist.id);
+    await staff('put', '/api/projects/' + initial.id)
+      .send({ name: 'Первое назначение', seoId: specialist.id })
+      .expect(200);
+    const later = await create('Добавление в команду');
+    const membersPath = '/api/projects/' + later.id + '/members';
+    const add = () =>
+      staff('post', membersPath)
+        .send({ userId: specialist.id, projectRole: 'EXECUTOR' })
+        .expect(201);
+    const [assignment] = await Promise.all([add(), add()]);
+    const notices = await call(
+      'get',
+      '/api/notifications',
+      session,
+      tenant.host,
+    ).expect(200);
+    expect(notices.body).toMatchObject({
+      unreadCount: 2,
+      items: [
+        {
+          type: 'PROJECT_ASSIGNED',
+          title: 'Назначение на проект',
+          message: `«Добавление в команду» · SEO-специалист · Инициатор — ${owner.firstName} ${owner.lastName}`,
+          link: '/projects/' + later.slug,
+        },
+        {
+          type: 'PROJECT_ASSIGNED',
+          title: 'Назначение на проект',
+          message: `«Первое назначение» · Руководитель SEO · Инициатор — ${owner.firstName} ${owner.lastName}`,
+          link: '/projects/' + initial.slug,
+        },
+      ],
+    });
+    const notice = (notices.body as { items: { id: string }[] }).items[0];
+    const markRead = '/api/notifications/' + notice.id + '/read';
+    await call('put', markRead, b.workspace, b.host).expect(404);
+    const { id: assignmentId } = assignment.body as { id: string };
+    await staff('delete', membersPath + '/' + assignmentId).expect(200);
+    await call('get', '/api/notifications', session, tenant.host)
+      .expect(200)
+      .expect(({ body }) =>
+        expect(body).toMatchObject({
+          unreadCount: 1,
+          items: [{ link: '/projects/' + initial.slug }],
+        }),
+      );
+    await call('put', markRead, session, tenant.host).expect(404);
+  });
+
   it('gives a contractor only their assigned task details and their own time entries', async () => {
     const tenant = await register('contractor-details');
     const address = email('assigned-reader');

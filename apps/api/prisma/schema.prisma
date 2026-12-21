@@ -121,6 +121,7 @@ enum SubscriptionStatus {
 }
 
 enum NotificationType {
+  PROJECT_ASSIGNED
   TASK_ASSIGNED
   TASK_SUBMITTED
   TASK_REWORK

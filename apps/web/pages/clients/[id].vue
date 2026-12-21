@@ -25,6 +25,7 @@ const INVITE_TIP = 'Приглашать в портал может владел
 const client = ref({
   id: '',
   name: '',
+  email: '',
   meta: ''
 })
 const logo = ref('')
@@ -134,6 +135,7 @@ async function loadClient() {
     }>(`/api/clients/${id}`, { credentials: 'include' })
     client.value.id = row.id
     client.value.name = row.name
+    client.value.email = row.email || ''
     clientBrief.value = row.brief || { id: null, status: null, state: 'none', publicToken: null }
     crumbName.value = row.name.replace(/^ООО |^АО |^ИП /, '')
     client.value.meta = [row.inn ? `ИНН ${row.inn}` : '', row.city || '', row.since].filter(Boolean).join(' · ')
@@ -161,6 +163,7 @@ async function loadClient() {
       void focusHashComment()
     }
   } catch {
+    client.value.id = ''
     client.value.name = 'Клиент не найден'
     crumbName.value = 'Не найден'
     projects.value = []
@@ -355,7 +358,7 @@ const DOC_ICON = 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01
     <template #actions>
       <SharedLifecycleActions v-if="client.id && can('client.manage')" kind="client" :record-id="client.id" @changed="navigateTo('/clients')" />
       <AccessGate :allowed="can('users.invite')" :tip="INVITE_TIP">
-        <UButton color="white" class="rounded-full hidden md:inline-flex" :disabled="!can('users.invite')" :data-deny-tip="INVITE_TIP" @click="inviteOpen = true">Пригласить в портал</UButton>
+        <UButton color="white" class="rounded-full hidden md:inline-flex" :disabled="!client.id || !can('users.invite')" :data-deny-tip="INVITE_TIP" @click="inviteOpen = true">Пригласить в портал</UButton>
       </AccessGate>
       <UButton v-if="client.id && can('users.invite')" color="white" @click="invitationsOpen = true">Приглашения</UButton>
       <AccessGate :allowed="can('client.manage')" :tip="MANAGE_TIP">
@@ -543,9 +546,12 @@ const DOC_ICON = 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01
 
     <template #bottom>
       <ModalsClientInvite
+        v-if="client.id"
+        :key="client.id"
         v-model="inviteOpen"
-        :prefill-client="client.id || String(route.params.id || '')"
-        :prefill-email="primaryEmail"
+        :client-id="client.id"
+        :client-name="client.name"
+        :prefill-email="primaryEmail || client.email"
         :prefill-contact="primaryContact?.name || ''"
         @invited="invitationVersion++"
       />
