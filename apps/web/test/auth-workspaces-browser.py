@@ -17,7 +17,7 @@ from playwright.sync_api import expect, sync_playwright
 PASSWORD = "Stage6-browser-local-pass"
 
 
-def mail_link(inbox, address, path, origin):
+def mail_link(inbox, address, path, origin, sender_name=None):
     match_link = re.compile(re.escape(origin + path) + r"#token=[A-Za-z0-9_-]{43}")
     timeout = time.monotonic() + 15
     while time.monotonic() < timeout:
@@ -26,6 +26,8 @@ def mail_link(inbox, address, path, origin):
             if address in str(msg["To"]):
                 match = match_link.search(msg.get_body(preferencelist=("plain",)).get_content())
                 if match:
+                    if sender_name:
+                        assert msg["From"].addresses[0].display_name == sender_name
                     return match.group(0)
         time.sleep(0.1)
     raise AssertionError("Expected test message was not captured")
@@ -76,7 +78,15 @@ def main():
     parser.add_argument("--origin", default="https://crm.test:3443")
     parser.add_argument("--inbox", required=True, type=Path)
     parser.add_argument("--expected-plan", choices=("trial", "internal-test"), default="trial")
+    parser.add_argument("--screenshots", type=Path)
     args = parser.parse_args()
+    if args.screenshots:
+        args.screenshots.mkdir(parents=True, exist_ok=True)
+
+    def capture(page, name, full_page=False):
+        if args.screenshots:
+            page.screenshot(path=str(args.screenshots / f"{name}.png"),
+                            animations="disabled", full_page=full_page)
     url = urlparse(args.origin)
     assert url.scheme == "https" and url.hostname == "crm.test" and not url.path
     suffix = uuid4().hex[:10]
@@ -109,13 +119,41 @@ def main():
         print("PASS unrelated and unknown workspace routes", flush=True)
 
         opened = api(b, "/api/invites", "POST", {"email": a_email, "role": "account_manager"})
-        assert opened["status"] == 200 and opened["data"]["delivery"] == "submitted"
-        link = mail_link(args.inbox, a_email, "/register", args.origin)
+        assert opened["status"] == 200 and opened["data"]["delivery"] == "queued"
+        link = mail_link(args.inbox, a_email, "/register", args.origin, sender_name="Бета CRM")
+        wrong_account = other.new_page()
+        wrong_account.goto(link)
+        expect(wrong_account.get_by_role("button", name="Выйти и продолжить")).to_be_visible()
+        capture(wrong_account, "invitation-other-session")
+        assert api(b, "/api/auth/me")["data"]["role"] == "owner"
+        wrong_account.close()
         accept = ctx.new_page()
         accept.goto(link)
         accept.get_by_role("button", name="Принять приглашение").click()
         accept.wait_for_url(host_b + "/")
         assert api(accept, "/api/auth/me")["data"]["role"] == "account_manager"
+        used = ctx.new_page()
+        used.goto(link)
+        used.get_by_role("button", name="Перейти в рабочее пространство").click()
+        used.wait_for_url(host_b + "/")
+        used.close()
+        invitations = other.new_page()
+        invitations.goto(host_b + "/executors")
+        invitations.get_by_role("button", name="Приглашения", exact=True).click()
+        expect(invitations.get_by_text("Принято SMTP", exact=True)).to_be_visible()
+        capture(invitations, "invitation-delivery-status")
+        invitations.close()
+
+        directory_project = "Проект вне команды"
+        assert api(b, "/api/projects", "POST", {"name": directory_project, "domain": "example.test"})["status"] == 201
+        directory = ctx.new_page()
+        directory.goto(host_b + "/projects")
+        expect(directory.get_by_text(directory_project, exact=True)).to_be_visible()
+        expect(directory.get_by_role("link", name=directory_project, exact=True)).to_have_count(0)
+        capture(directory, "all-projects", full_page=True)
+        directory.get_by_role("button", name="Мои", exact=True).click()
+        expect(directory.get_by_text(directory_project, exact=True)).to_have_count(0)
+        directory.close()
         assert api(a, "/api/auth/me")["data"]["role"] == "owner"
         assert api(a, "/api/auth/me", headers={"x-forwarded-host": urlparse(host_b).netloc})["data"]["role"] == "owner"
 
@@ -176,18 +214,29 @@ def main():
             data = {"email": address, "role": role}
             if role == "client":
                 data["clientId"] = card["data"]["id"]
-            assert api(b, "/api/invites", "POST", data)["data"]["delivery"] == "submitted"
+            assert api(b, "/api/invites", "POST", data)["data"]["delivery"] == "queued"
             outsider = browser.new_context(ignore_https_errors=True)
             page = outsider.new_page()
             page.goto(mail_link(args.inbox, address, "/register", args.origin))
-            page.get_by_role("button", name="У меня ещё нет аккаунта").click()
+            expect(page.get_by_role("button", name="Создать пароль и войти")).to_be_visible()
+            if role == "client":
+                page.set_viewport_size({"width": 390, "height": 844})
+                capture(page, "invitation-new-client")
             page.locator("#invite-name").fill("Тест")
             page.locator("#invite-new-password").fill(PASSWORD)
-            page.get_by_role("button", name="Создать аккаунт и принять").click()
+            page.get_by_role("button", name="Создать пароль и войти").click()
             page.wait_for_url(host_b + path)
             expect(page.get_by_role("heading", name=title)).to_be_visible()
+            if role == "client":
+                expect(page.get_by_text("Клиент браузерного теста", exact=True)).to_be_visible()
+                capture(page, "client-portal")
             assert api(page, "/api/auth/me")["data"]["role"] == role
             assert api(page, "/api/projects")["status"] == 403
+            if role == "client":
+                page.get_by_role("link", name="Мой профиль", exact=True).click()
+                page.wait_for_url(args.origin + "/profile")
+                page.get_by_role("link", name="Портал клиента · Бета CRM").click()
+                page.wait_for_url(host_b + "/portal")
             outsider.close()
         print("PASS new client and contractor accepting and reaching separate restricted views", flush=True)
 
@@ -199,6 +248,21 @@ def main():
         single.locator("#login-password").press("Enter")
         single.wait_for_url(host_b + "/")
         assert api(single, "/api/auth/me")["data"]["role"] == "owner"
+
+        assert api(a, "/api/invites", "POST", {"email": b_email, "role": "account_manager"})["data"]["delivery"] == "queued"
+        signed_out = browser.new_context(ignore_https_errors=True)
+        existing = signed_out.new_page()
+        existing.goto(mail_link(args.inbox, b_email, "/register", args.origin))
+        expect(existing.get_by_role("button", name="Войти и принять")).to_be_visible()
+        expect(existing.locator("#invite-new-password")).to_have_count(0)
+        capture(existing, "invitation-existing-account")
+        existing.locator("#invite-password").fill(PASSWORD)
+        existing.get_by_role("button", name="Войти и принять").click()
+        existing.wait_for_url(host_a + "/")
+        assert api(existing, "/api/auth/me")["data"]["role"] == "account_manager"
+        signed_out.close()
+        print("PASS signed-out existing invitee", flush=True)
+
         assert api(select, "/api/auth/logout", "POST")["status"] == 200
         assert api(a, "/api/auth/me")["status"] == 401
         assert api(select, "/api/auth/me")["status"] == 401

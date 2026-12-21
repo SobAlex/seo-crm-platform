@@ -57,10 +57,9 @@ def invited_page(browser, owner, args, workspace, role, client_id=None):
     context = browser.new_context(ignore_https_errors=True, viewport={"width": 390, "height": 844})
     page = context.new_page()
     page.goto(auth.mail_link(args.inbox, address, "/register", args.origin))
-    page.get_by_role("button", name="У меня ещё нет аккаунта").click()
     page.locator("#invite-name").fill("Тест Этапа")
     page.locator("#invite-new-password").fill(auth.PASSWORD)
-    page.get_by_role("button", name="Создать аккаунт и принять").click()
+    page.get_by_role("button", name="Создать пароль и войти").click()
     home = "/portal" if role == "client" else "/tasks/assigned" if role == "contractor" else "/"
     page.wait_for_url(workspace + home)
     user = checked(page, "/api/auth/me")

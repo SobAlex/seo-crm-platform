@@ -191,7 +191,10 @@ def predecessor_replay(cluster):
     migration_dir = schema.parent / "migrations"
     migration_dir.mkdir()
     shutil.copyfile(API / "prisma/migrations/migration_lock.toml", migration_dir / "migration_lock.toml")
-    for migration in MIGRATIONS[:-1]:
+    carryover_migration = "20261213063000_preserve_task_plan_origin"
+    for migration in MIGRATIONS:
+        if migration.name == carryover_migration:
+            break
         shutil.copytree(migration, migration_dir / migration.name)
     run([API / "node_modules/.bin/prisma", "migrate", "deploy", "--schema", schema],
         cwd=schema.parent, env=previous)
@@ -210,6 +213,9 @@ def predecessor_replay(cluster):
                     'stage8-plan', '2026-02', 'fixture', TIMESTAMP '2026-02-03');
         INSERT INTO "TaskTimeLog" (id, "taskId", "userId", hours, "loggedAt")
             VALUES ('stage8-hours', 'stage8-task', 'stage8-user', 2, TIMESTAMP '2026-02-03');
+        INSERT INTO "Invitation" (id, "companyId", email, role, "expiresAt", "tokenDigest", "issuedById")
+            VALUES ('stage8-invite', 'stage8-company', 'invited@example.test', 'contractor',
+                    TIMESTAMP '2027-02-03', repeat('a', 64), 'stage8-user');
     """, previous)
     dump = cluster.root / "previous.dump"
     run(["pg_dump", "-Fc", "--file", dump], env=previous)
@@ -226,6 +232,14 @@ def predecessor_replay(cluster):
     if retained != "stage8-task|stage8-plan|2026-01|2026-02-03|stage8-hours|2.00":
         raise RegressionError("Migration of restored predecessor failed to repair the plan month or preserve task history")
     print("PASS upgrade from restored previous schema, original plan month repaired and time retained", flush=True)
+    retained_invite = cluster.sql("""
+        SELECT id, status, email, "tokenDigest" = repeat('a', 64), "requestId" IS NULL,
+               NOT EXISTS (SELECT 1 FROM "InvitationDeliveryAttempt" a WHERE a."invitationId" = i.id)
+        FROM "Invitation" i WHERE id = 'stage8-invite';
+    """, target)
+    if retained_invite != "stage8-invite|PENDING|invited@example.test|t|t|t":
+        raise RegressionError("Queue migration changed a legacy invitation or scheduled an unsolicited email")
+    print("PASS legacy invitation and token digest retained without scheduling delivery", flush=True)
 
 
 def core(cluster):
@@ -278,7 +292,7 @@ def child(stack, args, env, log):
     stack.callback(stop)
 
 
-def browser_lane(cluster, lane, plan, full):
+def browser_lane(cluster, lane, plan, full, screenshots):
     env = cluster.database(lane)
     prisma(env, "migrate", "deploy")
     ports = set()
@@ -303,8 +317,10 @@ def browser_lane(cluster, lane, plan, full):
               env, cluster.root / (lane + "-proxy.log"))
         wait_http(api, "/api/health")
         browser_args = ["--origin", origin, "--inbox", inbox]
-        output = run([sys.executable, WEB / "test/auth-workspaces-browser.py", *browser_args, "--expected-plan", plan],
-                     capture=True)
+        auth_browser_args = [*browser_args, "--expected-plan", plan]
+        if screenshots:
+            auth_browser_args.extend(["--screenshots", screenshots / lane])
+        output = run([sys.executable, WEB / "test/auth-workspaces-browser.py", *auth_browser_args], capture=True)
         print(output, end="", flush=True)
         if full:
             output = run([sys.executable, WEB / "test/stage-7-browser.py", *browser_args], capture=True)
@@ -313,27 +329,33 @@ def browser_lane(cluster, lane, plan, full):
                 raise RegressionError("Expected 18 routes at all four viewport widths")
 
 
-def browser(cluster):
+def browser(cluster, screenshots):
     build = cluster.database("browser_build")
     prisma(build, "generate")
     run([*PNPM, "build"], env=build)
     run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-days", "2",
          "-subj", "/CN=crm.test", "-addext", "subjectAltName=DNS:crm.test,DNS:*.crm.test",
          "-keyout", cluster.root / "browser-key.pem", "-out", cluster.root / "browser.pem"], capture=True)
-    browser_lane(cluster, "trial", "trial", full=True)
-    browser_lane(cluster, "internal", "internal-test", full=False)
+    browser_lane(cluster, "trial", "trial", full=True, screenshots=screenshots)
+    browser_lane(cluster, "internal", "internal-test", full=False, screenshots=screenshots)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("suite", choices=("core", "browser"))
+    parser.add_argument("--screenshots", type=Path, help="save invitation and access screenshots from the browser suite")
     args = parser.parse_args()
+    if args.screenshots and args.suite != "browser":
+        parser.error("--screenshots requires the browser suite")
     os.umask(0o077)
     print(run(["node", "--version"], capture=True).strip(), flush=True)
     print("pnpm " + run([*PNPM, "--version"], capture=True).strip(), flush=True)
     with TemporaryDirectory(prefix="crm-reg-", dir="/tmp") as path:
         with temporary_cluster(Path(path)) as cluster:
-            {"core": core, "browser": browser}[args.suite](cluster)
+            if args.suite == "core":
+                core(cluster)
+            else:
+                browser(cluster, args.screenshots)
 
 
 if __name__ == "__main__":

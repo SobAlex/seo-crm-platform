@@ -92,9 +92,7 @@ async function loadData() {
     ])
     rawMembers.value = mRows
     vacationsList.value = vRows
-    members.value = mRows
-      .filter(m => m.role !== 'client' || can('users.deactivate'))
-      .map(m => {
+    members.value = mRows.map(m => {
         const meta = ROLE_META[m.role] ?? { label: 'Неизвестная роль', short: '—', cls: 'bg-zinc-100 text-zinc-700' }
         const cap = m.monthlyHoursQuota
         const pct = cap && cap > 0 ? Math.round((m.spentHours / cap) * 100) : null

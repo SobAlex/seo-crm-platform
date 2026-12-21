@@ -158,6 +158,7 @@ const completedAtLabel = computed(() => {
 <template>
   <div class="min-h-screen bg-[#f5f5f7] py-8 sm:py-12 px-4">
     <div class="max-w-3xl mx-auto space-y-6">
+      <UButton v-if="$route.query.from === 'portal'" color="white" to="/portal">В портал клиента</UButton>
       <div v-if="loading" class="bg-white rounded-2xl shadow-card p-8 text-sm text-zinc-500">
         Загрузка анкеты брифа…
       </div>

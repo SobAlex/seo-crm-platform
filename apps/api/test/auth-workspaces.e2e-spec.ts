@@ -1,13 +1,18 @@
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { METRIC_PROVIDER, type AnalyticsProvider } from '../src/analytics/analytics.provider';
 import { AppModule } from '../src/app.module';
 import { challengeFor, digest, workspaceHost } from '../src/auth/auth-config';
 import { requestValidation } from '../src/auth/input-validation';
-import { MailService, type InviteMail } from '../src/mail/mail.service';
+import {
+  MailService,
+  type InviteMail,
+  type MailResult,
+} from '../src/mail/mail.service';
 import { WorkRemindersService } from '../src/notifications/work-reminders.service';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { assertDisposableDatabase } from './disposable-database';
@@ -24,6 +29,17 @@ const randomToken = () => randomBytes(32).toString('base64url');
 let smtpWorks = true;
 const deliverReport = jest.fn();
 const deliverBrief = jest.fn();
+const deliverInvite = jest.fn(
+  (to: string, data: InviteMail): Promise<MailResult> => {
+    if (!smtpWorks)
+      return Promise.resolve({ accepted: false, failureCode: 'SMTP_450' });
+    mailbox.set(
+      to,
+      new URLSearchParams(new URL(data.inviteUrl).hash.slice(1)).get('token')!,
+    );
+    return Promise.resolve({ accepted: true });
+  },
+);
 
 type Tenant = { email: string; slug: string; id: string; userId: string; global: string; workspace: string; host: string };
 
@@ -46,7 +62,7 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
       .overrideProvider(METRIC_PROVIDER).useValue({ read: readProvider })
       .overrideProvider(MailService).useValue({
         sendAccountLink: (to: string, url: string) => capture(to, url),
-        sendInvite: (to: string, data: InviteMail) => capture(to, data.inviteUrl),
+        deliverInvite,
         deliverReport,
         deliverBrief,
       }).compile();
@@ -117,6 +133,30 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
     return call('post', '/api/invites', tenant.workspace, tenant.host).send({ email: address, role, clientId });
   }
 
+  async function waitForDelivery(id: string, status: 'ACCEPTED' | 'FAILED') {
+    for (let index = 0; index < 150; index++) {
+      const attempt = await prisma.invitationDeliveryAttempt.findFirst({
+        where: { invitationId: id },
+        orderBy: [{ queuedAt: 'desc' }, { id: 'desc' }],
+      });
+      if (attempt?.status === status) return attempt;
+      await delay(30);
+    }
+    throw new Error(`Invitation delivery did not reach ${status}`);
+  }
+
+  async function inviteAndDeliver(
+    tenant: Tenant,
+    address: string,
+    role: string,
+    clientId?: string,
+  ) {
+    const issued = await invite(tenant, address, role, clientId).expect(201);
+    const data = issued.body as { id: string; delivery: string };
+    await waitForDelivery(data.id, 'ACCEPTED');
+    return { body: data };
+  }
+
   function accept(token: string, global?: string) {
     return call('post', '/api/auth/register-by-invite', global).send(global
       ? { token } : { token, password: pass, firstName: 'Новый', lastName: 'Участник' });
@@ -179,13 +219,37 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
 
   it('keeps independent roles for an owner invited to another company', async () => {
     const original = await prisma.user.findUniqueOrThrow({ where: { id: a.userId } });
-    const created = await invite(b, a.email.toUpperCase(), 'pm').expect(201);
-    expect(created.body).toMatchObject({ role: 'account_manager', delivery: 'submitted', email: a.email });
+    const created = await inviteAndDeliver(b, a.email.toUpperCase(), 'pm');
+    expect(created.body).toMatchObject({
+      role: 'account_manager',
+      delivery: 'queued',
+      email: a.email,
+    });
     expect(created.body).not.toHaveProperty('tokenDigest');
     const raw = mailbox.get(a.email)!;
+    const validate = (session = '') =>
+      call('post', '/api/auth/invitation', session).send({ token: raw });
+    await validate()
+      .expect(201)
+      .expect(({ body }) => expect(body).toMatchObject({ mode: 'login' }));
+    await validate(b.global)
+      .expect(201)
+      .expect(({ body }) => expect(body).toMatchObject({ mode: 'switch' }));
     await accept(raw, b.global).expect(403);
+    await call('get', '/api/auth/me', b.global).expect(200);
+    await validate(a.global)
+      .expect(201)
+      .expect(({ body }) => expect(body).toMatchObject({ mode: 'accept' }));
     await accept(raw, a.global).expect(201);
-    await accept(raw, a.global).expect(404);
+    await validate(a.global)
+      .expect(201)
+      .expect(({ body }) => expect(body).toMatchObject({ mode: 'continue' }));
+    await validate(b.global).expect(404);
+    await accept(raw, a.global)
+      .expect(201)
+      .expect(({ body }) => {
+        expect(body).toEqual({ href: 'https://' + b.host + '/session/start' });
+      });
     sharedInB = await enter(a.global, b.host);
     expect((await call('get', '/api/auth/me', a.workspace, a.host)).body).toMatchObject({ role: 'owner', companyId: a.id });
     expect((await call('get', '/api/auth/me', sharedInB, b.host)).body).toMatchObject({ role: 'account_manager', companyId: b.id });
@@ -194,6 +258,68 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
     expect(await prisma.user.findUniqueOrThrow({ where: { id: a.userId } })).toEqual(original);
     await call('get', '/api/auth/me', sharedInB, a.host).expect(401);
     await call('get', '/api/auth/me', a.workspace, b.host).expect(401);
+  });
+
+  it('queues one invitation on concurrent retry and recovers from an SMTP rejection', async () => {
+    const address = email('retry-invite');
+    const requestId = randomUUID();
+    let rejectDelivery!: (result: MailResult) => void;
+    const smtp = new Promise<MailResult>((resolve) => {
+      rejectDelivery = resolve;
+    });
+    deliverInvite.mockImplementationOnce(() => smtp);
+    const create = () =>
+      call('post', '/api/invites', a.workspace, a.host)
+        .send({ email: address, role: 'contractor', requestId })
+        .expect(201);
+    let id: string;
+    try {
+      const [first, duplicate] = await Promise.all([create(), create()]);
+      id = (first.body as { id: string }).id;
+      expect(first.body).toMatchObject({ delivery: 'queued' });
+      expect(duplicate.body).toMatchObject({ id });
+      expect(
+        await prisma.invitationDeliveryAttempt.count({
+          where: { invitationId: id },
+        }),
+      ).toBe(1);
+      await call('post', '/api/invites', a.workspace, a.host)
+        .send({ email: email('other-invite'), role: 'contractor', requestId })
+        .expect(409);
+    } finally {
+      rejectDelivery({ accepted: false, failureCode: 'SMTP_450' });
+    }
+    expect((await waitForDelivery(id, 'FAILED')).failureCode).toBe('SMTP_450');
+    await call('post', '/api/invites/' + id + '/retry', b.workspace, b.host)
+      .send({ requestId: randomUUID() })
+      .expect(404);
+    const retryId = randomUUID();
+    const retry = () =>
+      call('post', '/api/invites/' + id + '/retry', a.workspace, a.host)
+        .send({ requestId: retryId })
+        .expect(201);
+    await Promise.all([retry(), retry()]);
+    await waitForDelivery(id, 'ACCEPTED');
+    await retry();
+    expect(
+      await prisma.invitationDeliveryAttempt.count({
+        where: { invitationId: id },
+      }),
+    ).toBe(2);
+    const raw = mailbox.get(address)!;
+    await call('post', '/api/auth/invitation')
+      .send({ token: raw })
+      .expect(201)
+      .expect(({ body }) => expect(body).toMatchObject({ mode: 'create' }));
+    await call('get', '/api/invites', a.workspace, a.host)
+      .expect(200)
+      .expect(({ body }) =>
+        expect(body).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ id, deliveryStatus: 'ACCEPTED' }),
+          ]),
+        ),
+      );
   });
 
   it('isolates workspace exchange by verifier, state, callback, host, time and single use', async () => {
@@ -230,7 +356,7 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
     await call('patch', '/api/members/' + a.userId, b.workspace, b.host).send({ accessState: 'blocked' }).expect(200);
     await call('get', '/api/auth/me', sharedInB, b.host).expect(401);
     await call('get', '/api/auth/me', a.workspace, a.host).expect(200);
-    await invite(b, a.email, 'contractor').expect(201);
+    await inviteAndDeliver(b, a.email, 'contractor');
     await accept(mailbox.get(a.email)!, a.global).expect(403);
     await call('patch', '/api/members/' + a.userId, b.workspace, b.host).send({ accessState: 'active' }).expect(200);
     await exchange(b.host, pending).expect(401);
@@ -241,17 +367,17 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
 
   it('revokes old, expired and replaced invites and races a single acceptance', async () => {
     const address = email('contractor');
-    await invite(a, address, 'contractor').expect(201);
+    await inviteAndDeliver(a, address, 'contractor');
     const replaced = mailbox.get(address)!;
-    const next = await invite(a, address, 'contractor').expect(201);
+    const next = await inviteAndDeliver(a, address, 'contractor');
     const revoked = mailbox.get(address)!;
     await accept(replaced).expect(404);
     await call('delete', '/api/invites/' + next.body.id, a.workspace, a.host).expect(200);
     await accept(revoked).expect(404);
-    const expiring = await invite(a, address, 'contractor').expect(201);
+    const expiring = await inviteAndDeliver(a, address, 'contractor');
     await prisma.invitation.update({ where: { id: expiring.body.id }, data: { expiresAt: new Date(0) } });
     await accept(mailbox.get(address)!).expect(404);
-    await invite(a, address, 'contractor').expect(201);
+    await inviteAndDeliver(a, address, 'contractor');
     const raw = mailbox.get(address)!;
     const responses = await Promise.all([accept(raw), accept(raw)]);
     expect(responses.map(row => row.status).sort()).toEqual([201, 404]);
@@ -273,12 +399,22 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
     const address = email('client');
     await invite(a, address, 'client', cards[1].id).expect(404);
     await invite(a, address, 'client').expect(400);
-    await invite(a, address, 'client', cards[0].id).expect(201);
+    await inviteAndDeliver(a, address, 'client', cards[0].id);
     const response = await accept(mailbox.get(address)!).expect(201);
     const userGlobal = response.body.sessionToken;
-    await invite(b, address, 'client', cards[1].id).expect(201);
+    await inviteAndDeliver(b, address, 'client', cards[1].id);
     await accept(mailbox.get(address)!, userGlobal).expect(201);
     const user = await prisma.user.findUniqueOrThrow({ where: { email: address } });
+    await call('get', '/api/members?includeInactive=1', a.workspace, a.host)
+      .expect(200)
+      .expect(({ body }) =>
+        expect(body).not.toEqual(
+          expect.arrayContaining([expect.objectContaining({ id: user.id })]),
+        ),
+      );
+    await call('patch', '/api/members/' + user.id, a.workspace, a.host)
+      .send({ department: 'SEO' })
+      .expect(403);
     const links = await prisma.client.findMany({ where: { portalUserId: user.id }, select: { id: true } });
     expect(links.map(({ id }) => id).sort()).toEqual(cards.map(({ id }) => id).sort());
     const aClient = await enter(userGlobal, a.host);
@@ -287,6 +423,21 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
       prisma.project.create({
         data: { companyId: tenant.id, clientId: cards[index].id, name: 'Проект ' + tenant.slug, monthlyBudget: 2000 },
       })));
+    await call(
+      'post',
+      '/api/projects/' + visibleProjects[0].id + '/members',
+      a.workspace,
+      a.host,
+    )
+      .send({ userId: user.id, projectRole: 'EXECUTOR' })
+      .expect(404);
+    await call('post', '/api/tasks', a.workspace, a.host)
+      .send({
+        projectId: visibleProjects[0].id,
+        title: 'Назначение клиенту',
+        assigneeId: user.id,
+      })
+      .expect(404);
     await prisma.project.create({ data: { companyId: a.id, name: 'Внутренний проект' } });
     const { id: firstBriefId } = await prisma.clientBrief.create({
       data: { clientId: cards[0].id, publicToken: randomToken(), status: 'SENT' },
@@ -323,7 +474,7 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
   it('checks both leadership boundaries, all seven roles and owner transfer', async () => {
     for (const role of ['seo_head', 'mgr_head'] as const) {
       const address = email(role.replace('_', '-'));
-      await invite(b, address, role).expect(201);
+      await inviteAndDeliver(b, address, role);
       const { body } = await accept(mailbox.get(address)!).expect(201);
       const tenant = await enter(body.sessionToken, b.host);
       const profile = (await call('get', '/api/auth/me', tenant, b.host).expect(200)).body;
@@ -331,7 +482,11 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
       const otherRole = role === 'seo_head' ? 'account_manager' : 'seo_specialist';
       const allowedRole = role === 'seo_head' ? 'seo_specialist' : 'account_manager';
       await invite({ ...b, workspace: tenant }, email('out-of-scope'), otherRole).expect(403);
-      await invite({ ...b, workspace: tenant }, email('lead-' + allowedRole.replace('_', '-')), allowedRole).expect(201);
+      await inviteAndDeliver(
+        { ...b, workspace: tenant },
+        email('lead-' + allowedRole.replace('_', '-')),
+        allowedRole,
+      );
       await call('patch', '/api/members/' + b.userId, tenant, b.host).send({ accessState: 'inactive' }).expect(403);
       await call('patch', '/api/members/' + profile.id, tenant, b.host).send({ role: 'owner' }).expect(403);
     }
@@ -352,13 +507,16 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
 
   it('scopes projects, report lists, analytics and assigned work before returning data', async () => {
     const address = email('object-scope');
-    await invite(a, address, 'seo_specialist').expect(201);
+    await inviteAndDeliver(a, address, 'seo_specialist');
     const { body: joined } = await accept(mailbox.get(address)!).expect(201);
     const scoped = await enter(joined.sessionToken, a.host);
     const { body: member } = await call('get', '/api/auth/me', scoped, a.host).expect(200);
-    const [visible, other] = await Promise.all([
+    const [visible, other, foreign] = await Promise.all([
       prisma.project.create({ data: { companyId: a.id, name: 'Рабочий проект', monthlyBudget: 12345, hourlyRate: 123 } }),
       prisma.project.create({ data: { companyId: a.id, name: 'Другой проект' } }),
+      prisma.project.create({
+        data: { companyId: b.id, name: 'Проект другой компании' },
+      }),
     ]);
     await prisma.projectMember.create({
       data: { companyId: a.id, projectId: visible.id, userId: member.id, projectRole: 'EXECUTOR' },
@@ -366,6 +524,35 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
 
     const { body: projects } = await call('get', '/api/projects', scoped, a.host).expect(200);
     expect(projects.map((project: { id: string }) => project.id)).toEqual([visible.id]);
+    await call('get', '/api/projects?scope=my', scoped, a.host)
+      .expect(200)
+      .expect(({ body }) =>
+        expect(body).toEqual([expect.objectContaining({ id: visible.id })]),
+      );
+    await call('get', '/api/projects?scope=all', scoped, a.host)
+      .expect(200)
+      .expect(({ body }) => {
+        expect(body).not.toEqual(
+          expect.arrayContaining([expect.objectContaining({ id: foreign.id })]),
+        );
+        expect(body).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              id: visible.id,
+              canOpen: true,
+              monthlyBudget: null,
+            }),
+            expect.objectContaining({
+              id: other.id,
+              canOpen: false,
+              monthlyBudget: null,
+              metrics: null,
+              taskCount: null,
+              clientName: '',
+            }),
+          ]),
+        );
+      });
     const { body: detail } = await call('get', '/api/projects/' + visible.id, scoped, a.host).expect(200);
     expect(detail).toMatchObject({ id: visible.id, monthlyBudget: null, ratePerHour: null, finances: null });
     await call('get', '/api/projects/' + other.id, scoped, a.host).expect(404);
@@ -390,7 +577,7 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
 
   it('keeps a task attachment tied to its project and rechecks access on download', async () => {
     const address = email('file-scope');
-    await invite(a, address, 'seo_specialist').expect(201);
+    await inviteAndDeliver(a, address, 'seo_specialist');
     const { body: joined } = await accept(mailbox.get(address)!).expect(201);
     const scoped = await enter(joined.sessionToken, a.host);
     const { body: member } = await call('get', '/api/auth/me', scoped, a.host).expect(200);
@@ -444,7 +631,7 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
     const responses = await Promise.all(recipients.map((address) => invite(tenant, address, 'seo_specialist')));
     expect(responses.map((response) => response.status).sort()).toEqual([201, 403]);
     const recipient = recipients[responses.findIndex((response) => response.status === 201)];
-    await invite(tenant, recipient, 'seo_specialist').expect(201);
+    await inviteAndDeliver(tenant, recipient, 'seo_specialist');
     const bill = async () => (await call('get', '/api/billing/current', tenant.workspace, tenant.host).expect(200)).body;
     expect(await bill()).toMatchObject({ membersUsed: 1, membersReserved: 1, membersAvailable: 0 });
 
@@ -456,10 +643,14 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
       call('patch', '/api/members/' + id, tenant.workspace, tenant.host).send(body);
     await change(staff.id, { isActive: false }).expect(200);
 
-    const { body: reserved } = await invite(tenant, email('staff-quota-next'), 'account_manager').expect(201);
+    const { body: reserved } = await inviteAndDeliver(
+      tenant,
+      email('staff-quota-next'),
+      'account_manager',
+    );
     await change(staff.id, { isActive: true }).expect(403);
     const contractorEmail = email('staff-quota-external');
-    await invite(tenant, contractorEmail, 'contractor').expect(201);
+    await inviteAndDeliver(tenant, contractorEmail, 'contractor');
     const { body: external } = await accept(mailbox.get(contractorEmail)!).expect(201);
     const externalSession = await enter(external.sessionToken, tenant.host);
     const { body: contractor } = await call('get', '/api/auth/me', externalSession, tenant.host).expect(200);
@@ -500,7 +691,7 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
     expect(initial.members.map(({ projectRole }: { projectRole: string }) => projectRole).sort()).toEqual(['PM', 'SEO_LEAD']);
 
     const address = email('project-team-manager');
-    await invite(tenant, address, 'account_manager').expect(201);
+    await inviteAndDeliver(tenant, address, 'account_manager');
     const { body: joined } = await accept(mailbox.get(address)!).expect(201);
     const session = await enter(joined.sessionToken, tenant.host);
     const { body: manager } = await call('get', '/api/auth/me', session, tenant.host).expect(200);
@@ -534,7 +725,7 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
   it('gives a contractor only their assigned task details and their own time entries', async () => {
     const tenant = await register('contractor-details');
     const address = email('assigned-reader');
-    await invite(tenant, address, 'contractor').expect(201);
+    await inviteAndDeliver(tenant, address, 'contractor');
     const { body: joined } = await accept(mailbox.get(address)!).expect(201);
     const session = await enter(joined.sessionToken, tenant.host);
     const { body: contractor } = await call('get', '/api/auth/me', session, tenant.host).expect(200);
@@ -802,7 +993,7 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
     const tenant = await register('direct-completion');
     const member = async (label: string) => {
       const address = email(label);
-      await invite(tenant, address, 'seo_specialist').expect(201);
+      await inviteAndDeliver(tenant, address, 'seo_specialist');
       const { body } = await accept(mailbox.get(address)!).expect(201);
       const token = await enter(body.sessionToken, tenant.host);
       const { body: user } = await call('get', '/api/auth/me', token, tenant.host).expect(200);
@@ -1079,7 +1270,7 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
     const { body: other } = await newClient('other-client');
     async function clientSession(clientId: string, label: string) {
       const address = email(label);
-      await invite(tenant, address, 'client', clientId).expect(201);
+      await inviteAndDeliver(tenant, address, 'client', clientId);
       const { body } = await accept(mailbox.get(address)!).expect(201);
       return enter(body.sessionToken, tenant.host);
     }
@@ -1224,7 +1415,7 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
   it('keeps concurrent chats unique and removes message text, previews, notifications and attachment access', async () => {
     const tenant = await register('chat-operations');
     const address = email('chat-peer');
-    await invite(tenant, address, 'seo_specialist').expect(201);
+    await inviteAndDeliver(tenant, address, 'seo_specialist');
     const { body: joined } = await accept(mailbox.get(address)!).expect(201);
     const session = await enter(joined.sessionToken, tenant.host);
     const { body: peer } = await call('get', '/api/auth/me', session, tenant.host).expect(200);
@@ -1314,7 +1505,7 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
   it('retains registry settings by user and workspace and validates columns, filters and reset', async () => {
     const tenant = await register('saved-views');
     const other = await register('saved-views-other');
-    await invite(other, tenant.email, 'seo_specialist').expect(201);
+    await inviteAndDeliver(other, tenant.email, 'seo_specialist');
     await accept(mailbox.get(tenant.email)!, tenant.global).expect(201);
     const secondSession = await enter(tenant.global, other.host);
     const endpoint = '/api/preferences/registry/';
@@ -1355,7 +1546,12 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
     const contexts: Record<string, { token: string; userId: string }> = { owner: { token: tenant.workspace, userId: tenant.userId } };
     for (const role of ['seo_head', 'mgr_head', 'seo_specialist', 'account_manager', 'contractor', 'client'] as const) {
       const address = email('matrix-' + role.replace('_', '-'));
-      await invite(tenant, address, role, role === 'client' ? client.id : undefined).expect(201);
+      await inviteAndDeliver(
+        tenant,
+        address,
+        role,
+        role === 'client' ? (client as { id: string }).id : undefined,
+      );
       const { body } = await accept(mailbox.get(address)!).expect(201);
       const token = await enter(body.sessionToken, tenant.host);
       const profile = (await call('get', '/api/auth/me', token, tenant.host).expect(200)).body;

@@ -10,6 +10,7 @@ interface OutgoingMail {
   text: string;
   html: string;
   logContext: string;
+  senderName?: string;
   attachment?: { filename: string; content: Buffer };
 }
 
@@ -33,12 +34,17 @@ export class MailService {
   private readonly logger = new Logger(MailService.name);
 
   async sendInvite(to: string, data: InviteMail): Promise<boolean> {
-    return this.sendHtmlMail({
+    return (await this.deliverInvite(to, data)).accepted;
+  }
+
+  async deliverInvite(to: string, data: InviteMail): Promise<MailResult> {
+    return this.transmit({
       to,
       subject: `Приглашение в «${data.companyName}»`,
       text: this.inviteText(data),
       html: this.inviteHtml(data),
       logContext: 'приглашение',
+      senderName: data.companyName,
     });
   }
 
@@ -141,7 +147,14 @@ export class MailService {
         host, port, secure, requireTLS: mode === 'real' && !secure, auth: user ? { user, pass: process.env.SMTP_PASS ?? '' } : undefined,
         connectionTimeout: 8000, greetingTimeout: 8000, socketTimeout: 8000,
       });
-      const from = process.env.SMTP_FROM?.trim() || user || 'crm@example.test';
+      const configuredFrom =
+        process.env.SMTP_FROM?.trim() || user || 'crm@example.test';
+      const address =
+        configuredFrom.match(/<([^<>]+)>$/)?.[1]?.trim() ?? configuredFrom;
+      const from =
+        params.senderName && isEmail(address)
+          ? { name: params.senderName.replace(/[\r\n]/g, ' '), address }
+          : configuredFrom;
       const sent = await transporter.sendMail({
         from, to: params.to, subject: params.subject, text: params.text, html: params.html,
         attachments: params.attachment ? [{ ...params.attachment, contentType: 'application/pdf' }] : [],

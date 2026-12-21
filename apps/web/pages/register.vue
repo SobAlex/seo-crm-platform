@@ -1,63 +1,93 @@
 <script setup lang="ts">
 definePageMeta({ layout: 'auth' })
 useHead({ title: 'Приглашение — SEO Control' })
+
 const { token, ready } = useEmailLink()
 const auth = useAuth()
 const form = reactive({ firstName: '', lastName: '', password: '' })
-const loginPassword = ref('')
-const mode = ref<'login' | 'register'>('login')
 const pending = ref(false)
 const loading = ref(true)
 const error = ref('')
-const invite = ref<{ email: string; companyName: string; role: string; firstName: string | null; lastName: string | null }>()
-const matching = computed(() => auth.account.value?.email === invite.value?.email && !!auth.account.value?.emailVerifiedAt)
 
-watch([ready, token], async () => {
+interface Invitation {
+  email: string
+  companyName: string
+  role: string
+  firstName: string | null
+  lastName: string | null
+  mode: 'create' | 'login' | 'accept' | 'continue' | 'switch' | 'verify'
+}
+
+const invite = ref<Invitation>()
+const action = computed(() => ({
+  create: 'Создать пароль и войти',
+  login: 'Войти и принять',
+  accept: 'Принять приглашение',
+  continue: invite.value?.role === 'client' ? 'Открыть портал клиента' : 'Перейти в рабочее пространство',
+  switch: 'Выйти и продолжить',
+  verify: 'Подтвердить адрес'
+}[invite.value?.mode ?? 'login']))
+
+async function inspectLink() {
   loading.value = true
-  error.value = ""
+  invite.value = undefined
+  error.value = ''
+  const linkToken = token.value
   try {
-    if (!token.value) {
+    if (!linkToken) {
       error.value = 'Откройте ссылку из письма с приглашением.'
       return
     }
-    invite.value = await crmFetch('/api/auth/invitation', { method: 'POST', body: { token: token.value } })
-    form.firstName = invite.value?.firstName ?? ''
-    form.lastName = invite.value?.lastName ?? ''
-    await auth.fetchAccount()
+    const result = await crmFetch<Invitation>('/api/auth/invitation', {
+      method: 'POST',
+      body: { token: linkToken }
+    })
+    if (linkToken !== token.value) return
+    invite.value = result
+    form.firstName = result.firstName ?? ''
+    form.lastName = result.lastName ?? ''
   } catch (err) {
-    error.value = apiErrorMessage(err)
+    if (linkToken === token.value) error.value = apiErrorMessage(err)
   } finally {
-    loading.value = false
+    if (linkToken === token.value) loading.value = false
+  }
+}
+
+watch([ready, token], () => {
+  if (ready.value) {
+    form.password = ''
+    void inspectLink()
   }
 })
 
 async function submit() {
-  if (pending.value || !invite.value) return
+  const invitation = invite.value
+  if (pending.value || !invitation) return
+  const linkToken = token.value
   pending.value = true
   error.value = ''
   try {
-    if (!matching.value && mode.value === 'login') {
-      await auth.login(invite.value.email, loginPassword.value)
-      await auth.fetchAccount()
-      if (!matching.value) {
-        error.value = 'Подтвердите email в профиле и снова откройте ссылку приглашения.'
-        return
-      }
+    if (invitation.mode === 'switch') {
+      await auth.logout({ redirect: false })
+      await inspectLink()
+      return
     }
-    const body = matching.value ? { token: token.value } : {
-      token: token.value, firstName: form.firstName.trim(), lastName: form.lastName.trim() || undefined, password: form.password
+    if (invitation.mode === 'login') {
+      await auth.login(invitation.email, form.password)
+      await inspectLink()
+      if (token.value !== linkToken || invite.value?.mode !== 'accept') return
     }
+    const body = invitation.mode === 'create'
+      ? { token: linkToken, firstName: form.firstName.trim(), lastName: form.lastName.trim() || undefined, password: form.password }
+      : { token: linkToken }
     const accepted = await crmFetch<{ href: string }>('/api/auth/register-by-invite', { method: 'POST', body })
     await navigateTo(accepted.href, { external: true })
   } catch (err) {
     error.value = apiErrorMessage(err)
   } finally {
+    form.password = ''
     pending.value = false
   }
-}
-
-async function switchAccount() {
-  try { await auth.logout({ redirect: false }) } catch (err) { error.value = apiErrorMessage(err) }
 }
 </script>
 
@@ -69,25 +99,28 @@ async function switchAccount() {
       <p v-if="error" role="alert" class="text-sm text-red-700">{{ error }}</p>
       <template v-if="invite">
         <p class="text-sm text-zinc-600">{{ invite.email }} · {{ dbRoleLabel(invite.role) }}</p>
-        <div v-if="auth.account.value && !matching" class="space-y-2">
-          <p class="text-sm">Вы вошли как {{ auth.account.value.email }}. Для принятия нужен подтверждённый адрес приглашения.</p>
-          <UButton color="white" @click="switchAccount">Сменить аккаунт</UButton>
-          <UButton color="white" to="/profile">Открыть профиль</UButton>
+        <div v-if="invite.mode === 'verify'" class="space-y-3">
+          <p class="text-sm">Подтвердите адрес приглашения через восстановление доступа, затем снова откройте ссылку из письма.</p>
+          <UButton block to="/forgot-password">{{ action }}</UButton>
         </div>
         <form v-else class="space-y-4" @submit.prevent="submit">
-          <template v-if="!matching">
-            <template v-if="mode === 'register'">
-              <UiField label="Имя" for="invite-name"><UInput id="invite-name" v-model="form.firstName" autocomplete="given-name" required /></UiField>
-              <UiField label="Фамилия" for="invite-last"><UInput id="invite-last" v-model="form.lastName" autocomplete="family-name" /></UiField>
-              <UiField label="Новый пароль" for="invite-new-password"><UInput id="invite-new-password" v-model="form.password" type="password" autocomplete="new-password" minlength="10" required /></UiField>
-            </template>
-            <UiField v-else label="Пароль" for="invite-password"><UInput id="invite-password" v-model="loginPassword" type="password" autocomplete="current-password" required /></UiField>
+          <p v-if="invite.mode === 'switch'" class="text-sm">
+            Сейчас открыт другой аккаунт. Чтобы продолжить с адресом приглашения, завершите текущий сеанс.
+          </p>
+          <template v-if="invite.mode === 'create'">
+            <UiField label="Имя" for="invite-name"><UInput id="invite-name" v-model="form.firstName" autocomplete="given-name" required /></UiField>
+            <UiField label="Фамилия" for="invite-last"><UInput id="invite-last" v-model="form.lastName" autocomplete="family-name" /></UiField>
+            <UiField label="Новый пароль" for="invite-new-password"><UInput id="invite-new-password" v-model="form.password" type="password" autocomplete="new-password" minlength="10" required /></UiField>
           </template>
-          <UButton type="submit" block :loading="pending" :disabled="pending">{{ matching ? 'Принять приглашение' : mode === 'login' ? 'Войти и принять' : 'Создать аккаунт и принять' }}</UButton>
-          <UButton v-if="!matching" type="button" color="white" :disabled="pending" @click="mode = mode === 'login' ? 'register' : 'login'">{{ mode === 'login' ? 'У меня ещё нет аккаунта' : 'У меня есть аккаунт' }}</UButton>
+          <template v-else-if="invite.mode === 'login'">
+            <UiField label="Пароль" for="invite-password"><UInput id="invite-password" v-model="form.password" type="password" autocomplete="current-password" required /></UiField>
+            <NuxtLink to="/forgot-password" class="text-sm text-accent hover:underline">Восстановить пароль</NuxtLink>
+          </template>
+          <p v-else-if="invite.mode === 'continue'" class="text-sm">Вы уже приняли это приглашение.</p>
+          <UButton type="submit" block :loading="pending" :disabled="pending">{{ action }}</UButton>
         </form>
       </template>
-      <NuxtLink to="/login" class="inline-block text-sm text-accent hover:underline">Перейти ко входу</NuxtLink>
+      <NuxtLink v-else-if="!loading" to="/login" class="inline-block text-sm text-accent hover:underline">Перейти ко входу</NuxtLink>
     </div>
   </main>
 </template>

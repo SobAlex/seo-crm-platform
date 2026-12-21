@@ -1,4 +1,19 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, NotFoundException, Param, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  ConflictException,
+  Controller,
+  ForbiddenException,
+  Get,
+  NotFoundException,
+  Param,
+  Patch,
+  Post,
+  Put,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import { can, canDeactivateRole, canGrantRole } from '@crm/access';
 import { Prisma, TaskLifecycleStatus } from '@prisma/client';
 import bcrypt from 'bcrypt';
@@ -95,7 +110,7 @@ export class MembersController {
     const taskScope = taskViewWhere(req.user);
     const [rows, projectMembers, tasks, time] = await Promise.all([
       this.prisma.companyMember.findMany({
-        where: { companyId: req.user.companyId },
+        where: { companyId: req.user.companyId, role: { not: 'client' } },
         orderBy: { createdAt: 'asc' },
         include: { user: { select: { id: true, firstName: true, lastName: true, email: true, phone: true } },
           portalCard: { select: { id: true } } },
@@ -215,6 +230,39 @@ export class MembersController {
       if (role === 'client' && role !== current.role && !dto.clientId) {
         throw new BadRequestException('Выберите клиентскую карточку');
       }
+      if (role === 'client' && current.role !== 'client') {
+        const projectAssignment = await tx.projectMember.findFirst({
+          where: {
+            companyId: actor.companyId,
+            userId,
+            project: {
+              archivedAt: null,
+              trashedAt: null,
+              status: { not: 'ARCHIVED' },
+            },
+          },
+          select: { id: true },
+        });
+        const taskAssignment = await tx.task.findFirst({
+          where: {
+            companyId: actor.companyId,
+            archivedAt: null,
+            trashedAt: null,
+            lifecycleStatus: { not: 'DONE' },
+            OR: [
+              { assigneeId: userId },
+              { reporterId: userId },
+              { assignees: { some: { userId } } },
+            ],
+          },
+          select: { id: true },
+        });
+        if (projectAssignment || taskAssignment) {
+          throw new ConflictException(
+            'Перед выдачей клиентского доступа замените пользователя в активных назначениях',
+          );
+        }
+      }
       const changesCard = dto.clientId !== undefined || (current.role === 'client' && role !== current.role);
       const previousCard = changesCard ? await tx.client.findFirst({
         where: { companyId: actor.companyId, portalUserId: userId }, select: { id: true },
@@ -236,7 +284,13 @@ export class MembersController {
       if (financial && (!can(actor.role, 'finance.cost.view') || !canGrantRole(actor.role, current.role) || role === 'client')) {
         throw new ForbiddenException('Финансовые параметры недоступны');
       }
-      if (dto.department !== undefined && !canGrantRole(actor.role, current.role)) throw new ForbiddenException();
+      if (
+        dto.department !== undefined &&
+        (current.role === 'client' ||
+          role === 'client' ||
+          !canGrantRole(actor.role, current.role))
+      )
+        throw new ForbiddenException();
 
       const alreadyCounted = accessState(current) === 'active' && !current.user.blockedAt && countsAsStaff(current.role);
       if (!alreadyCounted && state === 'active' && !current.user.blockedAt && countsAsStaff(role)) {

@@ -79,13 +79,16 @@ export class ProjectsService {
   async list(actor: AuthPayload, rawKpiMonth?: string, scopeParam?: string) {
     const role = assertCan(actor, 'project.view');
     const accessScope = scopeFor(actor, 'project.view');
-    const onlyMine = accessScope === 'member' || scopeParam === 'my' || scopeParam === 'mine';
+    const allProjects = scopeParam === 'all' && countsAsStaff(role);
+    const onlyMine = scopeParam === 'my' || scopeParam === 'mine';
     const kpiMonth = metricMonth(rawKpiMonth);
     const period = taskPeriod(kpiMonth, actor);
 
     const rows = await this.prisma.project.findMany({
       where: {
-        ...projectWhere(actor, 'project.view', onlyMine),
+        ...(allProjects
+          ? { companyId: actor.companyId, trashedAt: null }
+          : projectWhere(actor, 'project.view', onlyMine)),
         archivedAt: null,
         status: { not: ProjectStatus.ARCHIVED },
       },
@@ -101,8 +104,35 @@ export class ProjectsService {
         },
       },
     });
-    const summaries = await this.budget.readSummaries(actor, rows.map(row => row.id), kpiMonth);
+    const mayOpen = (row: (typeof rows)[number]) =>
+      accessScope === 'workspace' ||
+      row.members.some((m) => m.userId === actor.sub);
+    const summaries = await this.budget.readSummaries(
+      actor,
+      rows.filter(mayOpen).map((row) => row.id),
+      kpiMonth,
+    );
     return rows.map((row) => {
+      const base = {
+        id: row.id,
+        name: row.name,
+        domain: row.domain,
+        slug: projectSlug(row.id),
+        status: row.status,
+        kpiMonth,
+      };
+      if (!mayOpen(row))
+        return {
+          ...base,
+          canOpen: false,
+          clientName: '',
+          monthlyBudget: null,
+          taskCount: null,
+          targetTraffic: null,
+          targetLeads: null,
+          startDate: null,
+          metrics: null,
+        };
       const isMember = row.members.some((m) => m.userId === actor.sub);
       const showFee = can(role, 'finance.fee.view', { isMember });
       const mm = row.monthlyMetrics[0] ?? null;
@@ -113,18 +143,14 @@ export class ProjectsService {
       const hoursLimit = limit === null ? null : Number(limit);
 
       return {
-        id: row.id,
-        name: row.name,
-        domain: row.domain,
+        ...base,
+        canOpen: true,
         clientName: row.client?.name ?? '',
-        slug: projectSlug(row.id),
-        status: row.status,
         monthlyBudget: showFee ? money(row.monthlyBudget) : null,
         taskCount: row._count.tasks,
         targetTraffic: mm?.plannedTraffic ?? null,
         targetLeads: mm?.plannedLeads ?? null,
         startDate: row.startDate,
-        kpiMonth,
         metrics: {
           traffic: { actual: mm?.actualTraffic ?? null, plan: mm?.plannedTraffic ?? null },
           leads: { actual: mm?.actualLeads ?? null, plan: mm?.plannedLeads ?? null },
@@ -384,7 +410,9 @@ export class ProjectsService {
       seoId: responsibleMember(liveTeam, 'SEO_LEAD')?.userId ?? null,
       client: project.client ? { id: project.client.id, name: project.client.name } : null,
       projectType: project.projectType,
-      members: project.members.map((m) => {
+      members: project.members
+        .filter((m) => cmMap.get(m.userId)?.role !== 'client')
+        .map((m) => {
         const cm = cmMap.get(m.userId);
         const fullName = `${m.user.firstName} ${m.user.lastName}`.trim();
         const initials = `${m.user.firstName?.[0] ?? ''}${m.user.lastName?.[0] ?? ''}`.toUpperCase() || '?';

@@ -38,6 +38,7 @@ const { data: approvals, error: approvalsError, refresh: refreshApprovals } = us
 const comments = reactive<Record<string, string>>({})
 const responding = ref('')
 const notify = useNotify()
+const profileUrl = useAuth().centralUrl('/profile')
 const metricNames = { traffic: 'Трафик', leads: 'Лиды', top10: 'Запросы в топ-10, %' }
 const projectProgress = computed(() => {
   const result = new Map<string, { month: string; works: number }>()
@@ -79,6 +80,7 @@ function refreshPortal() {
 
 <template>
   <PageRegistry title="Портал клиента">
+    <template #actions><UButton color="white" :to="profileUrl" external>Мой профиль</UButton></template>
     <p v-if="pending" role="status" class="text-sm text-zinc-500">Загружаем проекты и анкеты…</p>
     <div v-else-if="error" class="space-y-3">
       <p role="alert" class="text-sm text-red-700">{{ apiErrorMessage(error) }}</p>
@@ -171,7 +173,7 @@ function refreshPortal() {
               <p class="font-medium">{{ brief.status === 'COMPLETED' ? 'Заполненная анкета' : 'Анкета для заполнения' }}</p>
               <p class="text-sm text-zinc-500">Редакция {{ brief.revision }} · {{ fmtDate(brief.createdAt) }}</p>
             </div>
-            <UButton v-if="brief.publicToken" color="white" :to="`/brief-form/${brief.publicToken}`">Открыть</UButton>
+            <UButton v-if="brief.publicToken" color="white" :to="{ path: `/brief-form/${brief.publicToken}`, query: { from: 'portal' } }">Открыть</UButton>
             <span v-else class="text-xs text-zinc-500">Ссылка недоступна</span>
           </li>
         </ul>

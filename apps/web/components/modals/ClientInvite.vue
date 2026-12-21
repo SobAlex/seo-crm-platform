@@ -32,6 +32,7 @@ interface ApiClientRow {
 const clients = ref<ApiClientRow[]>([])
 const loading = ref(false)
 const pending = ref(false)
+let requestId: string | undefined
 
 const form = ref({
   client: '',
@@ -41,6 +42,7 @@ const form = ref({
   all: false,
   projects: [] as string[]
 })
+watch(() => [form.value.client, form.value.email, form.value.contact], () => { requestId = undefined })
 
 const selectedClient = computed(() => clients.value.find(c => c.id === form.value.client))
 const clientOptions = computed(() => clients.value.map(c => ({ value: c.id, label: c.name })))
@@ -76,6 +78,7 @@ async function loadClients() {
 
 watch(open, (v) => {
   if (!v) return
+  requestId = undefined
   form.value = { client: '', role: 'client', email: props.prefillEmail || '', contact: props.prefillContact || '', all: false, projects: [] }
   void loadClients()
 })
@@ -106,10 +109,11 @@ async function submit() {
         role: 'client',
         clientId: form.value.client,
         firstName,
-        lastName
+        lastName,
+        requestId: requestId ??= crypto.randomUUID()
       }
     })
-    if (result.delivery !== 'submitted') {
+    if (result.delivery === 'unavailable') {
       notify(result.message, 'error')
       return
     }
