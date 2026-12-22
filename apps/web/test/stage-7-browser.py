@@ -304,8 +304,9 @@ def main():
                 if response:
                     assert response.ok, (route, response.status)
                 owner.locator("#__nuxt").wait_for(state="visible")
+                owner.wait_for_function("""() => Boolean(document.querySelector('main h1')?.innerText
+                    || document.querySelector('h1,h2,h3')?.innerText)""")
                 owner.evaluate("""() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))""")
-                owner.wait_for_timeout(200)
                 try:
                     fit(owner, route, width, height)
                 except AssertionError as error:
