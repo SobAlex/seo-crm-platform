@@ -6,6 +6,7 @@ import email
 from email import policy
 import importlib.util
 import os
+import re
 from pathlib import Path
 import time
 from urllib.parse import quote
@@ -88,20 +89,23 @@ def verify_carryover(owner, colleague, workspace, actor_id, colleague_id):
             "taskId": task["id"], "amount": amount, "description": "Расход переходящей задачи",
             "category": "DEVELOPMENT", "source": "PROJECT_BUDGET", "incurredOn": str(date),
         })
-    comment = checked(owner, path + "/comments", "POST", {"text": "Результат текущего месяца"})
+    comment = checked(owner, path + "/comments", "POST", {"text": "Результат текущего месяца", "audience": "participants"})
     owner.goto(workspace + f"/tasks/{task['id']}")
-    owner.get_by_role("button", name="Взять в работу", exact=True).click()
-    expect(owner.get_by_role("button", name="Завершить задачу", exact=True)).to_be_enabled()
+    owner.get_by_label("Общий статус задачи").select_option("start")
+    expect(owner.get_by_role("button", name="Принять", exact=True)).to_be_enabled()
     note = owner.locator(f"#comment-{comment['id']}")
     note.get_by_role("button", name="В отчёт", exact=True).click()
-    expect(note.get_by_text("В отчёте клиенту", exact=True)).to_be_visible()
+    expect(note.get_by_text("Помечено для отчёта", exact=True)).to_be_visible()
+    note.locator('button[aria-label="Действия комментария"]').click()
+    owner.get_by_text("Разрешить текст для клиента", exact=True).click()
+    owner.get_by_role("dialog").get_by_role("button", name="Разрешить").click()
+    expect(note.get_by_text("Текст разрешён клиенту", exact=True)).to_be_visible()
     owner.reload()
-    expect(note.get_by_text("В отчёте клиенту", exact=True)).to_be_visible()
-    owner.get_by_role("button", name="Завершить задачу", exact=True).click()
-    expect(owner.get_by_text("Работа принята", exact=True)).to_be_visible()
+    expect(note.get_by_text("Помечено для отчёта", exact=True)).to_be_visible()
+    owner.get_by_role("button", name="Принять", exact=True).click()
+    expect(owner.get_by_text("Принята", exact=True)).to_be_visible()
     assert checked(owner, path)["actualHours"] == 3.75
-    task_budget = owner.locator("section").filter(has=owner.get_by_role("heading", name="Расходы задачи", exact=True)).last
-    expect(task_budget.get_by_text("Из чека проекта", exact=True).first).to_be_visible()
+    expect(owner.locator("#comments").get_by_text("Расход переходящей задачи", exact=False)).to_have_count(2)
     assert checked(owner, base + f"/budget?month={current}&taskId={task['id']}")["taskExpenses"]["total"]["PROJECT_BUDGET"] == "1600.00"
 
     owner.goto(workspace + f"/projects/{project['id']}#month")
@@ -133,13 +137,23 @@ def verify_carryover(owner, colleague, workspace, actor_id, colleague_id):
     checked(owner, delegated_path + "/transition", "POST", {"action": "start"})
     checked(owner, delegated_path + "/participants", "PATCH", {"reporterId": colleague_id})
     owner.goto(workspace + f"/tasks/{delegated['id']}")
-    expect(owner.get_by_role("button", name="Сдать на проверку", exact=True)).to_be_enabled()
-    expect(owner.get_by_role("button", name="Завершить задачу", exact=True)).to_have_count(0)
-    owner.get_by_role("button", name="Сдать на проверку", exact=True).click()
-    expect(owner.get_by_role("button", name="Принять", exact=True)).to_be_visible()
+    expect(owner.get_by_label("Общий статус задачи")).to_be_enabled()
+    expect(owner.get_by_role("button", name="Принять", exact=True)).to_have_count(0)
+    owner.get_by_label("Общий статус задачи").select_option("submit")
+    expect(owner.get_by_text("На проверке", exact=True).first).to_be_visible()
     colleague.goto(workspace + f"/tasks/{delegated['id']}")
+    colleague.get_by_role("button", name="На доработку", exact=True).click()
+    rework_composer = colleague.get_by_role("textbox", name="Текст сообщения")
+    expect(rework_composer).to_be_focused()
+    rework_composer.fill("Уточнить выводы по задаче")
+    colleague.get_by_role("button", name="На доработку", exact=True).click()
+    expect(colleague.get_by_text("Уточнить выводы по задаче", exact=True)).to_be_visible()
+    assert checked(owner, delegated_path)["reviewComment"] == "Уточнить выводы по задаче"
+    owner.goto(workspace + f"/tasks/{delegated['id']}")
+    owner.get_by_label("Общий статус задачи").select_option("submit")
+    colleague.reload()
     colleague.get_by_role("button", name="Принять", exact=True).click()
-    expect(colleague.get_by_text("Работа принята", exact=True)).to_be_visible()
+    expect(colleague.get_by_text("Принята", exact=True)).to_be_visible()
     print("PASS carryover months, dated report notes, task expenses and direct/delegated completion at 390 px", flush=True)
 
 
@@ -147,7 +161,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--origin", default="https://crm.test:3443")
     parser.add_argument("--inbox", required=True, type=Path)
+    parser.add_argument("--screenshots", type=Path)
     args = parser.parse_args()
+    if args.screenshots:
+        args.screenshots.mkdir(parents=True, exist_ok=True)
+
+    def screenshot(page, name):
+        if args.screenshots:
+            page.screenshot(path=args.screenshots / (name + ".png"), animations="disabled")
     with sync_playwright() as session:
         chromium = session.chromium.launch(executable_path=os.environ.get("CRM_CHROMIUM"),
             args=["--no-proxy-server", "--host-resolver-rules=MAP crm.test 127.0.0.1,MAP *.crm.test 127.0.0.1"])
@@ -165,7 +186,7 @@ def main():
         report = checked(owner, "/api/reports/generate", "POST", {"projectId": project["id"], "month": "2026-12"}, 201)
         checked(owner, f"/api/reports/{report['id']}/status", "PUT", {"status": "ON_REVIEW"})
         pub = checked(owner, f"/api/reports/{report['id']}/publications", "POST", expect_status=201)
-        approver, _ = invited_page(chromium, owner, args, workspace, "client", client["id"])
+        approver, client_user = invited_page(chromium, owner, args, workspace, "client", client["id"])
         contractor, contractor_user = invited_page(chromium, owner, args, workspace, "contractor")
         colleague, colleague_user = invited_page(chromium, owner, args, workspace, "seo_specialist")
         for action in ("start", "submit"):
@@ -173,7 +194,7 @@ def main():
         approval_path = f"/api/projects/{project['id']}/approvals"
         approval = checked(owner, approval_path, "POST", {"title": "Согласование для проверки интерфейса", "taskId": task["id"]})
         checked(owner, f"{approval_path}/{approval['id']}/ready", "POST")
-        checked(owner, f"{approval_path}/{approval['id']}/send", "POST")
+        checked(owner, f"{approval_path}/{approval['id']}/send", "POST", {"recipientUserId": client_user["id"]})
 
         for index in range(11):
             checked(owner, "/api/clients", "POST", {"name": f"Проверочный клиент {index:02}", "contactPerson": "Контакт", "email": f"contact-{index}@example.test"}, 201)
@@ -198,6 +219,28 @@ def main():
         expect(owner.get_by_role("table")).to_have_count(0)
         assert checked(owner, "/api/preferences/registry/tasks")["settings"]["mode"] == "list"
         print("PASS server settings, actual pagination, reload and URL priority", flush=True)
+
+        stages = ["Входные данные", "Исследование", "Проверка", "Коррекция", "Внедрение", "Контроль", "Результат"]
+        workflow = checked(owner, "/api/templates/workflows", "POST", {"name": "Контроль SEO", "statuses": stages})
+        checked(owner, f"/api/tasks/{task['id']}", "PATCH", {"categoryId": workflow["id"]})
+        sub = checked(owner, "/api/tasks", "POST", {"title": "Проверить исходные данные", "projectId": project["id"], "parentId": task["id"]})
+        owner.goto(workspace + f"/tasks?view=board&processId={workflow['id']}")
+        board = owner.locator("[data-task-board]")
+        expect(board.locator("section")).to_have_count(7)
+        assert board.locator("section").evaluate_all("cols => new Set(cols.map(col => col.offsetTop)).size") == 1
+        assert board.evaluate("el => el.scrollWidth > el.clientWidth")
+        expect(board.locator(f"[data-card='{task['id']}']")).to_be_visible()
+        screenshot(owner, "01-kanban-workflow")
+        owner.goto(workspace + f"/tasks?view=list&projectId={project['id']}")
+        expect(owner.locator(f"[data-row='{sub['id']}']")).to_have_count(1)
+        owner.locator("button").filter(has_text=re.compile(r"^Фильтры(?:\s*\d+)?$")).click()
+        expect(owner.get_by_label("Общий статус", exact=True)).to_be_visible()
+        screenshot(owner, "02-task-filters")
+        owner.goto(workspace + f"/tasks/{task['id']}")
+        expect(owner.get_by_role("heading", name="Участники", exact=True)).to_be_visible()
+        expect(owner.get_by_role("link", name="До приёмки завершите согласование")).to_be_visible()
+        screenshot(owner, "03-task-detail")
+        print("PASS shared filters, one-row seven-stage board, no duplicate subtasks and approval guard", flush=True)
 
         pdf = owner.evaluate("""async url => { const response = await fetch(url); return [response.status, (await response.text()).slice(0,4)] }""", f"/api/reports/{report['id']}/publications/{pub['id']}/pdf")
         assert pdf == [200, "%PDF"], pdf
@@ -275,23 +318,26 @@ def main():
         owner.wait_for_url(workspace + f"/tasks/{created_id}", wait_until="domcontentloaded")
         expect(owner.get_by_role("button", name="Редактировать")).to_be_visible()
         owner.get_by_role("button", name="Редактировать").click()
-        editing = owner.locator("form").filter(has=owner.get_by_role("button", name="Сохранить", exact=True)).first
+        editing = owner.get_by_role("dialog")
         editing.locator("input[required]").first.fill("Изменена на мобильной ширине")
         editing.get_by_role("button", name="Сохранить", exact=True).click()
-        expect(owner.get_by_role("button", name="Редактировать")).to_be_visible()
+        expect(editing).to_have_count(0)
         assert checked(owner, f"/api/tasks/{created_id}")["title"] == "Изменена на мобильной ширине"
-        time = owner.locator("section").filter(has=owner.get_by_role("heading", name="Журнал времени", exact=True)).last
+        owner.get_by_role("button", name="Время", exact=True).click()
+        time = owner.get_by_role("dialog")
         time.get_by_role("spinbutton").fill("1.25")
-        time.get_by_role("button", name="Списать время").click()
-        expect(time.get_by_text("1.25 ч", exact=True)).to_be_visible()
+        time.get_by_role("button", name="Сохранить", exact=True).click()
+        expect(owner.locator("#comments").get_by_text("Время ·", exact=False)).to_be_visible()
+        owner.get_by_role("button", name="Расход", exact=True).click()
+        expense = owner.get_by_role("dialog")
+        expense.locator("input[required]").nth(0).fill("Расход с мобильной ширины")
+        expense.locator("input[required]").nth(1).fill("1500")
+        expense.get_by_role("button", name="Сохранить", exact=True).click()
+        expect(owner.locator("#comments").get_by_text("Расход с мобильной ширины", exact=False)).to_be_visible()
+        screenshot(owner, "04-task-discussion-mobile")
         owner.goto(workspace + f"/projects/{project['id']}#budget")
-        owner.get_by_role("button", name="Добавить расход").click()
-        expense = owner.locator("form").filter(has=owner.get_by_role("button", name="Сохранить расход"))
-        inputs = expense.locator("input[required]")
-        inputs.nth(0).fill("Расход с мобильной ширины")
-        inputs.nth(1).fill("1500")
-        expense.get_by_role("button", name="Сохранить расход").click()
-        expect(owner.get_by_text("Расход с мобильной ширины", exact=True)).to_be_visible()
+        expect(owner.get_by_role("heading", name="Бюджет и расходы", exact=True)).to_be_visible()
+        expect(owner.get_by_role("button", name="Добавить расход")).to_have_count(0)
         checked(owner, f"/api/tasks/{created_id}", "PUT", {"assigneeId": contractor_user["id"]})
         contractor.goto(workspace + f"/tasks/assigned?task={created_id}")
         expect(contractor.get_by_role("heading", name="Изменена на мобильной ширине")).to_be_visible()
@@ -310,11 +356,40 @@ def main():
         assert sent.value.ok, sent.value.text()
         colleague.goto(workspace + f"/chat?room={room['id']}")
         expect(colleague.get_by_text("Переписка этапа 7", exact=True).last).to_be_visible()
+        incoming = colleague.locator("li[data-msg]").filter(has_text="Переписка этапа 7")
+        outgoing = owner.locator("li[data-msg]").filter(has_text="Переписка этапа 7")
+        expect(incoming).to_have_class(re.compile(r"\bmr-auto\b"))
+        expect(outgoing).to_have_class(re.compile(r"\bml-auto\b"))
+        reply_box = colleague.get_by_role("textbox", name="Текст сообщения")
+        reply_box.fill("Ответ в общей переписке")
+        reply_box.press("Enter")
+        expect(owner.get_by_text("Ответ в общей переписке", exact=True)).to_be_visible()
+        screenshot(owner, "05-chat-fullscreen")
+        owner.goto(workspace + "/")
+        owner.get_by_role("button", name="Открыть чат команды").click()
+        floating = owner.locator('section[aria-label="Чат команды"]')
+        floating.get_by_text("Тест Этапа", exact=False).first.click()
+        expect(floating.locator("li[data-msg]").filter(has_text="Переписка этапа 7")).to_have_class(re.compile(r"\bml-auto\b"))
+        expect(floating.locator("li[data-msg]").filter(has_text="Ответ в общей переписке")).to_have_class(re.compile(r"\bmr-auto\b"))
+        screenshot(owner, "06-chat-floating")
+        owner.goto(workspace + f"/chat?room={room['id']}")
         owner.get_by_role("button", name="Удалить", exact=True).first.click()
         owner.get_by_role("dialog").get_by_role("button", name="Удалить", exact=True).click()
         expect(colleague.get_by_text("Сообщение удалено", exact=True).last).to_be_visible()
         expect(colleague.get_by_text("Переписка этапа 7", exact=True)).to_have_count(0)
         print("PASS chat send, polling and deletion across mobile viewport participants", flush=True)
+
+        owner.set_viewport_size({"width": 1280, "height": 800})
+        owner.goto(workspace + "/executors")
+        owner.get_by_role("button", name="Тест Этапа", exact=False).first.click()
+        profile = owner.get_by_role("dialog")
+        expect(profile.get_by_text("Отдел", exact=True)).to_be_visible()
+        expect(profile.get_by_text("Загрузка в работе", exact=True)).to_have_count(0)
+        expect(profile.get_by_text("Проекты", exact=True)).to_have_count(0)
+        screenshot(owner, "07-staff-profile")
+        profile.get_by_role("button", name="Редактировать", exact=True).click()
+        expect(profile.get_by_text("Роль в компании", exact=True)).to_be_visible()
+        print("PASS staff mini-profile and explicit edit action", flush=True)
 
         approver.goto(workspace + "/portal")
         for width, height in WIDTHS:

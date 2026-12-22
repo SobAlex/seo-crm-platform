@@ -13,6 +13,7 @@ interface AssignedTask {
 
 interface TaskDetail extends AssignedTask {
   description: string | null
+  descriptionFiles: { name: string; url: string }[]
   reviewComment: string | null
   actions: { start: boolean; resume: boolean; submit: boolean }
   comments: { id: string; author: string; text: string; attachments: { name: string; url: string }[] }[]
@@ -42,7 +43,11 @@ async function openTask(id: string) {
   detailPending.value = true
   try {
     const task = await crmFetch<TaskDetail>('/api/tasks/assigned/' + encodeURIComponent(id))
-    if (request === detailRequest) detail.value = task
+    if (request === detailRequest) {
+      detail.value = task
+      await nextTick()
+      if (route.hash.startsWith('#comment-')) document.getElementById(route.hash.slice(1))?.scrollIntoView({ block: 'center' })
+    }
   } catch (error) {
     if (request === detailRequest) detailError.value = apiErrorMessage(error)
   } finally {
@@ -118,7 +123,8 @@ const labels: Record<string, string> = {
       <p class="text-sm text-zinc-600">{{ labels[detail.lifecycleStatus] }}</p>
       <p v-if="detail.deadline" class="text-sm text-zinc-600">Срок {{ fmtDate(detail.deadline) }}</p>
       <p v-if="detail.description" class="whitespace-pre-wrap break-words text-sm">{{ detail.description }}</p>
-      <p v-if="detail.reviewComment" class="rounded-xl bg-amber-50 p-3 text-sm">{{ detail.reviewComment }}</p>
+      <div v-if="detail.descriptionFiles.length" class="flex flex-wrap gap-2"><CommonFileChip v-for="file in detail.descriptionFiles" :key="file.url" :file="file" /></div>
+      <p v-if="detail.reviewComment" class="rounded-xl bg-amber-50 p-3 text-sm"><span v-html="renderSafeMessageHtml(detail.reviewComment)" /></p>
       <div v-if="detail.actions.start || detail.actions.resume || detail.actions.submit" class="flex flex-wrap gap-2">
         <UButton v-if="detail.actions.start" :disabled="saving" @click="transition('start')">Взять в работу</UButton>
         <UButton v-if="detail.actions.resume" :disabled="saving" color="white" @click="transition('resume')">Возобновить</UButton>
@@ -136,7 +142,7 @@ const labels: Record<string, string> = {
       </template>
       <h3 class="font-medium">Обсуждение задачи</h3>
       <ul v-if="detail.comments.length" class="divide-y divide-zinc-100 text-sm">
-        <li v-for="comment in detail.comments" :key="comment.id" class="py-3 space-y-1">
+        <li v-for="comment in detail.comments" :id="`comment-${comment.id}`" :key="comment.id" class="py-3 space-y-1">
           <p class="font-medium">{{ comment.author }}</p>
           <div class="break-words" v-html="renderSafeMessageHtml(comment.text)" />
           <ul v-if="comment.attachments.length" class="list-disc pl-5">

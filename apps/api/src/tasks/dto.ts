@@ -21,6 +21,22 @@ export class TransitionTaskDto {
   assigneeId?: string;
 }
 
+export class ReworkTaskDto {
+  @IsString()
+  @MinLength(1)
+  text!: string;
+
+  @IsOptional()
+  @IsUUID('4')
+  requestId?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => AttachmentDto)
+  attachments?: AttachmentDto[];
+}
+
 export class CreateTaskDto {
   @IsOptional()
   @IsUUID('4')
@@ -33,6 +49,12 @@ export class CreateTaskDto {
   @IsOptional()
   @IsString()
   description?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsString({ each: true })
+  descriptionFiles?: string[];
 
   @IsString()
   @MinLength(1, { message: 'Выберите проект' })
@@ -120,6 +142,12 @@ export class UpdateTaskDto {
   description?: string;
 
   @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsString({ each: true })
+  descriptionFiles?: string[];
+
+  @IsOptional()
   @IsString()
   assigneeId?: string;
 
@@ -134,6 +162,10 @@ export class UpdateTaskDto {
   @IsOptional()
   @Matches(/^\d{4}-(0[1-9]|1[0-2])$/, { message: 'Укажите месяц плана в формате ГГГГ-ММ' })
   planMonth?: string | null;
+
+  @IsOptional()
+  @Matches(/^\d{4}-(0[1-9]|1[0-2])$/)
+  attachPlanMonth?: string;
 
   @IsOptional()
   @IsString()
@@ -271,6 +303,20 @@ export class CreateCommentDto {
 export class TaskCommentReportDto {
   @IsBoolean()
   isInReport!: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  clientVisible?: boolean;
+}
+
+export class UpdateTaskCommentDto {
+  @IsString()
+  text!: string;
+
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => AttachmentDto)
+  attachments!: AttachmentDto[];
 }
 
 export class TaskTimeDto {
@@ -294,6 +340,14 @@ export class TaskTimeDto {
 }
 
 export class CorrectTaskTimeDto {
+  @IsOptional()
+  @IsISO8601({ strict: true })
+  loggedAt?: string;
+
+  @IsOptional()
+  @IsString()
+  comment?: string;
+
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)

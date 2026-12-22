@@ -132,13 +132,15 @@ async function loadFormOptions() {
 }
 onMounted(loadFormOptions)
 
+const descriptionFiles = ref<{ name: string; url: string }[]>([])
+const attaching = ref(false)
 const executors = computed(() => [{ value: '', label: 'Не назначен' }, ...members.value])
 const collaborators = computed(() => members.value.filter(member => member.value !== form.executor))
 const watchers = computed(() => members.value.filter(member => member.role !== 'contractor'))
 watch(() => form.executor, (id) => { form.co = form.co.filter(person => person !== id) })
 
 async function submit() {
-  if (saving.value || initializing.value) return
+  if (saving.value || initializing.value || attaching.value) return
   if (!form.title.trim()) {
     notify('Заполните название задачи', 'error')
     return
@@ -156,6 +158,7 @@ async function submit() {
       body: {
         title: form.title.trim(),
         description: form.description.trim(),
+        descriptionFiles: descriptionFiles.value.map(file => file.url),
         projectId: form.project,
         parentId: form.parent || undefined,
         planMonth: qMonth,
@@ -231,6 +234,9 @@ async function submit() {
 
             <UiField label="Описание задачи" for="new-task-description" class="md:col-span-2">
               <UTextarea id="new-task-description" v-model="form.description" :rows="5" resize placeholder="Что нужно сделать и когда задача считается готовой" />
+            </UiField>
+            <UiField label="Вложения" class="md:col-span-2">
+              <TaskDescriptionFiles v-model="descriptionFiles" v-model:uploading="attaching" />
             </UiField>
           </div>
         </section>

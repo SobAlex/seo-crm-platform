@@ -962,6 +962,7 @@ model Task {
   parentTaskId     String?
   title            String
   description      String?             @db.Text
+  descriptionFiles Json?
   lifecycleStatus  TaskLifecycleStatus @default(PLANNED)
   plannedHours     Decimal             @default(0) @db.Decimal(8, 2)
   actualHours      Decimal             @default(0) @db.Decimal(12, 2)
@@ -1052,11 +1053,16 @@ model TaskComment {
   text         String   @db.Text
   isInternal   Boolean  @default(true)
   isReportNote Boolean  @default(false)
+  clientVisible Boolean @default(false)
+  editedAt     DateTime?
+  removedAt    DateTime?
   attachments  Json?
   createdAt    DateTime @default(now())
 
   task   Task  @relation(fields: [taskId], references: [id], onDelete: Restrict)
   author User? @relation(fields: [authorId], references: [id], onDelete: Restrict)
+
+  rework TaskStatusHistory?
 
   @@index([taskId, createdAt])
   @@index([authorId])
@@ -1090,11 +1096,14 @@ model TaskStatusHistory {
   changedById String?
   oldStatus   TaskLifecycleStatus?
   newStatus   TaskLifecycleStatus
+  commentId   String?              @unique
   reason      String?
   createdAt   DateTime             @default(now())
 
   task      Task  @relation(fields: [taskId], references: [id], onDelete: Restrict)
   changedBy User? @relation(fields: [changedById], references: [id], onDelete: Restrict)
+
+  comment   TaskComment? @relation(fields: [commentId], references: [id], onDelete: Restrict)
 
   @@index([taskId, createdAt])
   @@index([changedById])
@@ -1187,6 +1196,7 @@ model ClientApproval {
   clientId      String?
   recipientUserId String?
   priorApprovalId String? @unique
+  requestId     String?        @db.Uuid
   version       Int @default(1)
   materials     Json @default("[]")
   readyAt       DateTime?
@@ -1216,6 +1226,7 @@ model ClientApproval {
   targetClient   Client? @relation(fields: [companyId, clientId], references: [companyId, id], onDelete: NoAction, onUpdate: NoAction)
   recipient      CompanyMember? @relation("ApprovalRecipient", fields: [companyId, recipientUserId], references: [companyId, userId], onDelete: NoAction, onUpdate: NoAction)
 
+  @@unique([companyId, projectId, requestId])
   @@index([companyId, status])
   @@index([projectId, status])
   @@index([taskId])

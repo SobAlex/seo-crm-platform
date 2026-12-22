@@ -52,6 +52,27 @@ export class CreateExpenseDto {
 
 export class CorrectExpenseDto {
   @IsOptional()
+  @IsString()
+  taskId?: string;
+
+  @IsOptional()
+  @Matches(DAY)
+  incurredOn?: string;
+
+  @IsOptional()
+  @IsEnum(ProjectExpenseCategory)
+  category?: ProjectExpenseCategory;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  description?: string;
+
+  @IsOptional()
+  @IsString()
+  attachmentUrl?: string | null;
+
+  @IsOptional()
   @Matches(MONEY)
   amount?: string;
 

@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { AllowExternalRoles, type TenantRequest, WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
 import { ApprovalsService } from './approvals.service';
-import { ApprovalDraftDto, ApprovalResponseDto } from './dto';
+import { ApprovalDraftDto, ApprovalResponseDto, SendApprovalDto } from './dto';
 
 @Controller('api/projects/:projectId/approvals')
 @UseGuards(WorkspaceAuthGuard)
@@ -29,8 +29,13 @@ export class ApprovalsController {
   }
 
   @Post(':id/send')
-  send(@Req() req: TenantRequest, @Param('projectId') projectId: string, @Param('id') id: string) {
-    return this.approvals.send(req.user, projectId, id);
+  send(@Req() req: TenantRequest, @Param('projectId') projectId: string, @Param('id') id: string, @Body() dto: SendApprovalDto) {
+    return this.approvals.send(req.user, projectId, id, dto?.recipientUserId);
+  }
+
+  @Post(':id/decision')
+  decide(@Req() req: TenantRequest, @Param('projectId') projectId: string, @Param('id') id: string, @Body() dto: ApprovalResponseDto) {
+    return this.approvals.decide(req.user, projectId, id, dto);
   }
 
   @Post(':id/revoke')

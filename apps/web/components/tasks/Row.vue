@@ -17,7 +17,7 @@ const props = withDefaults(defineProps<{
   subtaskStats: null,
   subtasksExpanded: true
 })
-const emit = defineEmits<{ toggle: [on: boolean]; toggleChildren: [] }>()
+const emit = defineEmits<{ toggle: [on: boolean]; toggleChildren: []; duplicate: []; remove: [] }>()
 
 const TONE: Record<DueTone, string> = {
   wait: 'text-sky-700',
@@ -72,6 +72,7 @@ const TD = 'px-4 py-3.5 text-xs text-ink align-middle'
           <span v-if="isSubtask" class="text-zinc-400 font-medium select-none" aria-hidden="true">↳</span>
           <NuxtLink :to="`/tasks/${task.id}`" class="font-medium hover:underline">{{ task.title }}</NuxtLink>
           <TasksTags :task="task" :me="me" />
+          <TasksStatusChip v-if="isSubtask" :status="task.status" :returned="task.returned" />
         </div>
         <div v-if="(subtaskStats && subtaskStats.total > 0) || workflowStageLabel" class="flex flex-wrap items-center gap-1.5 mt-1">
           <button
@@ -99,12 +100,14 @@ const TD = 'px-4 py-3.5 text-xs text-ink align-middle'
       </td>
       <td v-else-if="key === 'project'" :class="[TD, 'whitespace-nowrap']"><NuxtLink :to="`/tasks?project=${task.project}`" class="hover:underline">{{ task.projectLabel || TASK_PROJECTS[task.project] || 'Проект' }}</NuxtLink></td>
       <td v-else-if="key === 'assignee'" :class="TD">
-        <span class="flex items-center gap-2"><TasksAvatars :task="task" /><span class="whitespace-nowrap" :class="assigneeLabel === 'Не назначен' ? 'text-zinc-400' : 'text-ink'">{{ assigneeLabel }}</span><span v-if="task.co.length" class="text-xs text-zinc-500 tabular-nums">+{{ task.co.length }}</span></span>
+        <span class="flex items-center gap-2"><TasksAvatars :task="task" /><span class="whitespace-nowrap" :class="assigneeLabel === 'Не назначен' ? 'text-zinc-400' : 'text-ink'">{{ assigneeLabel }}</span><span v-if="task.co.length" class="text-xs text-zinc-500 tabular-nums">· Соисполнителей {{ task.co.length }}</span></span>
       </td>
       <td v-else-if="key === 'deadline'" :class="[TD, 'whitespace-nowrap tabular-nums']">
         <div class="font-medium" :class="TONE[dd.tone]">{{ dd.text }}</div>
         <div v-if="dd.sub" class="text-[11px]" :class="TONE[dd.tone]">{{ dd.sub }}</div>
       </td>
+      <td v-else-if="key === 'time'" :class="[TD, 'whitespace-nowrap tabular-nums']">{{ task.plannedHours ?? 0 }} / {{ task.actualHours ?? 0 }} ч</td>
+      <td v-else-if="key === 'actions'" :class="TD"><TasksActions :task="task" @duplicate="emit('duplicate')" @remove="emit('remove')" /></td>
     </template>
   </tr>
 </template>

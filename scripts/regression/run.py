@@ -323,7 +323,10 @@ def browser_lane(cluster, lane, plan, full, screenshots):
         output = run([sys.executable, WEB / "test/auth-workspaces-browser.py", *auth_browser_args], capture=True)
         print(output, end="", flush=True)
         if full:
-            output = run([sys.executable, WEB / "test/stage-7-browser.py", *browser_args], capture=True)
+            stage_args = [*browser_args]
+            if screenshots:
+                stage_args.extend(["--screenshots", screenshots / "stage-b"])
+            output = run([sys.executable, WEB / "test/stage-7-browser.py", *stage_args], capture=True)
             print(output, end="", flush=True)
             if len(re.findall(r"PASS owner viewports .* on 18 routes", output)) != 4:
                 raise RegressionError("Expected 18 routes at all four viewport widths")

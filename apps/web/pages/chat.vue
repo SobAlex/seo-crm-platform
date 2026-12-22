@@ -399,11 +399,11 @@ onBeforeUnmount(() => {
               <UButton v-if="nextOlder" color="white" size="xs" @click="selectRoom(activeRoomId, false, nextOlder)">Более ранние</UButton>
               <UButton v-if="historyCursor" color="white" size="xs" @click="selectRoom(activeRoomId, false, null)">К последним</UButton>
             </div>
-            <ul v-if="!messagesLoading && messages.length" class="divide-y divide-zinc-100">
+            <ul v-if="!messagesLoading && messages.length" class="space-y-2 p-3">
               <CommonFeedMessage
                 v-for="m in messages"
                 :key="m.id"
-                :c="m"
+                :c="m" :chat-side="m.mine ? 'right' : 'left'"
                 :highlighted="highlightedCommentId === m.id"
                 :can-remove="m.canRemove" @remove="removeMessage"
               />

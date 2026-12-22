@@ -39,6 +39,10 @@ export interface BoardTask {
   co: string[]
   reporter?: string
   canComplete?: boolean
+  capabilities?: { edit: boolean; duplicate: boolean; trash: boolean; workStep: boolean; startOrSubmit: boolean; accept: boolean }
+  plannedHours?: number
+  roadmapStageId?: string | null
+  roadmapStageName?: string | null
   watchers?: string[]
   creator: string
   creatorName?: string

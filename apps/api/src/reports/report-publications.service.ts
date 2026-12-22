@@ -12,6 +12,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { reportWhere } from '../object-access';
 import { PrismaService } from '../prisma/prisma.service';
 import { responsibleMember } from '../projects/team';
+import { taskPeriod } from '../tasks/task-period';
 import type { RespondReportDto, SendReportDto } from './dto';
 import { publicReportDocument, REPORT_METRIC_LABELS, type ReportDocument, type ReportMetric } from './report-document';
 import { renderReportPdf } from './report-pdf';
@@ -101,6 +102,16 @@ export class ReportPublicationsService implements OnModuleInit, OnModuleDestroy 
       if (report.status === 'PUBLISHED' && previous) return previous;
       if (report.status !== 'ON_REVIEW') throw new ConflictException('Передайте черновик на внутреннюю проверку');
       const snapshot = readSnapshot(report.snapshot, report.month);
+      const approvedNotes = await tx.taskComment.findMany({
+        where: { ...taskPeriod(report.month).notes, taskId: { in: snapshot.tasks.map(task => task.id) },
+          task: { projectId: report.projectId, companyId: live.companyId, trashedAt: null } },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { taskId: true, text: true },
+      });
+      const notesByTask = new Map<string, string[]>();
+      for (const note of approvedNotes) {
+        if (!notesByTask.has(note.taskId)) notesByTask.set(note.taskId, []);
+        notesByTask.get(note.taskId)!.push(note.text);
+      }
       const selected = Array.isArray(report.project.targetKpis)
         ? report.project.targetKpis.filter((key): key is ReportMetric => typeof key === 'string' && Object.hasOwn(REPORT_METRIC_LABELS, key)) : [];
       const keys: ReportMetric[] = selected.length ? selected : ['traffic', 'leads'];
@@ -115,7 +126,7 @@ export class ReportPublicationsService implements OnModuleInit, OnModuleDestroy 
         project: { name: report.project.name, domain: report.project.domain ?? '', clientName: report.project.client?.name ?? '' },
         snapshot: { month: report.month, metrics: { visibilityTop10: snapshot.metrics.visibilityTop10,
           ...Object.fromEntries(keys.map((key) => [key, snapshot.metrics[key]])) },
-          tasks: snapshot.tasks.map(({ title, reportNote, completedAt }) => ({ title, reportNote, completedAt })) },
+          tasks: snapshot.tasks.map(({ id, title, completedAt }) => ({ title, reportNote: notesByTask.get(id)?.join('<br>') || null, completedAt })) },
         provenance: { reportId: report.id, projectId: report.projectId, draftUpdatedAt: report.updatedAt.toISOString(), period: report.month },
       };
       const pdf = await renderReportPdf(content);

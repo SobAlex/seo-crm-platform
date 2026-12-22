@@ -164,10 +164,12 @@ const { paged, page, pages, start } = useRegistryRows(visibleMembers, pageSize, 
 useRegistryContext('employees', q, page, pages, loaded)
 
 const employeeOpen = ref(false)
+const employeeEditing = ref(false)
 const selectedMember = ref<EmployeeModalMember | null>(null)
-function openEmployee(id: string) {
+function openEmployee(id: string, editing = false) {
   const found = rawMembers.value.find(m => m.id === id)
   if (!found) return
+  employeeEditing.value = editing
   selectedMember.value = found
   employeeOpen.value = true
 }
@@ -313,7 +315,7 @@ const ROLE_TIP = 'Смена ролей доступна только владе
                   <td v-else-if="key === 'done'" data-label="Готово" :class="[TD, 'md:text-right text-sm tabular-nums']">{{ m.done }}</td>
                   <td v-else-if="key === 'actions' && can('users.assign_role')" class="md:px-4 lg:px-6 md:py-3 lg:py-4 md:text-right col-span-2 md:col-span-1">
                     <AccessGate :allowed="can('users.assign_role')" :tip="ROLE_TIP">
-                      <UButton color="white" size="xs" class="rounded-full shadow-none border-zinc-200 text-zinc-700" :disabled="!can('users.assign_role')" :data-deny-tip="can('users.assign_role') ? undefined : ROLE_TIP" @click="openEmployee(m.id)">Изменить роль</UButton>
+                      <UButton color="white" size="xs" class="rounded-full shadow-none border-zinc-200 text-zinc-700" :disabled="!can('users.assign_role')" :data-deny-tip="can('users.assign_role') ? undefined : ROLE_TIP" @click="openEmployee(m.id, true)">Изменить роль</UButton>
                     </AccessGate>
                   </td>
                 </template>
@@ -350,7 +352,7 @@ const ROLE_TIP = 'Смена ролей доступна только владе
       </section>
     </div>
 
-    <ModalsEmployee v-model="employeeOpen" :member="selectedMember" @saved="loadData" />
+    <ModalsEmployee v-model="employeeOpen" :member="selectedMember" :start-editing="employeeEditing" @saved="loadData" />
     <ModalsInvite v-model="inviteOpen" @invited="afterInvite" />
     <ModalsWorkspaceInvitations v-model="invitationsOpen" :version="invitationVersion" />
     <ModalsWorkspaceOwnerTransfer v-model="transferOpen" :candidates="candidates" />

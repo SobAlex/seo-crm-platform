@@ -2,7 +2,7 @@ import { LifecycleService } from '../lifecycle/lifecycle.service';
 import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { AuthPayload } from '../auth/auth.types';
 import { AllowExternalRoles, WorkspaceAuthGuard } from '../auth/workspace-auth.guard';
-import { ChangeStatusDto, CorrectTaskTimeDto, CreateCommentDto, CreateTaskDto, DuplicateTaskDto, TaskCommentReportDto, TaskTimeDto, TransitionTaskDto, UpdateTaskDto, UpdateTaskParticipantsDto } from './dto';
+import { ChangeStatusDto, CorrectTaskTimeDto, CreateCommentDto, CreateTaskDto, DuplicateTaskDto, ReworkTaskDto, TaskCommentReportDto, TaskTimeDto, TransitionTaskDto, UpdateTaskCommentDto, UpdateTaskDto, UpdateTaskParticipantsDto } from './dto';
 import { TasksService } from './tasks.service';
 
 @Controller('api/tasks')
@@ -102,7 +102,24 @@ export class TasksController {
     @Req() req: { user: AuthPayload }, @Param('id') id: string, @Param('commentId') commentId: string,
     @Body() dto: TaskCommentReportDto,
   ) {
-    return this.tasks.setCommentReport(req.user, id, commentId, dto.isInReport);
+    return this.tasks.setCommentReport(req.user, id, commentId, dto.isInReport, dto.clientVisible);
+  }
+
+  @Post(':id/rework')
+  rework(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Body() dto: ReworkTaskDto) {
+    return this.tasks.rework(req.user, id, dto);
+  }
+
+  @Patch(':id/comments/:commentId')
+  editComment(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Param('commentId') commentId: string,
+    @Body() dto: UpdateTaskCommentDto,
+  ) {
+    return this.tasks.editComment(req.user, id, commentId, dto);
+  }
+
+  @Delete(':id/comments/:commentId')
+  removeComment(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Param('commentId') commentId: string) {
+    return this.tasks.editComment(req.user, id, commentId);
   }
 
   @Post(':id/transition')

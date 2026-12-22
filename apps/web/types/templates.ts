@@ -382,7 +382,7 @@ export function initialWorkflows(): Record<string, string[]> {
     'Контент': ['ТЗ', 'Написание', 'Согласование', 'Опубликовано']
   }
 }
-export const WORKFLOW_DEFAULT = ['К выполнению', 'В работе', 'Готово']
+export const WORKFLOW_DEFAULT = ['Подготовка', 'Результат']
 export const WORKFLOW_ORDER = ['Аудит', 'Семантика', 'Внутренняя оптимизация', 'Внешняя оптимизация', 'Контент', 'Программирование']
 
 export function initialBrief(): BriefQuestion[] {

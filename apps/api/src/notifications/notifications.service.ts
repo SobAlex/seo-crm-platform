@@ -58,7 +58,7 @@ export class NotificationsService {
     });
     const allowed = await this.visible(actor, rows);
     return { items: allowed.slice(0, limit).map(({ actorId, eventKey, category, objectId, ...row }) => ({ ...row,
-      ...(actor.role === 'contractor' && objectId && ['tasks', 'deadlines'].includes(category ?? '') ? { link: '/tasks/assigned?task=' + objectId } : {}),
+      ...(actor.role === 'contractor' && objectId && ['tasks', 'deadlines'].includes(category ?? '') ? { link: '/tasks/assigned?task=' + objectId + (row.link?.match(/#comment-[\w-]+$/)?.[0] ?? '') } : {}),
     })),
       unreadCount: allowed.filter(row => !row.isRead).length,
     };

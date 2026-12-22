@@ -12,7 +12,7 @@ export function taskPeriod(raw: string, actor?: AuthPayload) {
     statusHistory: { some: { ...completion, createdAt: dates }, none: { ...completion, createdAt: { lt: start } } },
   };
   const logged = { loggedAt: dates, hours: { gt: 0 } };
-  const notes = { createdAt: dates, isReportNote: true };
+  const notes = { createdAt: dates, isReportNote: true, isInternal: false, clientVisible: true, removedAt: null };
   const reportedWork: Prisma.TaskWhereInput = { OR: [
     { timeLogs: { some: logged } }, { comments: { some: notes } }, completed,
   ] };

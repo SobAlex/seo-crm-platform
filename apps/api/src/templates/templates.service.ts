@@ -633,7 +633,7 @@ export class TemplatesService {
     assertCan(actor, 'workflows.manage');
     const name = (dto.title ?? dto.name)?.trim();
     if (!name) throw new BadRequestException('Укажите название процесса');
-    const statuses = dto.statuses?.map((s) => s.trim()).filter(Boolean) ?? ['В работе', 'Готово'];
+    const statuses = dto.statuses?.map((s) => s.trim()).filter(Boolean) ?? ['Подготовка', 'Результат'];
     if (statuses.length < 2) throw new BadRequestException('В процессе нужно минимум два статуса');
     if (new Set(statuses).size !== statuses.length) throw new BadRequestException('Названия статусов должны быть различимы');
     const last = await this.prisma.workflowCategory.aggregate({

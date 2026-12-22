@@ -37,6 +37,7 @@ interface ChatMessageResponse extends ApiCommentPayload {
 }
 
 export interface ChatFeedMessage extends TaskComment {
+  mine: boolean
   canRemove: boolean
 }
 
@@ -56,6 +57,7 @@ export function useChat() {
   const requestIds = new WeakMap<CommentDraft, string>()
   const present = (message: ChatMessageResponse): ChatFeedMessage => ({
     ...mapApiCommentRow(message, user.value.name),
+    mine: message.senderId === auth.user.value?.id,
     canRemove: !message.deletedAt && message.senderId === auth.user.value?.id
   })
 

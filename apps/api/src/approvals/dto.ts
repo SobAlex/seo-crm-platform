@@ -1,6 +1,10 @@
-import { ArrayMaxSize, IsArray, IsIn, IsISO8601, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsIn, IsISO8601, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
 
 export class ApprovalDraftDto {
+  @IsOptional()
+  @IsUUID('4')
+  requestId?: string;
+
   @IsString()
   @MinLength(1)
   @MaxLength(300)
@@ -38,4 +42,10 @@ export class ApprovalResponseDto {
   @IsString()
   @MaxLength(4000)
   comment?: string;
+}
+
+export class SendApprovalDto {
+  @IsOptional()
+  @IsString()
+  recipientUserId?: string;
 }

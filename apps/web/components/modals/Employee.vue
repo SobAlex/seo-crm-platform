@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// Карточка участника компании: загрузка, роль, отдел, норма, ставка (сохраняется в PostgreSQL via PATCH /api/members/:id).
+// Мини-профиль участника и отдельный режим редактирования.
 import { canDeactivateRole, isRole, type Role } from '@crm/access'
 
 export interface EmployeeModalMember {
@@ -11,8 +11,6 @@ export interface EmployeeModalMember {
   department: string
   hourlyRate: number | null
   monthlyHoursQuota: number | null
-  projects: { id: string; name: string }[]
-  spentHours: number
   clientId?: string | null
   accessState: 'active' | 'inactive' | 'blocked'
 }
@@ -20,6 +18,7 @@ export interface EmployeeModalMember {
 const props = defineProps<{
   modelValue: boolean
   member?: EmployeeModalMember | null
+  startEditing?: boolean
 }>()
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
@@ -61,14 +60,10 @@ const p = computed(() => props.member ?? {
   accessState: 'inactive' as const,
   department: 'SEO',
   hourlyRate: null,
-  monthlyHoursQuota: null,
-  projects: [],
-  spentHours: 0
+  monthlyHoursQuota: null
 })
 
 const initials = computed(() => p.value.name.split(' ').map(s => s[0]).join('').toUpperCase())
-const cap = computed(() => p.value.monthlyHoursQuota ?? 0)
-const barWidth = computed(() => Math.min(100, Math.round((p.value.spentHours / cap.value) * 100)) + '%')
 const isOwnerSeat = computed(() => p.value.role === 'owner')
 const canEdit = computed(() => {
   const target = p.value.role
@@ -81,8 +76,12 @@ const ROLE_TIP = 'Только владелец компании может ме
 
 const form = ref({ role: '' as Role | '', dept: 'SEO', quota: '', rate: '', clientId: '' })
 const saving = ref(false)
+const editing = ref(false)
+const roleLabel = computed(() => ROLE_OPTIONS.find(option => option.value === p.value.role)?.label ?? p.value.role)
+const departmentLabel = computed(() => DEPT_OPTIONS.find(option => option.value === p.value.department)?.label ?? p.value.department)
 watch(open, v => {
   if (!v || !props.member) return
+  editing.value = Boolean(props.startEditing && (canEdit.value || canManageAccess.value))
   const m = props.member
   form.value = {
     role: isRole(m.role) ? m.role : '',
@@ -95,7 +94,7 @@ watch(open, v => {
 
 const cardOptions = ref<{ value: string; label: string }[]>([])
 const loadingCards = ref(false)
-watch(() => open.value && canChange.value && form.value.role === 'client', async (wanted) => {
+watch(() => open.value && editing.value && canChange.value && form.value.role === 'client', async (wanted) => {
   if (!wanted) return
   loadingCards.value = true
   try {
@@ -154,50 +153,47 @@ async function changeAccess(state: EmployeeModalMember['accessState']) {
 </script>
 
 <template>
-  <UiSheet v-model="open" :title="p.name" subtitle="Карточка участника компании" :submit="saving ? 'Сохранение…' : 'Сохранить'" :submit-allowed="!saving && canEdit" manual @submit="submit">
-    <div class="flex items-center gap-3">
-      <span class="w-11 h-11 rounded-full bg-zinc-900 text-white text-xs font-semibold flex items-center justify-center shrink-0">{{ initials }}</span>
-      <div class="min-w-0">
-        <div class="text-sm font-semibold">{{ p.name }}</div>
-        <div class="text-xs text-zinc-500">{{ p.email }}</div>
-        <div v-if="p.phone" class="text-xs text-zinc-500">{{ p.phone }}</div>
+  <UiSheet v-model="open" :title="editing ? `Редактирование · ${p.name}` : p.name" :submit="editing && canEdit ? 'Сохранить' : false" :cancel="editing ? 'Отмена' : 'Закрыть'" :pending="saving" manual @submit="submit">
+    <template v-if="!editing">
+      <div class="flex items-center gap-3">
+        <span class="w-11 h-11 rounded-full bg-zinc-900 text-white text-xs font-semibold flex items-center justify-center shrink-0">{{ initials }}</span>
+        <div class="min-w-0 flex flex-col gap-1 text-sm">
+          <a v-if="p.email" :href="`mailto:${p.email}`" class="break-all text-accent">{{ p.email }}</a>
+          <a v-if="p.phone" :href="`tel:${p.phone}`" class="text-accent">{{ p.phone }}</a>
+        </div>
       </div>
-    </div>
-    <div class="rounded-2xl bg-canvas p-4">
-      <div class="flex items-center justify-between gap-3 text-xs"><span class="text-zinc-500">Загрузка в работе</span><span class="font-medium tabular-nums">{{ p.spentHours }} ч<template v-if="p.monthlyHoursQuota !== null"> / {{ cap }} ч</template></span></div>
-      <div v-if="cap > 0" class="mt-2 h-1.5 rounded-full bg-white overflow-hidden" role="progressbar" aria-label="Загрузка за месяц">
-        <div class="h-full rounded-full" :class="p.spentHours > cap ? 'bg-red-500' : 'bg-emerald-500'" :style="{ width: barWidth }" />
+      <dl class="rounded-2xl bg-canvas p-4 grid grid-cols-2 gap-4 text-sm">
+        <div><dt class="text-xs text-zinc-500">Роль</dt><dd class="mt-1">{{ roleLabel }}</dd></div>
+        <div><dt class="text-xs text-zinc-500">Отдел</dt><dd class="mt-1">{{ departmentLabel }}</dd></div>
+      </dl>
+      <div v-if="canEdit || canManageAccess" class="flex justify-end">
+        <UButton color="white" icon="i-heroicons-pencil-square" @click="editing = true">Редактировать</UButton>
       </div>
-      <div v-if="can('finance.cost.view')" class="mt-2 text-xs text-zinc-500">Ставка <span class="font-medium text-zinc-900 tabular-nums">{{ p.hourlyRate != null ? p.hourlyRate.toLocaleString('ru-RU') + ' ₽/ч' : '—' }}</span></div>
-    </div>
-    <div class="mb-0">
-      <label class="block text-xs font-medium text-zinc-500 mb-2">Роль в компании</label>
-      <AccessGate v-if="isOwnerSeat" :allowed="false" tip="Владелец компании один" block>
-        <USelect v-model="form.role" :options="ROLE_OPTIONS" disabled class="w-full" />
-      </AccessGate>
-      <AccessGate v-else :allowed="canChange" :tip="ROLE_TIP" block>
-        <USelect v-model="form.role" :options="ROLE_OPTIONS" :disabled="!canChange" :data-deny-tip="canChange ? undefined : ROLE_TIP" class="w-full" />
-      </AccessGate>
-      <p class="text-[11px] text-zinc-400 mt-1">{{ isOwnerSeat ? 'Владелец компании один — роль изменить нельзя.' : 'Роль определяет доступ к разделам, финансам и клиентским отчётам.' }}</p>
-    </div>
-    <UiField v-if="canChange && form.role === 'client'" label="Клиентская карточка">
-      <USelect v-model="form.clientId" :options="cardOptions" placeholder="Выберите карточку" :disabled="loadingCards" :required="p.role !== 'client'" />
-    </UiField>
-    <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-      <UiField label="Отдел"><USelect v-model="form.dept" :options="DEPT_OPTIONS" :disabled="!canEdit" /></UiField>
-      <UiField v-if="can('finance.cost.view') && p.role !== 'client'" label="Норма часов в месяц"><UInput v-model="form.quota" type="number" min="0" max="744" /></UiField>
-      <UiField v-if="can('finance.cost.view') && p.role !== 'client'" label="Ставка, ₽/ч"><UInput v-model="form.rate" type="number" min="0" step="100" /></UiField>
-    </div>
-    <UiField label="Проекты">
-      <div class="flex flex-wrap gap-1.5">
-        <span v-for="proj in p.projects" :key="proj.id" class="px-2.5 py-1 rounded-full bg-zinc-100 text-xs text-zinc-700">{{ proj.name }}</span>
-        <span v-if="!p.projects.length" class="text-xs text-zinc-500">Нет назначенных проектов</span>
+    </template>
+    <template v-else>
+      <div class="mb-0">
+        <label class="block text-xs font-medium text-zinc-500 mb-2">Роль в компании</label>
+        <AccessGate v-if="isOwnerSeat" :allowed="false" tip="Владелец компании один" block>
+          <USelect v-model="form.role" :options="ROLE_OPTIONS" disabled class="w-full" />
+        </AccessGate>
+        <AccessGate v-else :allowed="canChange" :tip="ROLE_TIP" block>
+          <USelect v-model="form.role" :options="ROLE_OPTIONS" :disabled="!canChange" :data-deny-tip="canChange ? undefined : ROLE_TIP" class="w-full" />
+        </AccessGate>
+        <p class="text-[11px] text-zinc-400 mt-1">{{ isOwnerSeat ? 'Владелец компании один — роль изменить нельзя.' : 'Роль определяет доступ к разделам, финансам и клиентским отчётам.' }}</p>
       </div>
-    </UiField>
-    <div v-if="canManageAccess" class="pt-2 border-t border-zinc-100 flex flex-wrap gap-2 justify-end">
-      <UButton v-if="p.accessState !== 'active'" color="white" :disabled="saving" @click="changeAccess('active')">Восстановить доступ</UButton>
-      <UButton v-if="p.accessState === 'active'" color="white" :disabled="saving" @click="changeAccess('inactive')">Деактивировать</UButton>
-      <UButton v-if="p.accessState !== 'blocked'" color="red" variant="outline" :disabled="saving" @click="changeAccess('blocked')">Заблокировать</UButton>
-    </div>
+      <UiField v-if="canChange && form.role === 'client'" label="Клиентская карточка">
+        <USelect v-model="form.clientId" :options="cardOptions" placeholder="Выберите карточку" :disabled="loadingCards" :required="p.role !== 'client'" />
+      </UiField>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <UiField label="Отдел"><USelect v-model="form.dept" :options="DEPT_OPTIONS" :disabled="!canEdit" /></UiField>
+        <UiField v-if="can('finance.cost.view') && p.role !== 'client'" label="Норма часов в месяц"><UInput v-model="form.quota" type="number" min="0" max="744" /></UiField>
+        <UiField v-if="can('finance.cost.view') && p.role !== 'client'" label="Ставка, ₽/ч"><UInput v-model="form.rate" type="number" min="0" step="100" /></UiField>
+      </div>
+      <div v-if="canManageAccess" class="pt-2 border-t border-zinc-100 flex flex-wrap gap-2 justify-end">
+        <UButton v-if="p.accessState !== 'active'" color="white" :disabled="saving" @click="changeAccess('active')">Восстановить доступ</UButton>
+        <UButton v-if="p.accessState === 'active'" color="white" :disabled="saving" @click="changeAccess('inactive')">Деактивировать</UButton>
+        <UButton v-if="p.accessState !== 'blocked'" color="red" variant="outline" :disabled="saving" @click="changeAccess('blocked')">Заблокировать</UButton>
+      </div>
+    </template>
   </UiSheet>
 </template>

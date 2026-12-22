@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { registryBinding, useRegistryPreferences, useRegistryRows } from '~/composables/useRegistryPreferences'
-const props = defineProps<{ projectId: string; taskId?: string; defaultMonth?: string }>()
+const props = defineProps<{ projectId: string; defaultMonth?: string }>()
 
 interface Expense {
   id: string
@@ -30,11 +30,8 @@ interface Budget {
   hasBudget: boolean
   hasRate: boolean
   expenses: Expense[]
-  taskExpenses: { ownOnly: boolean; month: Record<ExpenseSource, string>; total: Record<ExpenseSource, string> } | null
   history: { id: string; entityId: string; summary: string; createdAt: string }[]
   breakdown: { category: string; amount: string; source: string }[]
-  canWrite: boolean
-  canCorrect: boolean
   canManage: boolean
 }
 
@@ -43,14 +40,12 @@ const categories = {
   SERVICES: 'Платные сервисы', DESIGN: 'Дизайн', OTHER: 'Другие расходы'
 }
 const sources = { PROJECT_BUDGET: 'Из чека проекта', CLIENT_SEPARATE: 'Заказчик оплачивает отдельно' }
-type ExpenseSource = keyof typeof sources
 const choices = (labels: Record<string, string>) => Object.entries(labels).map(([value, label]) => ({ value, label }))
 const labelFor = (labels: Record<string, string>, value: string) => labels[value] ?? value
 const today = new Date().toISOString().slice(0, 10)
 const month = ref(props.defaultMonth || today.slice(0, 7))
 const endpoint = computed(() => '/api/projects/' + encodeURIComponent(props.projectId) + '/budget')
 const notify = useNotify()
-const { uploadFile, isUploading } = useFileUpload({ maxMb: 20 })
 const data = ref<Budget | null>(null)
 const loading = ref(false)
 const error = ref('')
@@ -85,7 +80,7 @@ async function load() {
   error.value = ''
   data.value = null
   try {
-    const result = await crmFetch<Budget>(endpoint.value, { query: { month: month.value, taskId: props.taskId } })
+    const result = await crmFetch<Budget>(endpoint.value, { query: { month: month.value } })
     if (request !== generation) return
     data.value = result
   } catch (failure) {
@@ -95,7 +90,7 @@ async function load() {
   }
 }
 
-watch([month, () => props.projectId, () => props.taskId], () => { void load() })
+watch([month, () => props.projectId], () => { void load() })
 onMounted(load)
 
 const amountLabel = (value: string | null) => value === null ? '—' : new Intl.NumberFormat('ru-RU', {
@@ -103,72 +98,6 @@ const amountLabel = (value: string | null) => value === null ? '—' : new Intl.
 }).format(Number(value))
 
 const saving = ref(false)
-const expenseOpen = ref(false)
-const blank = () => ({
-  description: '', amount: '', category: 'OTHER', source: 'PROJECT_BUDGET',
-  incurredOn: month.value === today.slice(0, 7) ? today : month.value + '-01',
-  attachmentUrl: '', attachmentName: '', requestId: crypto.randomUUID()
-})
-const expense = ref<ReturnType<typeof blank> | null>(null)
-function openExpense() {
-  expense.value = blank()
-  expenseOpen.value = true
-}
-
-async function chooseFile(event: Event) {
-  const file = (event.target as HTMLInputElement).files?.[0]
-  if (!file || !expense.value) return
-  const uploaded = await uploadFile(file)
-  if (uploaded && expense.value) {
-    expense.value.attachmentUrl = uploaded.url
-    expense.value.attachmentName = uploaded.originalName
-  }
-}
-
-async function writeExpense() {
-  if (!expense.value || saving.value || isUploading.value) return
-  saving.value = true
-  try {
-    const { attachmentName, attachmentUrl, ...values } = expense.value
-    await crmFetch(endpoint.value + '/expenses', {
-      method: 'POST',
-      body: { ...values, amount: values.amount.trim().replace(',', '.'), attachmentUrl: attachmentUrl || undefined, taskId: props.taskId }
-    })
-    expenseOpen.value = false
-    expense.value = null
-    if (month.value !== values.incurredOn.slice(0, 7)) month.value = values.incurredOn.slice(0, 7)
-    else await load()
-    notify('Расход сохранён', 'success')
-  } catch (failure) {
-    notify(apiErrorMessage(failure), 'error')
-  } finally {
-    saving.value = false
-  }
-}
-
-const correction = ref<{ id: string; amount: string; source: string; reason: string; voided: boolean } | null>(null)
-function openCorrection(entry: Expense, voided = false) {
-  correction.value = { id: entry.id, amount: entry.amount, source: entry.source, reason: '', voided }
-}
-async function saveCorrection() {
-  if (!correction.value || saving.value) return
-  saving.value = true
-  try {
-    const { id, amount, source, reason, voided } = correction.value
-    await crmFetch(endpoint.value + '/expenses/' + encodeURIComponent(id), {
-      method: 'PATCH',
-      body: { amount: voided ? undefined : amount.trim().replace(',', '.'), source, reason, voided }
-    })
-    correction.value = null
-    await load()
-    notify(voided ? 'Расход отменён' : 'Корректировка сохранена', 'success')
-  } catch (failure) {
-    notify(apiErrorMessage(failure), 'error')
-  } finally {
-    saving.value = false
-  }
-}
-
 const conditions = ref<{ budget: string; hourlyRate: string } | null>(null)
 function openConditions() {
   if (data.value) conditions.value = { budget: data.value.budget ?? '', hourlyRate: data.value.hourlyRate ?? '' }
@@ -195,14 +124,15 @@ async function saveConditions() {
 <template>
   <section class="rounded-2xl bg-white shadow-card p-4 sm:p-6 space-y-5">
     <div class="flex flex-wrap items-center justify-between gap-3">
-      <h3 class="font-semibold">{{ taskId ? 'Расходы задачи' : 'Бюджет и расходы' }}</h3>
-      <UInput v-model="month" type="month" aria-label="Бюджетный период" />
-      <UButton v-if="data?.canWrite" color="white" @click="openExpense">Добавить расход</UButton>
+      <h3 class="font-semibold">Бюджет и расходы</h3>
+      <UPopover>
+        <UButton color="white" icon="i-heroicons-calendar-days" aria-label="Бюджетный период">{{ month }}</UButton>
+        <template #panel><div class="p-3 w-72"><UiSingleMonthPicker v-model="month" label="Бюджетный период" /></div></template>
+      </UPopover>
     </div>
     <p v-if="loading" role="status" class="text-sm text-zinc-500">Загружаем период…</p>
     <p v-else-if="error" role="alert" class="text-sm text-red-700">{{ error }}</p>
     <template v-else-if="data">
-      <template v-if="!taskId">
         <p v-if="!data.hasBudget || !data.hasRate" class="text-sm text-zinc-600">
           {{ !data.hasBudget ? 'Бюджет не настроен' : 'Расчётная ставка не задана' }}
         </p>
@@ -225,33 +155,12 @@ async function saveConditions() {
             {{ labelFor(categories, item.category) }} · {{ labelFor(sources, item.source) }} · {{ amountLabel(item.amount) }}
           </li>
         </ul>
-      </template>
-      <dl v-else-if="data.taskExpenses" class="grid sm:grid-cols-2 gap-4 text-sm">
-        <div v-for="(label, source) in sources" :key="source">
-          <dt class="font-medium">{{ label }}{{ data.taskExpenses.ownOnly ? ' · мои расходы' : '' }}</dt>
-          <dd class="text-zinc-600">
-            Месяц {{ amountLabel(data.taskExpenses.month[source]) }} · Всего {{ amountLabel(data.taskExpenses.total[source]) }}
-          </dd>
-        </div>
-      </dl>
       <form v-if="conditions" class="grid sm:grid-cols-2 gap-3 rounded-xl border p-4" @submit.prevent="saveConditions">
         <UiField label="Чек периода"><UInput v-model="conditions.budget" inputmode="decimal" /></UiField>
         <UiField label="Расчётная ставка"><UInput v-model="conditions.hourlyRate" inputmode="decimal" /></UiField>
         <div class="flex gap-2">
           <UButton type="submit" :loading="saving">Сохранить</UButton>
           <UButton color="white" @click="conditions = null">Отмена</UButton>
-        </div>
-      </form>
-      <form v-if="expenseOpen && expense" class="grid sm:grid-cols-2 gap-3 rounded-xl border p-4" @submit.prevent="writeExpense">
-        <UiField label="Описание расхода" req><UInput v-model="expense.description" required /></UiField>
-        <UiField label="Сумма, ₽" req><UInput v-model="expense.amount" required inputmode="decimal" /></UiField>
-        <UiField label="Категория"><USelect v-model="expense.category" :options="choices(categories)" /></UiField>
-        <UiField label="Источник оплаты"><USelect v-model="expense.source" :options="choices(sources)" /></UiField>
-        <UiField label="Дата расхода" req><UInput v-model="expense.incurredOn" type="date" required /></UiField>
-        <UiField label="Подтверждение"><input type="file" class="max-w-full text-sm" @change="chooseFile"><span v-if="expense.attachmentName" class="block text-xs">{{ expense.attachmentName }}</span></UiField>
-        <div class="flex gap-2">
-          <UButton type="submit" :loading="saving" :disabled="isUploading">Сохранить расход</UButton>
-          <UButton color="white" @click="expenseOpen = false">Отмена</UButton>
         </div>
       </form>
       <div class="flex flex-wrap items-center gap-2">
@@ -276,27 +185,14 @@ async function saveConditions() {
               <a :href="row.attachment.url" target="_blank" rel="noopener noreferrer" class="underline">{{ row.attachment.name }}</a>
             </p>
             <div v-else-if="key === 'actions'" class="flex flex-wrap gap-2">
-              <NuxtLink v-if="row.taskId && !taskId" :to="'/tasks/' + row.taskId" class="underline">Задача</NuxtLink>
+              <NuxtLink v-if="row.taskId" :to="'/tasks/' + row.taskId" class="underline">Задача</NuxtLink>
               <span v-if="row.voidedAt" class="text-zinc-500">Отменён</span>
-              <template v-else-if="data.canCorrect">
-                <UButton color="white" size="xs" @click="openCorrection(row)">Корректировать</UButton>
-                <UButton color="white" size="xs" @click="openCorrection(row, true)">Отменить расход</UButton>
-              </template>
             </div>
           </template>
           <details v-if="data.history.some(entry => entry.entityId === row.id)">
             <summary class="cursor-pointer text-zinc-600">История</summary>
             <p v-for="entry in data.history.filter(item => item.entityId === row.id)" :key="entry.id">{{ fmtDate(entry.createdAt) }} · {{ entry.summary }}</p>
           </details>
-          <form v-if="correction?.id === row.id" class="grid sm:grid-cols-2 gap-3 rounded-xl border p-3" @submit.prevent="saveCorrection">
-            <UiField v-if="!correction.voided" label="Сумма"><UInput v-model="correction.amount" inputmode="decimal" required /></UiField>
-            <UiField v-if="!correction.voided" label="Источник"><USelect v-model="correction.source" :options="choices(sources)" /></UiField>
-            <UiField label="Причина" req><UInput v-model="correction.reason" required /></UiField>
-            <div class="flex gap-2">
-              <UButton type="submit" :loading="saving">{{ correction.voided ? 'Подтвердить отмену' : 'Сохранить' }}</UButton>
-              <UButton color="white" @click="correction = null">Закрыть</UButton>
-            </div>
-          </form>
         </li>
       </ul>
       <UiRegistryPager v-model:page="page" v-model:size="pageSize" :count="paged.length" :total="expenses.length" :start="start" :pages="pages" />
