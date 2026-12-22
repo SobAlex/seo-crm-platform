@@ -138,6 +138,13 @@ onMounted(async () => {
   if (route.query.edit === '1') openFields()
   if (route.hash.startsWith('#approval-')) document.getElementById(route.hash.slice(1))?.scrollIntoView({ block: 'center' })
 })
+watch(() => route.hash, async hash => {
+  if (!hash.startsWith('#comment-') || !task.value || task.value.comments.some(comment => `#comment-${comment.id}` === hash)) return
+  try {
+    await loadTask()
+    await focusHashComment(hash)
+  } catch (error) { notify(apiErrorMessage(error), 'error') }
+})
 watch(() => route.query.edit, value => { if (value === '1') openFields() })
 
 async function perform(action: () => Promise<void>) {

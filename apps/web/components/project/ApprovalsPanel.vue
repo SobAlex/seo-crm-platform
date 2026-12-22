@@ -72,6 +72,10 @@ async function load() {
 }
 onMounted(load)
 watch([base, () => props.taskId], load)
+watch(() => route.hash, hash => {
+  if (!props.taskId || !hash.startsWith('#approval-')) return
+  if (!rows.value.some(row => `#approval-${row.id}` === hash)) void load()
+})
 
 async function save() {
   if (!form.value || pending.value) return
