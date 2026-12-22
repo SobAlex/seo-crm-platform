@@ -148,10 +148,18 @@ def verify_carryover(owner, colleague, workspace, actor_id, colleague_id):
     rework_composer = colleague.get_by_role("textbox", name="Текст сообщения")
     expect(rework_composer).to_be_focused()
     rework_composer.fill("Уточнить выводы по задаче")
-    colleague.get_by_role("button", name="На доработку", exact=True).click()
-    expect(colleague.get_by_text("Уточнить выводы по задаче", exact=True)).to_be_visible()
-    assert checked(owner, delegated_path)["reviewComment"] == "Уточнить выводы по задаче"
-    owner.goto(workspace + f"/tasks/{delegated['id']}")
+    with colleague.expect_response(lambda response: response.url == workspace + delegated_path + "/rework" and response.request.method == "POST") as returned:
+        colleague.get_by_role("button", name="На доработку", exact=True).click()
+    assert returned.value.ok, returned.value.text()
+    returned_task = checked(owner, delegated_path)
+    remarks = [row for row in returned_task["comments"] if row["remark"]]
+    assert len(remarks) == 1 and "Уточнить выводы по задаче" in remarks[0]["text"], returned_task
+    href = f"/tasks/{delegated['id']}#comment-{remarks[0]['id']}"
+    expect(colleague.locator(f"#comment-{remarks[0]['id']}")).to_contain_text("Уточнить выводы по задаче")
+    notices = checked(owner, "/api/notifications")["items"]
+    assert any(row["type"] == "TASK_REWORK" and row["link"] == href for row in notices), notices
+    owner.goto(workspace + href)
+    expect(owner.locator(f"#comment-{remarks[0]['id']}")).to_be_visible()
     with owner.expect_response(lambda response: response.url == workspace + delegated_path + "/status" and response.request.method == "PATCH") as submission:
         owner.get_by_label("Общий статус задачи").select_option("submit")
     assert submission.value.ok, submission.value.text()
@@ -373,7 +381,7 @@ def main():
         reply_box = colleague.get_by_role("textbox", name="Текст сообщения")
         reply_box.fill("Ответ в общей переписке")
         reply_box.press("Enter")
-        expect(owner.get_by_text("Ответ в общей переписке", exact=True)).to_be_visible()
+        expect(owner.locator("li[data-msg]").filter(has_text="Ответ в общей переписке")).to_be_visible()
         screenshot(owner, "05-chat-fullscreen")
         owner.goto(workspace + "/")
         owner.get_by_role("button", name="Открыть чат команды").click()
