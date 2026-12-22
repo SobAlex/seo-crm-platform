@@ -11,14 +11,10 @@ export interface ExpenseEntry {
   voidedAt: string | null
   attachment: { name: string; url: string } | null
 }
-export const expenseCategories: Record<string, string> = {
-  DEVELOPMENT: 'Программные работы', COPYWRITING: 'Копирайтинг', PROMOTION: 'Ссылки и продвижение',
-  SERVICES: 'Платные сервисы', DESIGN: 'Дизайн', OTHER: 'Другие расходы'
-}
-export const expenseSources: Record<string, string> = { PROJECT_BUDGET: 'Из чека проекта', CLIENT_SEPARATE: 'Заказчик оплачивает отдельно' }
 </script>
 
 <script setup lang="ts">
+import { expenseCategories, expenseSources } from '~/types/tasks'
 const props = defineProps<{ projectId: string; taskId: string }>()
 const emit = defineEmits<{ changed: [] }>()
 const { uploadFile, isUploading } = useFileUpload({ maxMb: 20 })

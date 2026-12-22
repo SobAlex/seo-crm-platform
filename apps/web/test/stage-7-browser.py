@@ -342,6 +342,11 @@ def main():
         contractor.goto(workspace + f"/tasks/assigned?task={created_id}")
         expect(contractor.get_by_role("heading", name="Изменена на мобильной ширине")).to_be_visible()
         assert auth.api(contractor, f"/api/tasks/{created_id}")["status"] == 403
+        contractor.get_by_role("button", name="Время", exact=True).click()
+        contractor_time = contractor.get_by_role("dialog")
+        contractor_time.get_by_role("spinbutton").fill("0.5")
+        contractor_time.get_by_role("button", name="Сохранить", exact=True).click()
+        expect(contractor.get_by_text("Время · 0,5 ч", exact=True)).to_be_visible()
         print("PASS mobile menu, notification center, task create/edit, time, expense and contractor", flush=True)
 
         verify_carryover(owner, colleague, workspace, actor["id"], colleague_user["id"])

@@ -829,7 +829,8 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
       reviewComment: null,
       actions: { start: true, resume: false, submit: false },
       comments: [],
-      timeLogs: [{ id: myHours.id, hours: 1.5, comment: 'Проверка', loggedAt: myHours.loggedAt.toISOString() }],
+      timeLogs: [{ id: myHours.id, hours: 1.5, comment: 'Проверка', loggedAt: myHours.loggedAt.toISOString(),
+        createdAt: myHours.createdAt.toISOString(), requestId: null }],
     });
     const uploadTo = async (id: string, name: string) => {
       const { body: file } = await call('post', '/api/files/upload', tenant.workspace, tenant.host)

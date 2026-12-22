@@ -181,15 +181,16 @@ export class TasksService {
         assigneeId: true,
         reviewComment: true,
         comments: {
-          where: { isInternal: false, removedAt: null },
+          where: { isInternal: false, OR: [{ removedAt: null }, { rework: { isNot: null } }] },
           orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-          select: { id: true, text: true, attachments: true, createdAt: true,
+          select: { id: true, text: true, attachments: true, createdAt: true, authorId: true, requestId: true,
+            removedAt: true, rework: { select: { id: true } },
             author: { select: { firstName: true, lastName: true } } },
         },
         timeLogs: {
           where: { userId: actor.sub },
           orderBy: [{ loggedAt: 'desc' }, { id: 'desc' }],
-          select: { id: true, hours: true, loggedAt: true, comment: true },
+          select: { id: true, hours: true, loggedAt: true, createdAt: true, comment: true, requestId: true },
         },
       },
     });
@@ -205,10 +206,13 @@ export class TasksService {
         submit: primary && task.lifecycleStatus === 'IN_PROGRESS',
         resume: primary && task.lifecycleStatus === 'IN_PROGRESS' && Boolean(reviewComment),
       },
-      comments: comments.map(({ author, attachments, ...comment }) => ({
+      comments: comments.map(({ author, attachments, removedAt, rework, authorId, requestId, ...comment }) => ({
         ...comment,
+        text: removedAt ? 'Комментарий удалён' : comment.text,
+        remark: Boolean(rework),
+        requestId: authorId === actor.sub ? requestId : null,
         author: author ? [author.firstName, author.lastName].join(' ').trim() : 'Участник',
-        attachments: normalizeAttachments(attachments),
+        attachments: removedAt ? [] : normalizeAttachments(attachments),
       })),
       timeLogs: task.timeLogs.map((entry) => ({ ...entry, hours: Number(entry.hours) })),
     };

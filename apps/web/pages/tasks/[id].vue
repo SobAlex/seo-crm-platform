@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import type { ExpenseEntry } from '~/components/task/ExpenseEditor.vue'
-import { expenseCategories, expenseSources } from '~/components/task/ExpenseEditor.vue'
 import type { TimeEntry } from '~/components/task/TimeLedger.vue'
 import { fmtCommentTime, fmtH, mapApiCommentRow, renderSafeMessageHtml, type ApiCommentPayload, type CommentDraft } from '~/types/task'
-import { API_TO_STATUS, STATUS_NAME, type TaskSubtaskSummary } from '~/types/tasks'
+import { API_TO_STATUS, STATUS_NAME, expenseCategories, expenseSources, type TaskSubtaskSummary } from '~/types/tasks'
 
 definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist'], key: route => route.path })
 useHead({ title: 'Задача — SEO Control' })

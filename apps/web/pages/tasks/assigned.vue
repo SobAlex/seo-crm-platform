@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { renderSafeMessageHtml, type CommentDraft } from '~/types/task'
+import { fmtH, mapApiCommentRow, renderSafeMessageHtml, type ApiCommentPayload, type CommentDraft } from '~/types/task'
 
 definePageMeta({ roles: ['contractor'] })
 useHead({ title: 'Назначенные задачи — SEO Control' })
@@ -16,8 +16,8 @@ interface TaskDetail extends AssignedTask {
   descriptionFiles: { name: string; url: string }[]
   reviewComment: string | null
   actions: { start: boolean; resume: boolean; submit: boolean }
-  comments: { id: string; author: string; text: string; attachments: { name: string; url: string }[] }[]
-  timeLogs: { id: string; hours: number; loggedAt: string; comment: string | null }[]
+  comments: (ApiCommentPayload & { remark: boolean; requestId: string | null })[]
+  timeLogs: { id: string; hours: number; loggedAt: string; createdAt: string; comment: string | null; requestId: string | null }[]
 }
 
 const { data: tasks, pending, error, refresh } = useAsyncData('assigned-tasks', () =>
@@ -29,6 +29,19 @@ const detailPending = ref(false)
 const saving = ref(false)
 const notify = useNotify()
 const route = useRoute()
+const timeEditor = ref<{ open: () => void } | null>(null)
+const composer = ref<{ clearDraft: () => void } | null>(null)
+const timeFor = (requestId: string | null) => requestId ? detail.value?.timeLogs.find(row => row.requestId === requestId) : undefined
+const entries = computed(() => {
+  const task = detail.value
+  if (!task) return []
+  const linked = new Set(task.comments.map(row => row.requestId).filter(Boolean))
+  return [
+    ...task.comments.map(row => ({ kind: 'comment' as const, row })),
+    ...task.timeLogs.filter(row => !row.requestId || !linked.has(row.requestId)).map(row => ({ kind: 'time' as const, row }))
+  ].sort((a, b) => a.row.createdAt.localeCompare(b.row.createdAt))
+})
+let requestId: string | undefined
 let detailRequest = 0
 
 watch(() => route.query.task, value => {
@@ -38,7 +51,8 @@ watch(() => route.query.task, value => {
 async function openTask(id: string) {
   const request = ++detailRequest
   selected.value = id
-  detail.value = null
+  const changedTask = detail.value?.id !== id
+  if (changedTask) { detail.value = null; requestId = undefined }
   detailError.value = ''
   detailPending.value = true
   try {
@@ -75,13 +89,15 @@ async function discuss(draft: CommentDraft) {
   if (!id || saving.value) return
   saving.value = true
   try {
+    requestId ||= crypto.randomUUID()
     await crmFetch('/api/tasks/' + encodeURIComponent(id) + '/comments', {
       method: 'POST',
       body: {
-        text: draft.html, attachments: draft.files, hours: draft.hours || undefined, audience: 'participants',
-        requestId: crypto.randomUUID()
+        text: draft.html, attachments: draft.files, audience: 'participants', requestId
       }
     })
+    requestId = undefined
+    composer.value?.clearDraft()
     if (selected.value === id) await openTask(id)
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
@@ -130,29 +146,21 @@ const labels: Record<string, string> = {
         <UButton v-if="detail.actions.resume" :disabled="saving" color="white" @click="transition('resume')">Возобновить</UButton>
         <UButton v-if="detail.actions.submit" :disabled="saving" @click="transition('submit')">Сдать на проверку</UButton>
       </div>
-      <template v-if="detail.timeLogs.length">
-        <h3 class="font-medium">Мои трудозатраты</h3>
-        <ul class="divide-y divide-zinc-100 text-sm">
-          <li v-for="entry in detail.timeLogs" :key="entry.id" class="py-2">
-            <span class="font-medium">{{ entry.hours }} ч</span>
-            <span class="ml-2 text-zinc-600">{{ fmtDate(entry.loggedAt) }}</span>
-            <p v-if="entry.comment" class="mt-1 whitespace-pre-wrap break-words">{{ entry.comment }}</p>
+      <h3 class="font-medium">Обсуждение и ход работ</h3>
+      <CommonRichComposer ref="composer" :can-write="!saving" retain-draft @send="discuss">
+        <template #actions><UButton color="white" size="xs" icon="i-heroicons-clock" @click="timeEditor?.open()">Время</UButton></template>
+      </CommonRichComposer>
+      <ul v-if="entries.length" class="divide-y divide-zinc-100 text-sm">
+        <template v-for="entry in entries" :key="entry.kind + entry.row.id">
+          <CommonFeedMessage v-if="entry.kind === 'comment'" :c="{ ...mapApiCommentRow(entry.row), remark: entry.row.remark, hours: timeFor(entry.row.requestId)?.hours }" />
+          <li v-else class="py-2">
+            <span class="font-medium">Время · {{ fmtH(entry.row.hours) }}</span>
+            <span class="ml-2 text-zinc-600">{{ fmtDate(entry.row.loggedAt) }}</span>
+            <p v-if="entry.row.comment" class="mt-1 whitespace-pre-wrap break-words">{{ entry.row.comment }}</p>
           </li>
-        </ul>
-      </template>
-      <h3 class="font-medium">Обсуждение задачи</h3>
-      <ul v-if="detail.comments.length" class="divide-y divide-zinc-100 text-sm">
-        <li v-for="comment in detail.comments" :id="`comment-${comment.id}`" :key="comment.id" class="py-3 space-y-1">
-          <p class="font-medium">{{ comment.author }}</p>
-          <div class="break-words" v-html="renderSafeMessageHtml(comment.text)" />
-          <ul v-if="comment.attachments.length" class="list-disc pl-5">
-            <li v-for="file in comment.attachments.filter(item => item.url.startsWith('/uploads/'))" :key="file.url">
-              <a :href="file.url" target="_blank" rel="noopener noreferrer" class="underline">{{ file.name }}</a>
-            </li>
-          </ul>
-        </li>
+        </template>
       </ul>
-      <CommonRichComposer :can-write="!saving" :show-time="true" :can-track="true" @send="discuss" />
+      <TaskTimeLedger ref="timeEditor" :task-id="detail.id" @changed="openTask(detail.id)" />
     </section>
   </PageRegistry>
 </template>

@@ -158,3 +158,9 @@ export const FLAGS: Record<TaskFlag, [string, (t: BoardTask) => boolean]> = {
   waiting: ['Ждут клиента', t => t.status === 'waiting']
 }
 export const isFlag = (v: unknown): v is TaskFlag => typeof v === 'string' && v in FLAGS
+
+export const expenseCategories: Record<string, string> = {
+  DEVELOPMENT: 'Программные работы', COPYWRITING: 'Копирайтинг', PROMOTION: 'Ссылки и продвижение',
+  SERVICES: 'Платные сервисы', DESIGN: 'Дизайн', OTHER: 'Другие расходы'
+}
+export const expenseSources: Record<string, string> = { PROJECT_BUDGET: 'Из чека проекта', CLIENT_SEPARATE: 'Заказчик оплачивает отдельно' }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { expenseCategories as categories, expenseSources as sources } from '~/types/tasks'
 import { registryBinding, useRegistryPreferences, useRegistryRows } from '~/composables/useRegistryPreferences'
 const props = defineProps<{ projectId: string; defaultMonth?: string }>()
 
@@ -35,11 +36,6 @@ interface Budget {
   canManage: boolean
 }
 
-const categories = {
-  DEVELOPMENT: 'Программные работы', COPYWRITING: 'Копирайтинг', PROMOTION: 'Ссылки и продвижение',
-  SERVICES: 'Платные сервисы', DESIGN: 'Дизайн', OTHER: 'Другие расходы'
-}
-const sources = { PROJECT_BUDGET: 'Из чека проекта', CLIENT_SEPARATE: 'Заказчик оплачивает отдельно' }
 const choices = (labels: Record<string, string>) => Object.entries(labels).map(([value, label]) => ({ value, label }))
 const labelFor = (labels: Record<string, string>, value: string) => labels[value] ?? value
 const today = new Date().toISOString().slice(0, 10)
