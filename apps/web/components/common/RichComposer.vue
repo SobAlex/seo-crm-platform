@@ -377,7 +377,7 @@ onBeforeUnmount(() => {
         </AccessGate>
         <span class="text-sm" :class="canReport ? 'text-zinc-700' : 'text-zinc-400'" :title="canReport ? undefined : REPORT_TIP" @click="flipReport">Пометить для отчёта</span>
       </div>
-      <slot name="actions" />
+      <div v-if="$slots.actions" class="flex flex-wrap items-center gap-2"><slot name="actions" /></div>
       <div class="sm:ml-auto flex items-center justify-between sm:justify-end gap-3 w-full sm:w-auto">
         <span class="text-[11px] text-zinc-400" :class="compact ? 'inline' : 'hidden sm:inline'">{{ submitOnEnter ? 'Enter — отправить' : '⌘↵ — отправить' }}</span>
         <AccessGate :allowed="canWrite">

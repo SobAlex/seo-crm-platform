@@ -139,8 +139,10 @@ def verify_carryover(owner, colleague, workspace, actor_id, colleague_id):
     owner.goto(workspace + f"/tasks/{delegated['id']}")
     expect(owner.get_by_label("Общий статус задачи")).to_be_enabled()
     expect(owner.get_by_role("button", name="Принять", exact=True)).to_have_count(0)
-    owner.get_by_label("Общий статус задачи").select_option("submit")
-    expect(owner.get_by_text("На проверке", exact=True).first).to_be_visible()
+    with owner.expect_response(lambda response: response.url == workspace + delegated_path + "/status" and response.request.method == "PATCH") as submission:
+        owner.get_by_label("Общий статус задачи").select_option("submit")
+    assert submission.value.ok, submission.value.text()
+    assert checked(owner, delegated_path)["lifecycleStatus"] == "ON_REVIEW"
     colleague.goto(workspace + f"/tasks/{delegated['id']}")
     colleague.get_by_role("button", name="На доработку", exact=True).click()
     rework_composer = colleague.get_by_role("textbox", name="Текст сообщения")
@@ -150,7 +152,10 @@ def verify_carryover(owner, colleague, workspace, actor_id, colleague_id):
     expect(colleague.get_by_text("Уточнить выводы по задаче", exact=True)).to_be_visible()
     assert checked(owner, delegated_path)["reviewComment"] == "Уточнить выводы по задаче"
     owner.goto(workspace + f"/tasks/{delegated['id']}")
-    owner.get_by_label("Общий статус задачи").select_option("submit")
+    with owner.expect_response(lambda response: response.url == workspace + delegated_path + "/status" and response.request.method == "PATCH") as submission:
+        owner.get_by_label("Общий статус задачи").select_option("submit")
+    assert submission.value.ok, submission.value.text()
+    assert checked(owner, delegated_path)["lifecycleStatus"] == "ON_REVIEW"
     colleague.reload()
     colleague.get_by_role("button", name="Принять", exact=True).click()
     expect(colleague.get_by_text("Принята", exact=True)).to_be_visible()

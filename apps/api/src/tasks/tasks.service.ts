@@ -972,6 +972,14 @@ export class TasksService {
       const updated = await tx.taskComment.update({ where: { id: commentId }, data: {
         isReportNote: isInReport, clientVisible: isInReport ? clientVisible ?? undefined : false,
       } });
+      if (updated.isReportNote !== comment.isReportNote || updated.clientVisible !== comment.clientVisible) {
+        await tx.activityLog.create({ data: {
+          companyId: liveActor.companyId, projectId: task.projectId, taskId: id, actorId: liveActor.sub,
+          entity: 'TaskComment', entityId: commentId, action: 'task.comment.report_visibility',
+          summary: 'Изменена видимость комментария в отчёте',
+          metadata: { isInReport, clientVisible: updated.clientVisible },
+        } });
+      }
       return { id: commentId, isInReport, clientVisible: updated.clientVisible };
     });
   }
