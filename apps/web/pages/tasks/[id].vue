@@ -321,7 +321,7 @@ async function refreshFinance() { await perform(async () => { await loadTask(); 
 
     <section v-if="!task.parent" class="rounded-2xl bg-white shadow-card p-5 sm:p-6 space-y-3">
       <header class="flex flex-wrap items-center justify-between gap-2">
-        <h2 class="text-sm font-semibold">Подзадачи <span v-if="task.subtasks.length" class="text-zinc-500 font-normal">{{ completedSubtasks }}/{{ task.subtasks.length }} приняты</span></h2>
+        <h2 class="text-sm font-semibold">Подзадачи <span v-if="task.subtasks.length" class="text-zinc-500 font-normal">{{ completedSubtasks }}/{{ task.subtasks.length }} завершены</span></h2>
         <UButton v-if="cap?.duplicate" size="xs" color="white" icon="i-heroicons-plus" :to="{ path: '/tasks/new', query: { project: task.projectId, parentId: task.id } }">Добавить</UButton>
       </header>
       <ul v-if="task.subtasks.length" class="divide-y divide-zinc-100">

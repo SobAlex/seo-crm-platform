@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { globalTaskOptions } from '~/types/tasks'
 // Вкладка «Бизнес-процессы»: этапы процессов из БД, создание, редактирование, настройка статусов и удаление.
 import { TIP_DELETE, TIP_MANAGE, count } from '~/types/templates'
 import type { WorkflowItem } from './WorkflowFormModal.vue'
@@ -54,8 +55,8 @@ async function askRemove(wf: WorkflowItem) {
 <template>
   <div>
     <div class="mb-4 rounded-2xl bg-white shadow-card px-4 lg:px-5 py-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-zinc-500">
-      <span class="font-medium text-zinc-900">Глобальный цикл задачи</span>
-      <span class="inline-flex items-center gap-1.5 flex-wrap">Запланирована <span aria-hidden="true">→</span> <b class="font-medium text-zinc-700">В работе</b> <span aria-hidden="true">→</span> На проверке <span aria-hidden="true">→</span> <b class="font-medium text-zinc-700">Принята</b></span>
+      <span class="font-medium text-zinc-900">Глобальные статусы задачи</span>
+      <span>{{ globalTaskOptions.map(option => option.label).join(' · ') }}</span>
     </div>
 
     <div class="flex flex-col gap-3">
