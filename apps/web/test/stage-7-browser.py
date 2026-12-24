@@ -418,7 +418,7 @@ def main():
         }""")
         comment = history.locator("li[data-msg]").filter(has_text=f"{first} 6")
         for label, amount in (("Добавить время к комментарию", "0.5"), ("Добавить расход к комментарию", "700")):
-            comment.get_by_role("button", name="Действия комментария").click()
+            comment.locator('button[aria-label="Действия комментария"]').click()
             owner.get_by_text(label, exact=True).click()
             editor = owner.get_by_role("dialog")
             if amount == "700":
@@ -428,7 +428,7 @@ def main():
                 editor.get_by_role("spinbutton").fill(amount)
             editor.get_by_role("button", name="Сохранить", exact=True).click()
             expect(editor).to_have_count(0)
-        expect(comment.get_by_text("Время · 0,5 ч", exact=True)).to_be_visible()
+        expect(comment.get_by_text("Затраченное время ·", exact=False)).to_contain_text("0,5 ч")
         expect(comment.get_by_text("Работа из обсуждения", exact=False)).to_be_visible()
         assert checked(owner, f"/api/tasks/{created_id}")["actualHours"] == 1.75
         comment.scroll_into_view_if_needed()
