@@ -305,7 +305,7 @@ def main():
         owner.evaluate("""() => {
             const select = document.querySelector('select[aria-label="Тип объектов"]')
             select.value = 'project'
-            select.dispatchEvent(new Event('change', { bubbles: true }))
+            select.dispatchEvent(new Event('input', { bubbles: true }))
             document.querySelectorAll('[aria-label="Состояние объектов"] button')[1].click()
         }""")
         owner.wait_for_url("**/lifecycle?kind=project&state=trash")
