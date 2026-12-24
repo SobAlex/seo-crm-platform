@@ -306,7 +306,7 @@ def main():
             const select = document.querySelector('select[aria-label="Тип объектов"]')
             select.value = 'project'
             select.dispatchEvent(new Event('change', { bubbles: true }))
-            document.querySelector('[aria-label="Состояние объектов"] button:last-child').click()
+            document.querySelectorAll('[aria-label="Состояние объектов"] button')[1].click()
         }""")
         owner.wait_for_url("**/lifecycle?kind=project&state=trash")
         expect(owner.get_by_role("heading", name=long_name, exact=True)).to_have_count(0)
@@ -330,7 +330,7 @@ def main():
             ("plans", "month", "Месячные планы", "План проверки аккордеона", {"items": []}),
         ]:
             checked(owner, f"/api/templates/{path}", "POST", {"projectTypeId": work_type["id"], "name": title, **extra})
-            owner.goto(workspace + "/templates#" + fragment)
+            owner.goto(workspace + "/templates?view=" + fragment + "#" + fragment)
             expect(owner.get_by_role("button", name=tab, exact=True)).to_have_attribute("aria-pressed", "true")
             accordion = owner.locator("details").filter(has=owner.locator("summary").get_by_text(title, exact=True))
             expect(accordion).to_be_visible()
