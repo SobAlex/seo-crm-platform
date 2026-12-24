@@ -327,7 +327,7 @@ def main():
         work_type = checked(owner, "/api/templates/types", "POST", {"name": "Тип проекта для проверки аккордеонов"})
         for path, fragment, tab, title, extra in [
             ("roadmaps", "roadmap", "Дорожные карты", "Карта проверки аккордеона", {}),
-            ("plans", "month", "Месячные планы", "План проверки аккордеона", {"items": []}),
+            ("plans", "month", "Месячные планы", "План проверки аккордеона", {"items": [{"title": "Проверить план"}]}),
         ]:
             checked(owner, f"/api/templates/{path}", "POST", {"projectTypeId": work_type["id"], "name": title, **extra})
             owner.goto(workspace + "/templates?view=" + fragment + "#" + fragment)
