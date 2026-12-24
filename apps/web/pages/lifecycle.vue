@@ -45,23 +45,23 @@ async function refresh() {
   }
 }
 function selectKind(value: string) {
-  if (allowed.value.some(type => type.value === value)) {
-    kind.value = value
-    void router.replace({ query: { ...route.query, kind: value } })
-  }
+  if (allowed.value.some(type => type.value === value)) kind.value = value
 }
 function selectState(value: string) {
-  if (value === 'archive' || value === 'trash') {
-    state.value = value
-    void router.replace({ query: { ...route.query, state: value } })
-  }
+  if (value === 'archive' || value === 'trash') state.value = value
 }
 const search = ref('')
 const columns = [{ key: 'name', label: 'Объект', required: true }, { key: 'date', label: 'Дата' }, { key: 'actions', label: 'Действия' }]
 const preferences = useRegistryPreferences('lifecycle', { columns, mode: registryBinding(state as Ref<string>, 'state', value => ['archive', 'trash'].includes(value)),
   filters: { kind: registryBinding(kind, 'kind', value => allowed.value.some(type => type.value === value)) } })
 const { pageSize, sort, visibleColumns } = preferences
-watch([kind, state, preferences.ready], () => { if (preferences.ready.value || preferences.error.value) void refresh() })
+watch([kind, state, preferences.ready], () => {
+  if (!preferences.ready.value && !preferences.error.value) return
+  void refresh()
+  if (route.query.kind !== kind.value || route.query.state !== state.value) {
+    void router.replace({ query: { ...route.query, kind: kind.value, state: state.value } })
+  }
+})
 watch(preferences.error, () => { if (!preferences.ready.value) void refresh() })
 const rows = computed(() => (data.value ?? []).filter(row => row.name.toLowerCase().includes(search.value.trim().toLowerCase())))
 const { paged, page, pages, start } = useRegistryRows(rows, pageSize, sort, (record, key) =>

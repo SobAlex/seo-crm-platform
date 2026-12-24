@@ -143,6 +143,14 @@ def verify_carryover(owner, colleague, workspace, actor_id, colleague_id):
         assert changed.value.ok, changed.value.text()
         expect(owner.get_by_label("Общий статус задачи")).to_have_value(status)
         assert checked(owner, delegated_path)["lifecycleStatus"] == status
+    owner.goto(workspace + "/tasks?view=board&projectId=" + project["id"])
+    card = owner.locator(f'[data-card="{delegated["id"]}"]')
+    for column, status in (("done", "DONE"), ("progress", "IN_PROGRESS")):
+        with owner.expect_response(lambda response: response.url == workspace + delegated_path + "/status" and response.request.method == "PATCH") as moved:
+            card.dispatch_event("dragstart")
+            owner.locator(f'[data-drop="{column}"]').dispatch_event("drop")
+        assert moved.value.ok, moved.value.text()
+        assert checked(owner, delegated_path)["lifecycleStatus"] == status
     legacy = checked(owner, "/api/tasks", "POST", {"title": "История приёмки", "projectId": project["id"], "assigneeId": actor_id})
     legacy_path = f"/api/tasks/{legacy['id']}"
     for action in ("start", "submit"):
@@ -294,6 +302,17 @@ def main():
         owner.reload()
         expect(brief_name).to_be_visible()
         screenshot(owner, "08-archive-brief-filter")
+        owner.evaluate("""() => {
+            const select = document.querySelector('select[aria-label="Тип объектов"]')
+            select.value = 'project'
+            select.dispatchEvent(new Event('change', { bubbles: true }))
+            document.querySelector('[aria-label="Состояние объектов"] button:last-child').click()
+        }""")
+        owner.wait_for_url("**/lifecycle?kind=project&state=trash")
+        expect(owner.get_by_role("heading", name=long_name, exact=True)).to_have_count(0)
+        owner.reload()
+        expect(owner.get_by_role("button", name="Корзина", exact=True)).to_have_attribute("aria-pressed", "true")
+        expect(owner.get_by_label("Тип объектов")).to_have_value("project")
         for kind, record in (("project", project), ("brief", brief)):
             checked(owner, f"/api/lifecycle/{record['id']}", "POST", {"kind": kind, "operation": "restore"})
         checked(owner, project_path + "/members", "POST", {"userId": colleague_user["id"], "projectRole": "EXECUTOR"})
@@ -306,13 +325,13 @@ def main():
         print("PASS archive filter and reload, restoration, and scoped client card without project settings", flush=True)
 
         work_type = checked(owner, "/api/templates/types", "POST", {"name": "Тип проекта для проверки аккордеонов"})
-        for path, tab, title, extra in [
-            ("roadmaps", "Дорожные карты", "Карта проверки аккордеона", {}),
-            ("plans", "Месячные планы", "План проверки аккордеона", {"items": []}),
+        for path, fragment, tab, title, extra in [
+            ("roadmaps", "roadmap", "Дорожные карты", "Карта проверки аккордеона", {}),
+            ("plans", "month", "Месячные планы", "План проверки аккордеона", {"items": []}),
         ]:
             checked(owner, f"/api/templates/{path}", "POST", {"projectTypeId": work_type["id"], "name": title, **extra})
-            owner.goto(workspace + "/templates")
-            owner.get_by_text(tab, exact=True).first.click()
+            owner.goto(workspace + "/templates#" + fragment)
+            expect(owner.get_by_role("button", name=tab, exact=True)).to_have_attribute("aria-pressed", "true")
             accordion = owner.locator("details").filter(has=owner.locator("summary").get_by_text(title, exact=True))
             expect(accordion).to_be_visible()
             assert not accordion.evaluate("(el) => el.open")
@@ -322,7 +341,6 @@ def main():
                 key => key.startsWith('crm:accordion:') && key.endsWith(section) && JSON.parse(localStorage[key]).length > 0
             )""", arg="templates-roadmap" if path == "roadmaps" else "templates-plan")
             owner.reload()
-            owner.get_by_text(tab, exact=True).first.click()
             expect(accordion).to_have_attribute("open", "")
             accordion.locator("summary").click()
             expect(accordion).not_to_have_attribute("open", "")
