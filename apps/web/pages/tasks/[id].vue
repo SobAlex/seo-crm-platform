@@ -2,7 +2,7 @@
 import type { ExpenseEntry } from '~/components/task/ExpenseEditor.vue'
 import type { TimeEntry } from '~/components/task/TimeLedger.vue'
 import { fmtCommentTime, fmtH, mapApiCommentRow, renderSafeMessageHtml, type ApiCommentPayload, type CommentDraft } from '~/types/task'
-import { API_TO_STATUS, STATUS_NAME, expenseCategories, expenseSources, type TaskSubtaskSummary } from '~/types/tasks'
+import { API_TO_STATUS, wasReturned, effectiveTaskStatus, globalTaskOptions, taskStatusLabel, expenseCategories, expenseSources, type TaskSubtaskSummary } from '~/types/tasks'
 
 definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist'], key: route => route.path })
 useHead({ title: 'Задача — SEO Control' })
@@ -16,6 +16,7 @@ interface TaskComment extends ApiCommentPayload {
   audience: 'internal' | 'participants'
   clientVisible: boolean
   remark: boolean
+  removed: boolean
 }
 interface AuditEntry { id: string; entity: string; entityId: string | null; summary: string; createdAt: string }
 interface HistoryEntry { id: string; newStatus: string; reason: string | null; commentId: string | null; createdAt: string; changedByName: string | null }
@@ -29,7 +30,7 @@ interface TaskDetail {
   plannedHours: number; actualHours: number; lifecycleStatus: string; reviewComment: string | null; blockingApprovalId: string | null
   creatorId: string | null; parent: { id: string; title: string } | null
   changes: AuditEntry[]; subtasks: TaskSubtaskSummary[]; comments: TaskComment[]; statusHistory: HistoryEntry[]; reports: { id: string; month: string }[]
-  capabilities: { edit: boolean; comment: boolean; duplicate: boolean; trash: boolean; manageParticipants: boolean; changeDeadline: boolean; attachPlan: boolean; workStep: boolean; review: boolean; accept: boolean; complete: boolean; submit: boolean; logTime: boolean }
+  capabilities: { edit: boolean; changeStatus: boolean; comment: boolean; duplicate: boolean; trash: boolean; manageParticipants: boolean; changeDeadline: boolean; attachPlan: boolean; workStep: boolean; review: boolean; accept: boolean; complete: boolean; submit: boolean; logTime: boolean }
 }
 interface BudgetFeed {
   canWrite: boolean; canCorrect: boolean; currency: string; taskEntries: ExpenseEntry[]
@@ -38,7 +39,6 @@ interface BudgetFeed {
 
 type FeedEntry = { kind: 'comment'; row: TaskComment } | { kind: 'time'; row: TimeEntry } |
   { kind: 'expense'; row: ExpenseEntry } | { kind: 'event'; row: HistoryEntry } | { kind: 'approval'; row: AuditEntry }
-type TaskAction = 'start' | 'submit' | 'accept' | 'complete' | 'rework'
 
 const route = useRoute()
 const { can, user } = useRole()
@@ -57,19 +57,21 @@ const workflows = ref<{ id: string; name: string; statusItems?: { id: string; na
 const time = ref<TimeEntry[]>([])
 const expenses = ref<BudgetFeed | null>(null)
 const composer = ref<{ readDraft: (requireText?: boolean) => CommentDraft | null; clearDraft: () => void; focusEditor: () => void } | null>(null)
-const timeEditor = ref<{ open: (entry?: TimeEntry, voided?: boolean) => void } | null>(null)
-const expenseEditor = ref<{ open: (entry?: ExpenseEntry, voided?: boolean) => void } | null>(null)
+const timeEditor = ref<{ open: (entry?: TimeEntry, voided?: boolean, commentId?: string) => void } | null>(null)
+const expenseEditor = ref<{ open: (entry?: ExpenseEntry, voided?: boolean, commentId?: string) => void } | null>(null)
 const share = ref(false)
 const editingComment = ref<TaskComment | null>(null)
 let commentRequestId: string | undefined
-let reworkRequestId: string | undefined
 const historyOpen = ref(false)
 const attaching = ref(false)
 let initialFields = ''
 const fields = ref<{ attachments: { name: string; url: string }[]; title: string; description: string; estimate: string; deadline: string; categoryId: string; stage: string; item: string; planMonth: string } | null>(null)
 const participants = ref<{ reporterId: string; assigneeId: string; collaboratorIds: string[]; watcherIds: string[] } | null>(null)
-const currentStatus = computed(() => API_TO_STATUS[task.value?.lifecycleStatus ?? ''] ?? 'planned')
-const returned = computed(() => currentStatus.value === 'progress' && Boolean(task.value?.reviewComment))
+const currentStatus = computed(() => effectiveTaskStatus(task.value?.lifecycleStatus ?? 'PLANNED', task.value?.reviewComment))
+const statusOptions = computed(() => [
+  ...(currentStatus.value === 'WAITING_CLIENT' ? [{ value: 'WAITING_CLIENT', label: 'Ждёт клиента', disabled: true }] : []),
+  ...globalTaskOptions.map(option => ({ ...option, disabled: option.value === 'DONE' && Boolean(task.value?.blockingApprovalId) }))
+])
 const latestRemark = computed(() => task.value?.statusHistory.find(row => row.commentId)?.commentId)
 const cap = computed(() => task.value?.capabilities)
 const reportAccess = computed(() => can('report.draft') && Boolean(cap.value?.comment))
@@ -82,17 +84,31 @@ const editDescription = computed(() => renderSafeMessageHtml(task.value?.descrip
 const completedSubtasks = computed(() => task.value?.subtasks.filter(sub => sub.status === 'DONE').length ?? 0)
 const expenseTotal = computed(() => expenses.value?.taskExpenses && Object.values(expenses.value.taskExpenses.total).reduce((sum, amount) => sum + Number(amount), 0))
 const money = (value: string | number) => new Intl.NumberFormat('ru-RU', { style: 'currency', currency: expenses.value?.currency ?? 'RUB' }).format(Number(value))
-const statusText = (status: string) => STATUS_NAME[API_TO_STATUS[status] ?? 'planned']
+const statusText = taskStatusLabel
 const displayName = (userId: string) => people.value.find(person => person.id === userId)?.name ?? 'Сотрудник'
 const selectedPeople = (ids: string[]) => ids.map(id => task.value?.participants.find(person => person.userId === id)?.name || displayName(id)).join(', ')
 const chips = (role: string) => task.value?.participants.filter(person => person.role === role).map(person => person.name).join(', ') || '—'
-const pairedTime = (comment: TaskComment) => comment.requestId && time.value.find(entry => entry.requestId === comment.requestId && entry.userId === comment.authorId) || null
+const activityByComment = computed(() => {
+  const comments = task.value?.comments ?? []
+  return new Map(comments.map(comment => [comment.id, {
+    time: time.value.filter(entry => entry.commentId === comment.id || (!entry.commentId && comment.requestId &&
+      entry.requestId === comment.requestId && entry.userId === comment.authorId)),
+    expenses: (expenses.value?.taskEntries ?? []).filter(entry => entry.commentId === comment.id)
+  }]))
+})
+const discussion = ref<HTMLElement | null>(null)
+async function scrollDiscussion() {
+  await nextTick()
+  if (discussion.value) discussion.value.scrollTop = discussion.value.scrollHeight
+}
 const feed = computed(() => {
   const comments = task.value?.comments ?? []
+  const linkedTime = new Set([...activityByComment.value.values()].flatMap(group => group.time.map(entry => entry.id)))
+  const linkedExpenses = new Set([...activityByComment.value.values()].flatMap(group => group.expenses.map(entry => entry.id)))
   const result: FeedEntry[] = [
     ...comments.map(row => ({ kind: 'comment' as const, row })),
-    ...time.value.filter(row => !comments.some(comment => pairedTime(comment)?.id === row.id)).map(row => ({ kind: 'time' as const, row })),
-    ...(expenses.value?.taskEntries ?? []).map(row => ({ kind: 'expense' as const, row })),
+    ...time.value.filter(row => !linkedTime.has(row.id)).map(row => ({ kind: 'time' as const, row })),
+    ...(expenses.value?.taskEntries ?? []).filter(row => !linkedExpenses.has(row.id)).map(row => ({ kind: 'expense' as const, row })),
     ...(task.value?.statusHistory ?? []).filter(row => !row.commentId).map(row => ({ kind: 'event' as const, row })),
     ...(task.value?.changes ?? []).filter(row => row.entity === 'ClientApproval').map(row => ({ kind: 'approval' as const, row }))
   ]
@@ -133,7 +149,8 @@ onMounted(async () => {
       crmFetch<typeof workflows.value>('/api/templates/workflows').then(rows => { workflows.value = rows }),
       loadDiscussion()
     ])
-    await focusHashComment()
+    if (route.hash.startsWith('#comment-')) await focusHashComment()
+    else await scrollDiscussion()
   } catch (error) { loadError.value = apiErrorMessage(error) }
   if (route.query.edit === '1') openFields()
   if (route.hash.startsWith('#approval-')) document.getElementById(route.hash.slice(1))?.scrollIntoView({ block: 'center' })
@@ -224,23 +241,12 @@ async function postComment(draft: CommentDraft) {
     commentRequestId = undefined
     composer.value?.clearDraft()
     await loadTask()
+    await scrollDiscussion()
   })
 }
-async function move(action: TaskAction) {
-  if (action === 'rework') {
-    const draft = composer.value?.readDraft(true)
-    if (!draft) return
-    await perform(async () => {
-      reworkRequestId ||= crypto.randomUUID()
-      await crmFetch(`${api}/rework`, { method: 'POST', body: { text: draft.html, attachments: draft.files, requestId: reworkRequestId } })
-      reworkRequestId = undefined
-      composer.value?.clearDraft()
-      await loadTask()
-    })
-    return
-  }
+async function move(status: string) {
   await perform(async () => {
-    await crmFetch(`${api}/status`, { method: 'PATCH', body: { action } })
+    await crmFetch(`${api}/status`, { method: 'PATCH', body: { status } })
     await loadTask()
   })
 }
@@ -270,8 +276,8 @@ function commentActions(row: TaskComment) {
   if (reportAccess.value && row.isInReport && row.audience === 'participants' && !row.remark && can('comment.client.write')) {
     actions.push({ label: row.clientVisible ? 'Скрыть текст от клиента' : 'Разрешить текст для клиента', click: () => mark(row, true, !row.clientVisible) })
   }
-  const entry = pairedTime(row)
-  if (entry?.canCorrect) actions.push({ label: 'Изменить часы', click: () => timeEditor.value?.open(entry) })
+  if (!row.removed && cap.value?.logTime) actions.push({ label: 'Добавить время к комментарию', click: () => timeEditor.value?.open(undefined, false, row.id) })
+  if (!row.removed && expenses.value?.canWrite) actions.push({ label: 'Добавить расход к комментарию', click: () => expenseEditor.value?.open(undefined, false, row.id) })
   return actions.length ? [actions] : []
 }
 function timeActions(row: TimeEntry) {
@@ -322,7 +328,7 @@ async function refreshFinance() { await perform(async () => { await loadTask(); 
         <li v-for="sub in task.subtasks" :key="sub.id" class="py-2.5 flex flex-wrap items-center justify-between gap-2">
           <NuxtLink :to="`/tasks/${sub.id}`" class="text-sm font-medium hover:underline break-words">{{ sub.title }}</NuxtLink>
           <span class="flex flex-wrap items-center gap-2 text-xs text-zinc-600">
-            <TasksStatusChip :status="API_TO_STATUS[sub.status] ?? 'planned'" :returned="sub.status === 'IN_PROGRESS' && Boolean(sub.reviewComment)" />
+            <TasksStatusChip :status="API_TO_STATUS[sub.status] ?? 'planned'" :returned="wasReturned(sub.status, sub.reviewComment)" />
             {{ sub.assignee?.name || 'Не назначен' }} <span v-if="sub.deadline">· {{ fmtDate(sub.deadline) }}</span>
             <span v-if="can('time.view')">· {{ fmtH(sub.plannedHours ?? 0) }} / {{ fmtH(sub.actualHours) }}</span>
           </span>
@@ -339,23 +345,31 @@ async function refreshFinance() { await perform(async () => { await loadTask(); 
           <UButton size="xs" color="white" @click="historyOpen = true">История</UButton>
         </div>
       </header>
-      <div v-if="cap?.comment" class="px-4 sm:px-6 pb-4">
-        <label class="mb-2 flex items-center gap-2 text-xs text-zinc-600"><UToggle v-model="share" aria-label="Показать всем участникам" />Показать всем участникам, включая подрядчика</label>
-        <CommonRichComposer ref="composer" :can-write="!pending" :can-report="reportAccess" :show-report-toggle="reportAccess" retain-draft @send="postComment">
-          <template #actions>
-            <UButton v-if="cap.logTime" color="white" size="xs" icon="i-heroicons-clock" @click="timeEditor?.open()">Время</UButton>
-            <UButton v-if="expenses?.canWrite" color="white" size="xs" icon="i-heroicons-receipt-percent" @click="expenseEditor?.open()">Расход</UButton>
-          </template>
-        </CommonRichComposer>
-      </div>
       <p v-if="discussionError" role="alert" class="px-4 py-2 text-sm text-red-700">{{ discussionError }} <UButton size="xs" variant="link" @click="loadDiscussion">Повторить</UButton></p>
-      <ul class="divide-y divide-zinc-100 border-t border-zinc-100">
+      <ul ref="discussion" aria-label="История обсуждения" class="max-h-[24rem] overflow-y-auto divide-y divide-zinc-200 border-y border-zinc-100 overscroll-contain">
         <template v-for="entry in feed" :key="entry.kind + entry.row.id">
-          <CommonFeedMessage v-if="entry.kind === 'comment'" :c="{ ...mapApiCommentRow(entry.row, user.name), remark: entry.row.remark, hours: pairedTime(entry.row)?.hours }"
+          <CommonFeedMessage v-if="entry.kind === 'comment'" :c="{ ...mapApiCommentRow(entry.row, user.name), remark: entry.row.remark }"
             :highlighted="highlightedCommentId === entry.row.id" :can-report="reportAccess && (!entry.row.remark || entry.row.canEdit)" @flip="mark(entry.row, !entry.row.isInReport)">
             <template #actions>
               <span v-if="entry.row.clientVisible" class="text-[11px] text-emerald-700">Текст разрешён клиенту</span>
               <UDropdown v-if="commentActions(entry.row).length" :items="commentActions(entry.row)"><UButton size="xs" color="gray" variant="ghost" icon="i-heroicons-ellipsis-horizontal" aria-label="Действия комментария" /></UDropdown>
+            </template>
+            <template #details>
+              <div v-if="activityByComment.get(entry.row.id)?.time.length || activityByComment.get(entry.row.id)?.expenses.length"
+                class="mt-3 divide-y divide-zinc-200 rounded-xl bg-zinc-50 px-3 text-xs">
+                <div v-for="record in activityByComment.get(entry.row.id)?.time" :key="record.id" class="py-2 flex flex-wrap items-center justify-between gap-2">
+                  <span>Затраченное время · <strong>{{ fmtH(record.hours) }}</strong> · {{ fmtDate(record.loggedAt) }}</span>
+                  <UDropdown v-if="record.canCorrect" :items="timeActions(record)"><UButton size="xs" color="gray" variant="ghost" icon="i-heroicons-ellipsis-horizontal" aria-label="Действия записи времени" /></UDropdown>
+                </div>
+                <div v-for="record in activityByComment.get(entry.row.id)?.expenses" :key="record.id" class="py-2 space-y-1">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span>Расход · <strong :class="record.voidedAt && 'line-through'">{{ money(record.amount) }}</strong><span v-if="record.voidedAt"> · Аннулирован</span></span>
+                    <UDropdown v-if="expenses?.canCorrect && !record.voidedAt" :items="expenseActions(record)"><UButton size="xs" color="gray" variant="ghost" icon="i-heroicons-ellipsis-horizontal" aria-label="Действия расхода" /></UDropdown>
+                  </div>
+                  <p class="text-zinc-600 break-words">{{ record.description }} · {{ expenseCategories[record.category] }} · {{ expenseSources[record.source] }}</p>
+                  <a v-if="record.attachment" :href="record.attachment.url" class="text-accent hover:underline">{{ record.attachment.name }}</a>
+                </div>
+              </div>
             </template>
           </CommonFeedMessage>
           <li v-else-if="entry.kind === 'time'" class="px-4 sm:px-6 py-3 text-sm">
@@ -377,6 +391,15 @@ async function refreshFinance() { await perform(async () => { await loadTask(); 
           <li v-else class="px-4 sm:px-6 py-2 text-xs text-zinc-500">{{ fmtCommentTime(entry.row.createdAt) }} · {{ entry.row.changedByName || 'Сотрудник' }} · {{ statusText(entry.row.newStatus) }}</li>
         </template>
       </ul>
+      <div v-if="cap?.comment" class="p-4 sm:px-6">
+        <label class="mb-2 flex items-center gap-2 text-xs text-zinc-600"><UToggle v-model="share" aria-label="Показать всем участникам" />Показать всем участникам, включая подрядчика</label>
+        <CommonRichComposer ref="composer" :can-write="!pending" :can-report="reportAccess" :show-report-toggle="reportAccess" retain-draft @send="postComment">
+          <template #actions>
+            <UButton v-if="cap.logTime" color="white" size="xs" icon="i-heroicons-clock" @click="timeEditor?.open()">Время</UButton>
+            <UButton v-if="expenses?.canWrite" color="white" size="xs" icon="i-heroicons-receipt-percent" @click="expenseEditor?.open()">Расход</UButton>
+          </template>
+        </CommonRichComposer>
+      </div>
     </section>
 
     <template #aside>
@@ -393,19 +416,13 @@ async function refreshFinance() { await perform(async () => { await loadTask(); 
         </p>
       </section>
       <section class="rounded-2xl bg-white shadow-card p-5 space-y-3">
-        <h2 class="text-sm font-semibold">Выполнение и приёмка</h2>
-        <USelect v-if="cap?.submit && ['planned', 'progress'].includes(currentStatus)" :model-value="''" :disabled="pending" aria-label="Общий статус задачи"
-          :options="[{ value: '', label: returned ? 'На доработке' : STATUS_NAME[currentStatus] }, currentStatus === 'planned' ? { value: 'start', label: 'В работе' } : { value: 'submit', label: 'На проверке' }]"
-          @update:model-value="value => { if (value) move(value as TaskAction) }" />
-        <TasksStatusChip v-else :status="currentStatus" :returned="returned" />
-        <div v-if="currentStatus === 'review' && cap?.review" class="flex flex-wrap gap-2">
-          <UButton color="white" size="xs" :disabled="pending" @click="move('rework')">На доработку</UButton>
-          <UButton size="xs" :disabled="pending || !cap.accept" @click="move('accept')">Принять</UButton>
-        </div>
-        <UButton v-if="cap?.complete" size="xs" :disabled="pending" @click="move('complete')">Принять</UButton>
-        <a v-if="task.blockingApprovalId" :href="`#approval-${task.blockingApprovalId}`" class="block text-xs text-accent hover:underline">До приёмки завершите согласование</a>
-        <a v-if="returned && latestRemark" :href="`#comment-${latestRemark}`" class="block text-xs text-accent hover:underline">Замечания к приёмке</a>
-        <p v-else-if="returned && task.reviewComment" class="text-xs text-amber-800 break-words" v-html="renderSafeMessageHtml(task.reviewComment)" />
+        <h2 class="text-sm font-semibold">Глобальный статус</h2>
+        <USelect v-if="cap?.changeStatus" :model-value="currentStatus" :disabled="pending" aria-label="Общий статус задачи"
+          :options="statusOptions" @update:model-value="move" />
+        <p v-else class="text-sm">{{ statusText(currentStatus) }}</p>
+        <a v-if="task.blockingApprovalId" :href="`#approval-${task.blockingApprovalId}`" class="block text-xs text-accent hover:underline">До завершения задачи закройте согласование</a>
+        <a v-if="latestRemark" :href="`#comment-${latestRemark}`" class="block text-xs text-accent hover:underline">Замечания к приёмке</a>
+        <p v-else-if="task.reviewComment" class="text-xs text-amber-800 break-words" v-html="renderSafeMessageHtml(task.reviewComment)" />
       </section>
       <section v-if="task.categoryId" class="rounded-2xl bg-white shadow-card p-5 space-y-3">
         <h2 class="text-sm font-semibold">Ход работ</h2>

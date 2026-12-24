@@ -91,8 +91,6 @@ def verify_carryover(owner, colleague, workspace, actor_id, colleague_id):
         })
     comment = checked(owner, path + "/comments", "POST", {"text": "Результат текущего месяца", "audience": "participants"})
     owner.goto(workspace + f"/tasks/{task['id']}")
-    owner.get_by_label("Общий статус задачи").select_option("start")
-    expect(owner.get_by_role("button", name="Принять", exact=True)).to_be_enabled()
     note = owner.locator(f"#comment-{comment['id']}")
     note.get_by_role("button", name="В отчёт", exact=True).click()
     expect(note.get_by_text("Помечено для отчёта", exact=True)).to_be_visible()
@@ -102,8 +100,10 @@ def verify_carryover(owner, colleague, workspace, actor_id, colleague_id):
     expect(note.get_by_text("Текст разрешён клиенту", exact=True)).to_be_visible()
     owner.reload()
     expect(note.get_by_text("Помечено для отчёта", exact=True)).to_be_visible()
-    owner.get_by_role("button", name="Принять", exact=True).click()
-    expect(owner.get_by_text("Принята", exact=True)).to_be_visible()
+    with owner.expect_response(lambda response: response.url == workspace + path + "/status" and response.request.method == "PATCH") as completed:
+        owner.get_by_label("Общий статус задачи").select_option("DONE")
+    assert completed.value.ok, completed.value.text()
+    expect(owner.get_by_label("Общий статус задачи")).to_have_value("DONE")
     assert checked(owner, path)["actualHours"] == 3.75
     expect(owner.locator("#comments").get_by_text("Расход переходящей задачи", exact=False)).to_have_count(2)
     assert checked(owner, base + f"/budget?month={current}&taskId={task['id']}")["taskExpenses"]["total"]["PROJECT_BUDGET"] == "1600.00"
@@ -137,36 +137,23 @@ def verify_carryover(owner, colleague, workspace, actor_id, colleague_id):
     checked(owner, delegated_path + "/transition", "POST", {"action": "start"})
     checked(owner, delegated_path + "/participants", "PATCH", {"reporterId": colleague_id})
     owner.goto(workspace + f"/tasks/{delegated['id']}")
-    expect(owner.get_by_label("Общий статус задачи")).to_be_enabled()
-    expect(owner.get_by_role("button", name="Принять", exact=True)).to_have_count(0)
-    with owner.expect_response(lambda response: response.url == workspace + delegated_path + "/status" and response.request.method == "PATCH") as submission:
-        owner.get_by_label("Общий статус задачи").select_option("submit")
-    assert submission.value.ok, submission.value.text()
-    assert checked(owner, delegated_path)["lifecycleStatus"] == "ON_REVIEW"
-    colleague.goto(workspace + f"/tasks/{delegated['id']}")
-    colleague.get_by_role("button", name="На доработку", exact=True).click()
-    rework_composer = colleague.get_by_role("textbox", name="Текст сообщения")
-    expect(rework_composer).to_be_focused()
-    rework_composer.fill("Уточнить выводы по задаче")
-    with colleague.expect_response(lambda response: response.url == workspace + delegated_path + "/rework" and response.request.method == "POST") as returned:
-        colleague.get_by_role("button", name="На доработку", exact=True).click()
-    assert returned.value.ok, returned.value.text()
-    returned_task = checked(owner, delegated_path)
-    remarks = [row for row in returned_task["comments"] if row["remark"]]
-    assert len(remarks) == 1 and "Уточнить выводы по задаче" in remarks[0]["text"], returned_task
-    href = f"/tasks/{delegated['id']}#comment-{remarks[0]['id']}"
-    expect(colleague.locator(f"#comment-{remarks[0]['id']}")).to_contain_text("Уточнить выводы по задаче")
-    notices = checked(owner, "/api/notifications")["items"]
-    assert any(row["type"] == "TASK_REWORK" and row["link"] == href for row in notices), notices
+    for status in ("ON_REVIEW", "REWORK", "DONE", "IN_PROGRESS"):
+        with owner.expect_response(lambda response: response.url == workspace + delegated_path + "/status" and response.request.method == "PATCH") as changed:
+            owner.get_by_label("Общий статус задачи").select_option(status)
+        assert changed.value.ok, changed.value.text()
+        expect(owner.get_by_label("Общий статус задачи")).to_have_value(status)
+        assert checked(owner, delegated_path)["lifecycleStatus"] == status
+    legacy = checked(owner, "/api/tasks", "POST", {"title": "История приёмки", "projectId": project["id"], "assigneeId": actor_id})
+    legacy_path = f"/api/tasks/{legacy['id']}"
+    for action in ("start", "submit"):
+        checked(owner, legacy_path + "/transition", "POST", {"action": action})
+    checked(owner, legacy_path + "/participants", "PATCH", {"reporterId": colleague_id})
+    checked(colleague, legacy_path + "/rework", "POST", {"text": "Историческое замечание", "requestId": str(uuid4())})
+    remarks = [row for row in checked(owner, legacy_path)["comments"] if row["remark"]]
+    assert len(remarks) == 1
+    href = f"/tasks/{legacy['id']}#comment-{remarks[0]['id']}"
     owner.goto(workspace + href)
-    expect(owner.locator(f"#comment-{remarks[0]['id']}")).to_be_visible()
-    with owner.expect_response(lambda response: response.url == workspace + delegated_path + "/status" and response.request.method == "PATCH") as submission:
-        owner.get_by_label("Общий статус задачи").select_option("submit")
-    assert submission.value.ok, submission.value.text()
-    assert checked(owner, delegated_path)["lifecycleStatus"] == "ON_REVIEW"
-    colleague.reload()
-    colleague.get_by_role("button", name="Принять", exact=True).click()
-    expect(colleague.get_by_text("Принята", exact=True)).to_be_visible()
+    expect(owner.locator(f"#comment-{remarks[0]['id']}")).to_contain_text("Историческое замечание")
     print("PASS carryover months, dated report notes, task expenses and direct/delegated completion at 390 px", flush=True)
 
 
@@ -251,7 +238,7 @@ def main():
         screenshot(owner, "02-task-filters")
         owner.goto(workspace + f"/tasks/{task['id']}")
         expect(owner.get_by_role("heading", name="Участники", exact=True)).to_be_visible()
-        expect(owner.get_by_role("link", name="До приёмки завершите согласование")).to_be_visible()
+        expect(owner.get_by_role("link", name="До завершения задачи закройте согласование")).to_be_visible()
         screenshot(owner, "03-task-detail")
         print("PASS shared filters, one-row seven-stage board, no duplicate subtasks and approval guard", flush=True)
 
@@ -293,6 +280,55 @@ def main():
         brief_dialog.get_by_role("button", name="Закрыть", exact=True).first.click()
         print("PASS brief issue from the registry and real public questionnaire", flush=True)
 
+        project_path = f"/api/projects/{project['id']}"
+        brief = checked(owner, f"/api/clients/{client['id']}")["brief"]
+        for kind, record in (("project", project), ("brief", brief)):
+            checked(owner, f"/api/lifecycle/{record['id']}", "POST", {"kind": kind, "operation": "archive"})
+        owner.goto(workspace + "/lifecycle?kind=project&state=archive")
+        expect(owner.get_by_role("heading", name=long_name, exact=True)).to_be_visible()
+        owner.get_by_label("Тип объектов").select_option("brief")
+        owner.wait_for_url("**/lifecycle?kind=brief&state=archive")
+        brief_name = owner.get_by_role("heading", name="Бриф приёмки", exact=True)
+        expect(brief_name).to_be_visible()
+        expect(owner.get_by_role("heading", name=long_name, exact=True)).to_have_count(0)
+        owner.reload()
+        expect(brief_name).to_be_visible()
+        screenshot(owner, "08-archive-brief-filter")
+        for kind, record in (("project", project), ("brief", brief)):
+            checked(owner, f"/api/lifecycle/{record['id']}", "POST", {"kind": kind, "operation": "restore"})
+        checked(owner, project_path + "/members", "POST", {"userId": colleague_user["id"], "projectRole": "EXECUTOR"})
+        colleague.goto(workspace + f"/projects/{project['id']}")
+        expect(colleague.get_by_role("heading", name=long_name, level=2, exact=True)).to_be_visible()
+        expect(colleague.get_by_role("button", name=re.compile("Настройки"))).to_have_count(0)
+        colleague.goto(workspace + f"/clients/{client['id']}")
+        expect(colleague.get_by_role("heading", name=client["name"], exact=True)).to_be_visible()
+        screenshot(colleague, "09-client-card-executor")
+        print("PASS archive filter and reload, restoration, and scoped client card without project settings", flush=True)
+
+        work_type = checked(owner, "/api/templates/types", "POST", {"name": "Тип проекта для проверки аккордеонов"})
+        for path, tab, title, extra in [
+            ("roadmaps", "Дорожные карты", "Карта проверки аккордеона", {}),
+            ("plans", "Месячные планы", "План проверки аккордеона", {"items": []}),
+        ]:
+            checked(owner, f"/api/templates/{path}", "POST", {"projectTypeId": work_type["id"], "name": title, **extra})
+            owner.goto(workspace + "/templates")
+            owner.get_by_text(tab, exact=True).first.click()
+            accordion = owner.locator("details").filter(has=owner.locator("summary").get_by_text(title, exact=True))
+            expect(accordion).to_be_visible()
+            assert not accordion.evaluate("(el) => el.open")
+            accordion.locator("summary").click()
+            expect(accordion).to_have_attribute("open", "")
+            owner.wait_for_function("""(section) => Object.keys(localStorage).some(
+                key => key.startsWith('crm:accordion:') && key.endsWith(section) && JSON.parse(localStorage[key]).length > 0
+            )""", arg="templates-roadmap" if path == "roadmaps" else "templates-plan")
+            owner.reload()
+            owner.get_by_text(tab, exact=True).first.click()
+            expect(accordion).to_have_attribute("open", "")
+            accordion.locator("summary").click()
+            expect(accordion).not_to_have_attribute("open", "")
+            screenshot(owner, f"10-collapsed-{path}")
+        print("PASS roadmap and monthly plan accordions remain collapsed by default and remember user choices", flush=True)
+
         paths = ["/", "/projects", f"/projects/{project['id']}", f"/projects/{project['id']}#budget",
             f"/projects/{project['id']}#approvals", "/clients", f"/clients/{client['id']}", "/executors", "/tasks",
             f"/tasks/{task['id']}", "/tasks/new", "/calendar", "/chat", "/reports", f"/reports/{report['id']}", "/templates", "/lifecycle", "/settings"]
@@ -322,7 +358,8 @@ def main():
         expect(owner.get_by_text("Уведомления", exact=True).last).to_be_visible()
         owner.goto(workspace + f"/tasks/new?project={project['id']}")
         form = owner.locator("#task-form")
-        expect(form.get_by_label("Проект", exact=True)).to_have_value(project["id"])
+        expect(form.locator("#new-task-project")).to_have_text(long_name)
+        expect(form.locator("select#new-task-project")).to_have_count(0)
         form.get_by_placeholder("Кратко и по делу").fill("Задача с мобильной ширины")
         with owner.expect_response(lambda response: response.url == workspace + "/api/tasks" and response.request.method == "POST") as created:
             form.get_by_role("button", name="Создать", exact=True).click()
@@ -348,6 +385,35 @@ def main():
         expense.locator("input[required]").nth(1).fill("1500")
         expense.get_by_role("button", name="Сохранить", exact=True).click()
         expect(owner.locator("#comments").get_by_text("Расход с мобильной ширины", exact=False)).to_be_visible()
+        history = owner.get_by_role("list", name="История обсуждения")
+        box = owner.get_by_role("textbox", name="Текст сообщения")
+        first = "Результат работы для обсуждения"
+        for index in range(6):
+            box.fill(f"{first} {index + 1}")
+            owner.get_by_role("button", name="Отправить", exact=True).click()
+            expect(history.get_by_text(f"{first} {index + 1}", exact=True)).to_have_count(1)
+        assert history.get_by_text(f"{first} 1", exact=True).evaluate("(first, last) => Boolean(first.compareDocumentPosition(last) & 4)",
+            history.get_by_text(f"{first} 6", exact=True).element_handle())
+        owner.wait_for_function("""() => {
+            const list = document.querySelector('[aria-label="История обсуждения"]')
+            return list.scrollHeight > list.clientHeight && list.scrollHeight - list.clientHeight - list.scrollTop < 2
+        }""")
+        comment = history.locator("li[data-msg]").filter(has_text=f"{first} 6")
+        for label, amount in (("Добавить время к комментарию", "0.5"), ("Добавить расход к комментарию", "700")):
+            comment.get_by_role("button", name="Действия комментария").click()
+            owner.get_by_text(label, exact=True).click()
+            editor = owner.get_by_role("dialog")
+            if amount == "700":
+                editor.locator("input[required]").nth(0).fill("Работа из обсуждения")
+                editor.locator("input[required]").nth(1).fill(amount)
+            else:
+                editor.get_by_role("spinbutton").fill(amount)
+            editor.get_by_role("button", name="Сохранить", exact=True).click()
+            expect(editor).to_have_count(0)
+        expect(comment.get_by_text("Время · 0,5 ч", exact=True)).to_be_visible()
+        expect(comment.get_by_text("Работа из обсуждения", exact=False)).to_be_visible()
+        assert checked(owner, f"/api/tasks/{created_id}")["actualHours"] == 1.75
+        comment.scroll_into_view_if_needed()
         screenshot(owner, "04-task-discussion-mobile")
         owner.goto(workspace + f"/projects/{project['id']}#budget")
         expect(owner.get_by_role("heading", name="Бюджет и расходы", exact=True)).to_be_visible()

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useAccordionState } from '~/composables/useAccordionState'
+const accordion = useAccordionState('templates-roadmap')
 // Аккордеон дорожной карты: направления → работы, кнопки «Процесс», «+ Добавить работу», «+ Добавить направление».
 import { CONFIRM_TEMPLATE, CONFIRM_WORK, DIRECTIONS, TIP_DELETE, TIP_MANAGE, WORKS, count, type Roadmap, type RoadmapDirection, type RoadmapWork, type TypeColor } from '~/types/templates'
 
@@ -49,7 +51,7 @@ async function removeWork(d: RoadmapDirection, workId: string) {
 </script>
 
 <template>
-  <details :open="roadmap.open" class="bg-white rounded-2xl shadow-card overflow-hidden group" :class="roadmap.ring && 'ring-2 ring-accent/20'">
+  <details :open="accordion.isOpen(roadmap.id)" @toggle="accordion.toggle(roadmap.id, $event)" class="bg-white rounded-2xl shadow-card overflow-hidden group" :class="roadmap.ring && 'ring-2 ring-accent/20'">
     <summary class="px-4 lg:px-6 py-4 flex items-center justify-between cursor-pointer list-none hover:bg-zinc-50/50 transition gap-3">
       <div class="flex items-center gap-3 lg:gap-4 min-w-0">
         <svg class="w-3 h-3 text-zinc-500 transition-transform group-open:rotate-90 shrink-0" viewBox="0 0 12 12" fill="none"><path d="M4 2l4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>

@@ -129,6 +129,7 @@ async function copyCommentLink() {
             <img :src="f.url" :alt="f.name" class="max-h-64 max-w-full rounded-xl ring-1 ring-black/5 hover:opacity-95 transition">
           </a>
         </div>
+        <slot name="details" />
       </div>
     </div>
   </li>

@@ -213,6 +213,17 @@ def predecessor_replay(cluster):
                     'stage8-plan', '2026-02', 'fixture', TIMESTAMP '2026-02-03');
         INSERT INTO "TaskTimeLog" (id, "taskId", "userId", hours, "loggedAt")
             VALUES ('stage8-hours', 'stage8-task', 'stage8-user', 2, TIMESTAMP '2026-02-03');
+        UPDATE "Task" SET "assigneeId" = 'stage8-user', "lifecycleStatus" = 'DONE' WHERE id = 'stage8-task';
+        INSERT INTO "TaskComment" (id, "taskId", "authorId", text)
+            VALUES ('stage8-comment', 'stage8-task', 'stage8-user', 'Historic remark');
+        INSERT INTO "TaskStatusHistory" (id, "taskId", "changedById", "oldStatus", "newStatus", reason)
+            VALUES ('stage8-review', 'stage8-task', 'stage8-user', 'ON_REVIEW', 'DONE', 'Historic acceptance');
+        INSERT INTO "ProjectBudgetPeriod" ("companyId", "projectId", "periodMonth")
+            VALUES ('stage8-company', 'stage8-project', DATE '2026-02-01');
+        INSERT INTO "ProjectExpense" (id, "companyId", "projectId", "periodMonth", "incurredOn", category, source,
+                                     description, amount, "authorId")
+            VALUES ('00000000-0000-4000-8000-000000000001', 'stage8-company', 'stage8-project', DATE '2026-02-01',
+                    DATE '2026-02-03', 'DEVELOPMENT', 'PROJECT_BUDGET', 'Legacy expense', 12, 'stage8-user');
         INSERT INTO "Invitation" (id, "companyId", email, role, "expiresAt", "tokenDigest", "issuedById")
             VALUES ('stage8-invite', 'stage8-company', 'invited@example.test', 'contractor',
                     TIMESTAMP '2027-02-03', repeat('a', 64), 'stage8-user');
@@ -222,6 +233,14 @@ def predecessor_replay(cluster):
     target = cluster.database("upgraded")
     run(["pg_restore", "--exit-on-error", "--single-transaction", "--no-owner", "--no-privileges",
          "--dbname", target["PGDATABASE"], dump], env=target)
+    for migration in MIGRATIONS:
+        if migration.name == "20261224120000_task_status_tracking":
+            break
+        if not (migration_dir / migration.name).exists():
+            shutil.copytree(migration, migration_dir / migration.name)
+    run([API / "node_modules/.bin/prisma", "migrate", "deploy", "--schema", schema],
+        cwd=schema.parent, env=target)
+    cluster.sql("""UPDATE "TaskStatusHistory" SET "commentId" = 'stage8-comment' WHERE id = 'stage8-review';""", target)
     prisma(target, "migrate", "deploy")
     schema_ready(target, cluster)
     retained = cluster.sql("""
@@ -232,6 +251,20 @@ def predecessor_replay(cluster):
     if retained != "stage8-task|stage8-plan|2026-01|2026-02-03|stage8-hours|2.00":
         raise RegressionError("Migration of restored predecessor failed to repair the plan month or preserve task history")
     print("PASS upgrade from restored previous schema, original plan month repaired and time retained", flush=True)
+    legacy_task = cluster.sql("""
+        SELECT t."lifecycleStatus", h."changedById", h.reason, c.text, l."commentId" IS NULL
+        FROM "Task" t JOIN "TaskStatusHistory" h ON h."taskId" = t.id
+        JOIN "TaskComment" c ON c.id = h."commentId"
+        JOIN "TaskTimeLog" l ON l."taskId" = t.id
+        WHERE h.id = 'stage8-review';
+    """, target)
+    legacy_expense = cluster.sql("""
+        SELECT amount, "taskId" IS NULL, "commentId" IS NULL
+        FROM "ProjectExpense" WHERE id = '00000000-0000-4000-8000-000000000001';
+    """, target)
+    if legacy_task != "DONE|stage8-user|Historic acceptance|Historic remark|t" or legacy_expense != "12.00|t|t":
+        raise RegressionError("Migration changed existing review history or created links for unlinked finances")
+    print("PASS existing acceptance, remark and unlinked finances retained", flush=True)
     retained_invite = cluster.sql("""
         SELECT id, status, email, "tokenDigest" = repeat('a', 64), "requestId" IS NULL,
                NOT EXISTS (SELECT 1 FROM "InvitationDeliveryAttempt" a WHERE a."invitationId" = i.id)

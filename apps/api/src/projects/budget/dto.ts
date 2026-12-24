@@ -20,6 +20,10 @@ export class BudgetConditionsDto {
 }
 
 export class CreateExpenseDto {
+  @IsOptional()
+  @IsString()
+  commentId?: string;
+
   @Matches(DAY)
   incurredOn!: string;
 

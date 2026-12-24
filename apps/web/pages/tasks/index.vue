@@ -4,7 +4,7 @@ import { registryBinding, useRegistryContext, useRegistryPreferences, useRegistr
 // Доска по глобальным статусам или по этапам выбранного направления, список с группами по статусам и массовым переводом.
 import {
   API_TO_STATUS, FLAGS, STATUSES, STATUS_NAME, STATUS_TO_API,
-  displayPersonName, isFlag, isOverdue,
+  displayPersonName, isFlag, isOverdue, wasReturned, taskStatusLabel,
   type BoardTask, type TaskFlag, type TaskFocus, type TaskStatus, type TaskSubtaskSummary
 } from '~/types/tasks'
 
@@ -234,7 +234,7 @@ async function loadTasks() {
         dueAt: row.deadline,
         report: row.isInReport,
         reportCommentsCount: row.reportCommentsCount ?? 0,
-        returned: status === 'progress' && Boolean(row.reviewComment),
+        returned: wasReturned(row.status, row.reviewComment),
         reviewComment: row.reviewComment ?? null,
         parentId: row.parentId ?? null,
         parent: row.parent ?? null,
@@ -491,28 +491,19 @@ function toggleRow(id: number | string, on: boolean) {
   selected.value = on ? [...selected.value, id] : selected.value.filter(x => x !== id)
 }
 
-// Порученные задачи принимаются с проверки. Для собственной задачи сервер выдаёт разрешение на прямое завершение.
-// Перенос в «В работе» ставит первый этап направления, в «Принята» — финальный; промежуточные этапы сохраняются.
 const moving = new Set<BoardTask['id']>()
 async function moveGlobal(t: BoardTask, to: string, quiet = false): Promise<boolean> {
   if (statusValue(t) === to || moving.has(t.id)) return false
-  const cap = t.capabilities
-  const eligible = (t.status === 'planned' && to === 'progress' && cap?.startOrSubmit) ||
-    (t.status === 'progress' && to === 'review' && cap?.startOrSubmit) ||
-    (t.status === 'progress' && to === 'done' && t.canComplete) ||
-    (t.status === 'review' && to === 'done' && cap?.accept)
-  if (!eligible) {
-    if (!quiet) notify(t.status === 'review' && ['rework', 'progress'].includes(to)
-      ? 'Откройте задачу и добавьте замечания в обсуждении, чтобы вернуть её на доработку.'
-      : 'Переход недоступен для текущего статуса и ваших прав.', 'warning')
+  if (!t.capabilities?.changeStatus || to === 'waiting') {
+    if (!quiet) notify('Перенос в этот статус недоступен', 'warning')
     return false
   }
   moving.add(t.id)
   try {
-    const updated = await crmFetch<{ status: string }>(`/api/tasks/${t.id}/status`, { method: 'PATCH', body: { status: STATUS_TO_API[to as TaskStatus] } })
+    const updated = await crmFetch<{ status: string }>(`/api/tasks/${t.id}/status`, { method: 'PATCH', body: { status: STATUS_TO_API[to as TaskStatus | 'rework'] } })
     t.status = API_TO_STATUS[updated.status] ?? t.status
-    t.returned = false
-    if (!quiet) notify(`«${t.title}» · ${STATUS_NAME[t.status]}`, 'success')
+    t.returned = updated.status === 'REWORK'
+    if (!quiet) notify(`«${t.title}» · ${taskStatusLabel(updated.status)}`, 'success')
     return true
   } catch (error) {
     if (!quiet) notify(apiErrorMessage(error), 'error')
@@ -567,15 +558,15 @@ function onDrop(e: DragEvent, key: string) {
 
 // Массовый перевод выбранных задач в статус.
 const bulkTo = ref('')
-const bulkOptions = STATUSES.filter(status => ['progress', 'review', 'done'].includes(status.id)).map(s => ({ value: s.id, label: s.name }))
+const bulkOptions = globalGroups.filter(group => group.id !== 'waiting').map(group => ({ value: group.id, label: group.label }))
 watch(bulkTo, async to => {
   if (!to) return
   const status = to as TaskStatus
-  const picked = tasks.value.filter(t => selected.value.includes(t.id) && t.status !== status)
+  const picked = tasks.value.filter(t => selected.value.includes(t.id) && statusValue(t) !== status)
   const results = await Promise.all(picked.map(t => moveGlobal(t, status, true)))
   const done = results.filter(Boolean).length
-  if (done) notify(done + ' ' + plural(done, ['задача', 'задачи', 'задач']) + ' → ' + STATUS_NAME[status], 'success')
-  if (done < picked.length) notify('Часть задач не перенесена: их статус меняет постановщик или они уже в этом статусе', 'warning')
+  if (done) notify(done + ' ' + plural(done, ['задача', 'задачи', 'задач']) + ' → ' + taskStatusLabel(STATUS_TO_API[status]), 'success')
+  if (done < picked.length) notify('Часть задач не перенесена. Проверьте права и открытые согласования.', 'warning')
   selected.value = []
   nextTick(() => { bulkTo.value = '' })
 })
@@ -660,7 +651,7 @@ watch(bulkTo, async to => {
               :me="me"
               :local="col.local"
               :dragging="fadedId === t.id"
-              :can-drag="col.local ? Boolean(t.capabilities?.workStep) : Boolean(t.capabilities?.startOrSubmit || t.capabilities?.accept || t.canComplete)"
+              :can-drag="col.local ? Boolean(t.capabilities?.workStep) : Boolean(t.capabilities?.changeStatus)"
               @dragstart="onDragStart($event, t)"
               @dragend="onDragEnd"
               @duplicate="duplicateTask(t)"

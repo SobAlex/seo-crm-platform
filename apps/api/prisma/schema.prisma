@@ -95,6 +95,7 @@ enum TaskLifecycleStatus {
   IN_PROGRESS
   ON_REVIEW
   WAITING_CLIENT
+  REWORK
   DONE
 }
 
@@ -1063,11 +1064,14 @@ model TaskComment {
   author User? @relation(fields: [authorId], references: [id], onDelete: Restrict)
 
   rework TaskStatusHistory?
+  timeEntries TaskTimeLog[]
+  expenses ProjectExpense[]
 
   @@index([taskId, createdAt])
   @@index([authorId])
   @@index([isReportNote])
   @@unique([taskId, authorId, requestId])
+  @@unique([taskId, id])
 }
 
 model TaskTimeLog {
@@ -1076,6 +1080,7 @@ model TaskTimeLog {
   userId    String?
   enteredById String?
   requestId String?  @db.Uuid
+  commentId String?
   hours     Decimal  @db.Decimal(8, 2)
   comment   String?
   loggedAt  DateTime
@@ -1087,7 +1092,10 @@ model TaskTimeLog {
 
   @@index([taskId, loggedAt])
   @@index([userId])
+  discussion TaskComment? @relation(fields: [taskId, commentId], references: [taskId, id], onDelete: Restrict, onUpdate: NoAction)
+
   @@unique([taskId, userId, requestId])
+  @@index([taskId, commentId])
 }
 
 model TaskStatusHistory {
@@ -1849,6 +1857,7 @@ model ProjectExpense {
   projectId    String
   periodMonth  DateTime               @db.Date
   taskId       String?
+  commentId    String?
   incurredOn   DateTime               @db.Date
   category     ProjectExpenseCategory
   source       ProjectExpenseSource
@@ -1867,6 +1876,9 @@ model ProjectExpense {
   @@index([companyId, projectId, periodMonth, incurredOn])
   @@index([projectId, taskId])
   @@unique([companyId, authorId, requestId])
+  discussion TaskComment? @relation(fields: [taskId, commentId], references: [taskId, id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([taskId, commentId])
 }
 
 enum WorkspaceFileScope {

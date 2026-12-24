@@ -20,7 +20,7 @@ const screens: Record<string, Screen> = {
   projects: { action: 'project.view', columns: ['name', 'status', 'traffic', 'leads', 'top10', 'works', 'hours',
     { key: 'fee', action: 'finance.fee.view' }], sort: ['name', 'status', 'traffic', 'leads', 'top10', 'works', 'hours'],
     filters: { scope: ['all', 'mine'], month: 'month' } },
-  clients: { action: 'client.view', columns: ['name', 'contact', 'brief', 'projects', { key: 'actions', action: 'client.manage' }], sort: ['name', 'brief', 'projects'],
+  clients: { action: 'client.card.view', columns: ['name', 'contact', 'brief', 'projects', { key: 'actions', action: 'client.manage' }], sort: ['name', 'brief', 'projects'],
     filters: { coop: ['all', 'active', 'paused', 'lead'], city: 'city' } },
   employees: { action: 'directory.view', columns: ['name', 'role', 'department', 'projects', 'active', 'load', 'done', { key: 'actions', action: 'users.assign_role' }],
     sort: ['name', 'role', 'department', 'projects', 'active', 'load', 'done'], modes: ['list', 'load'],

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAccordionState } from '~/composables/useAccordionState'
 // project.html → Сетка 2 (Split): шапка проекта, KPI, динамика, табы «Дорожная карта / План месяца / Отчёты / Источники», сайдбар команды и финансов.
 import type { MetricKey, ProjectMetrics, ProjectMonthlyKpiResponse, ProjectMonthlyMetricRow } from '~/types/project'
 import type { PlanTemplateOption } from '~/components/modals/LoadMonthPlanModal.vue'
@@ -96,6 +97,7 @@ interface ApiReport {
 }
 
 interface ApiProjectResponse {
+  canEditSettings: boolean
   id: string
   name: string
   domain: string | null
@@ -123,6 +125,8 @@ interface ApiProjectResponse {
 }
 
 const projectId = ref('')
+const canEditSettings = ref(false)
+const projectAccordion = useAccordionState('project-roadmap')
 const projectTitle = ref('Загрузка…')
 const projectSite = ref('')
 const projectStart = ref('—')
@@ -495,6 +499,7 @@ async function loadProject() {
     projectSite.value = row.domain || 'домен не указан'
     projectStatus.value = row.status
     clientId.value = row.client?.id ?? null
+    canEditSettings.value = row.canEditSettings
     projectStart.value = row.startDate ? new Date(row.startDate).toLocaleDateString('ru-RU') : '—'
     liveTasks.value = row.tasks ?? []
     projectRevision.value++
@@ -569,7 +574,7 @@ function shortDate(d: string | null) {
 }
 
 const roadmapDirs = computed(() => {
-  return roadmapStages.value.map((stage, idx) => {
+  return roadmapStages.value.map(stage => {
     const items = (stage.items ?? []).map((item) => {
       const linkedTasks = item.tasks ?? []
       return {
@@ -590,7 +595,6 @@ const roadmapDirs = computed(() => {
       name: stage.title,
       monthIndex: stage.monthIndex,
       progress: `${plannedCnt} из ${items.length} в плане`,
-      open: idx === 0,
       items
     }
   })
@@ -600,10 +604,11 @@ const roadmapDirs = computed(() => {
 interface Status { label: string; badge: string; dot: string }
 const TASK_STATUS_STYLE: Record<string, Status> = {
   PLANNED: { label: 'Запланирована', badge: 'bg-zinc-100 text-zinc-700', dot: 'bg-zinc-500' },
+  REWORK: { label: 'На доработке', badge: 'bg-orange-50 text-orange-700', dot: 'bg-orange-600' },
   IN_PROGRESS: { label: 'В работе', badge: 'bg-blue-50 text-blue-700', dot: 'bg-blue-600' },
   ON_REVIEW: { label: 'На проверке', badge: 'bg-amber-50 text-amber-700', dot: 'bg-amber-600' },
   WAITING_CLIENT: { label: 'Ждёт клиента', badge: 'bg-violet-50 text-violet-700', dot: 'bg-violet-600' },
-  DONE: { label: 'Принята', badge: 'bg-emerald-50 text-emerald-700', dot: 'bg-emerald-600' }
+  DONE: { label: 'Завершена', badge: 'bg-emerald-50 text-emerald-700', dot: 'bg-emerald-600' }
 }
 
 const selectedPlanMonth = ref(currentYearMonth)
@@ -785,8 +790,8 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
 <template>
   <PageSplit :title="projectTitle" :back="{ to: '/projects', label: 'Проекты' }" :crumbs="crumbs">
     <template #actions>
-      <AccessGate :allowed="can('project.update')" :tip="TIP_TEAM">
-        <UButton color="white" :disabled="!can('project.update')" class="gap-1.5 shrink-0" @click="editOpen = true">
+      <AccessGate v-if="canEditSettings" :allowed="true">
+        <UButton color="white" class="gap-1.5 shrink-0" @click="editOpen = true">
           <svg class="w-3.5 h-3.5 text-zinc-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" /><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /></svg>
           <span class="sm:hidden">Настройки</span><span class="hidden sm:inline">Настройки проекта</span>
         </UButton>
@@ -922,7 +927,7 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
           <div class="text-xs text-zinc-500 mt-1">Выберите шаблон при создании проекта или добавьте задачи вручную во вкладке «План месяца».</div>
         </div>
         <div v-else class="border-t border-zinc-100 divide-y divide-zinc-100">
-          <details v-for="d in roadmapDirs" :key="d.id" :open="d.open" class="group">
+          <details v-for="d in roadmapDirs" :key="d.id" :open="projectAccordion.isOpen(`${projectId}:${d.id}`)" @toggle="projectAccordion.toggle(`${projectId}:${d.id}`, $event)" class="group">
             <summary class="px-4 lg:px-6 py-4 flex items-center justify-between cursor-pointer list-none hover:bg-zinc-50/50 transition gap-3">
               <div class="flex items-center gap-3 lg:gap-4 min-w-0">
                 <svg class="w-3 h-3 text-zinc-500 transition-transform group-open:rotate-90 shrink-0" viewBox="0 0 12 12" fill="none"><path d="M4 2l4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
@@ -1135,7 +1140,7 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
       </section>
     </template>
 
-    <ModalsProjectEdit v-model="editOpen" @updated="onUpdated" />
+    <ModalsProjectEdit v-if="canEditSettings" v-model="editOpen" @updated="onUpdated" />
     <ModalsProjectMetricsPlanModal v-model="metricsPlanOpen" :project-id="projectKey" :project-name="projectTitle" :monthly-metrics="monthlyMetrics" :initial-year="Number(kpiMonth.slice(0, 4))" @saved="onMetricsSaved" />
     <ModalsProjectMetricFactModal v-model="factOpen" :project-id="projectKey" :project-name="projectTitle" :monthly-metrics="monthlyMetrics" :default-month="kpiMonth" @saved="onMetricsSaved" />
     <ModalsTeamAdd v-model="teamAddOpen" :project="projectTitle" :assignments="team" @added="onTeamAdded" />

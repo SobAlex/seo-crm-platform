@@ -1,19 +1,7 @@
 <script setup lang="ts">
 import { expenseCategories as categories, expenseSources as sources } from '~/types/tasks'
-import { registryBinding, useRegistryPreferences, useRegistryRows } from '~/composables/useRegistryPreferences'
 const props = defineProps<{ projectId: string; defaultMonth?: string }>()
 
-interface Expense {
-  id: string
-  taskId: string | null
-  category: string
-  source: string
-  description: string
-  amount: string
-  incurredOn: string
-  attachment: { name: string; url: string } | null
-  voidedAt: string | null
-}
 interface Budget {
   month: string
   currency: string
@@ -30,13 +18,10 @@ interface Budget {
   budgetOverrun: boolean
   hasBudget: boolean
   hasRate: boolean
-  expenses: Expense[]
-  history: { id: string; entityId: string; summary: string; createdAt: string }[]
   breakdown: { category: string; amount: string; source: string }[]
   canManage: boolean
 }
 
-const choices = (labels: Record<string, string>) => Object.entries(labels).map(([value, label]) => ({ value, label }))
 const labelFor = (labels: Record<string, string>, value: string) => labels[value] ?? value
 const today = new Date().toISOString().slice(0, 10)
 const month = ref(props.defaultMonth || today.slice(0, 7))
@@ -45,28 +30,6 @@ const notify = useNotify()
 const data = ref<Budget | null>(null)
 const loading = ref(false)
 const error = ref('')
-const category = ref('')
-const source = ref('')
-const search = ref('')
-const columns = [{ key: 'description', label: 'Описание', required: true }, { key: 'amount', label: 'Сумма' },
-  { key: 'date', label: 'Дата' }, { key: 'category', label: 'Категория' }, { key: 'source', label: 'Источник' },
-  { key: 'attachment', label: 'Подтверждение' }, { key: 'actions', label: 'Действия' }]
-const preferences = useRegistryPreferences('expenses', { columns, filters: {
-  month: registryBinding(month, 'budgetMonth', value => /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(value)),
-  category: registryBinding(category, 'expenseCategory', value => !value || Object.hasOwn(categories, value)),
-  source: registryBinding(source, 'expenseSource', value => !value || Object.hasOwn(sources, value))
-} })
-const { visibleColumns, pageSize, sort } = preferences
-const expenses = computed(() => (data.value?.expenses ?? []).filter(row => (!category.value || row.category === category.value)
-  && (!source.value || row.source === source.value) && row.description.toLowerCase().includes(search.value.trim().toLowerCase())))
-const { paged, page, pages, start } = useRegistryRows(expenses, pageSize, sort, (row, key) => {
-  if (key === 'amount') return Number(row.amount)
-  if (key === 'date') return row.incurredOn
-  if (key === 'category') return labelFor(categories, row.category)
-  return row.description
-})
-const sortOptions = [{ value: 'date', label: 'По дате' }, { value: 'description', label: 'По описанию' },
-  { value: 'amount', label: 'По сумме' }, { value: 'category', label: 'По категории' }]
 let generation = 0
 
 async function load() {
@@ -159,39 +122,6 @@ async function saveConditions() {
           <UButton color="white" @click="conditions = null">Отмена</UButton>
         </div>
       </form>
-      <div class="flex flex-wrap items-center gap-2">
-        <UInput v-model="search" type="search" aria-label="Поиск расходов" placeholder="Поиск расходов" />
-        <USelect v-model="category" :options="[{ value: '', label: 'Все категории' }, ...choices(categories)]" aria-label="Категория расхода" />
-        <USelect v-model="source" :options="[{ value: '', label: 'Все источники' }, ...choices(sources)]" aria-label="Источник оплаты" />
-        <USelect :model-value="sort?.key ?? 'date'" :options="sortOptions" aria-label="Сортировка расходов" @update:model-value="preferences.changeSort" />
-        <UButton color="white" size="xs" aria-label="Изменить направление сортировки" @click="preferences.changeSort(sort?.key ?? 'date')">{{ sort?.direction === 'asc' ? '↑' : '↓' }}</UButton>
-        <UButton v-if="category || source || search" color="white" size="xs" @click="category = ''; source = ''; search = ''">Сбросить фильтры</UButton>
-        <UiRegistryOptions :preferences="preferences" filter-presets />
-      </div>
-      <p v-if="!expenses.length" class="text-sm text-zinc-500">{{ data.expenses.length ? 'Расходы по этим фильтрам не найдены.' : 'Доступных записей за месяц нет.' }}</p>
-      <ul v-else class="divide-y divide-zinc-100">
-        <li v-for="row in paged" :key="row.id" class="space-y-2 py-3 text-sm">
-          <template v-for="key in visibleColumns" :key="key">
-            <p v-if="key === 'description'" class="font-medium break-words">{{ row.description }}</p>
-            <p v-else-if="key === 'amount'" :class="row.voidedAt && 'line-through'">{{ amountLabel(row.amount) }}</p>
-            <p v-else-if="key === 'date'" class="text-zinc-600">{{ fmtDate(row.incurredOn) }}</p>
-            <p v-else-if="key === 'category'" class="text-zinc-600">{{ labelFor(categories, row.category) }}</p>
-            <p v-else-if="key === 'source'" class="text-zinc-600">{{ labelFor(sources, row.source) }}</p>
-            <p v-else-if="key === 'attachment' && row.attachment" class="break-all">
-              <a :href="row.attachment.url" target="_blank" rel="noopener noreferrer" class="underline">{{ row.attachment.name }}</a>
-            </p>
-            <div v-else-if="key === 'actions'" class="flex flex-wrap gap-2">
-              <NuxtLink v-if="row.taskId" :to="'/tasks/' + row.taskId" class="underline">Задача</NuxtLink>
-              <span v-if="row.voidedAt" class="text-zinc-500">Отменён</span>
-            </div>
-          </template>
-          <details v-if="data.history.some(entry => entry.entityId === row.id)">
-            <summary class="cursor-pointer text-zinc-600">История</summary>
-            <p v-for="entry in data.history.filter(item => item.entityId === row.id)" :key="entry.id">{{ fmtDate(entry.createdAt) }} · {{ entry.summary }}</p>
-          </details>
-        </li>
-      </ul>
-      <UiRegistryPager v-model:page="page" v-model:size="pageSize" :count="paged.length" :total="expenses.length" :start="start" :pages="pages" />
     </template>
   </section>
 </template>

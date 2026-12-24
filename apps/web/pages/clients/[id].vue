@@ -3,7 +3,7 @@
 import { clientMono, type ClientBriefSummary, type ClientUpdated } from '~/types/clients'
 import { commentDraftToText, mapApiCommentRow, type ApiCommentPayload, type CommentDraft, type TaskComment } from '~/types/task'
 
-definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager'] })
+definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist'] })
 useHead({ title: 'Клиент — SEO Control' })
 
 const { can, user } = useRole()
@@ -433,7 +433,7 @@ const DOC_ICON = 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01
       </ul>
 
       <CommonRichComposer
-        :can-write="true"
+        :can-write="can('client.view')"
         :show-report-toggle="false"
         :show-time="false"
         @send="onSendComment"

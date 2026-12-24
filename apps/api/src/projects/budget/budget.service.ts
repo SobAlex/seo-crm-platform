@@ -26,7 +26,7 @@ function money(value: Prisma.Decimal | null): string | null {
 
 function expenseDto(expense: ProjectExpense) {
   return {
-    id: expense.id, taskId: expense.taskId, category: expense.category, source: expense.source,
+    id: expense.id, taskId: expense.taskId, commentId: expense.commentId, category: expense.category, source: expense.source,
     description: expense.description, amount: expense.amount.toFixed(2), incurredOn: expense.incurredOn.toISOString().slice(0, 10),
     attachment: expense.attachment, authorId: expense.authorId, createdAt: expense.createdAt, voidedAt: expense.voidedAt,
   };
@@ -180,12 +180,15 @@ export class BudgetService {
           where: { companyId_authorId_requestId: { companyId: actor.companyId, authorId: actor.sub, requestId: dto.requestId } },
         });
         if (existing) {
-          if (existing.projectId !== project.id || existing.taskId !== (dto.taskId ?? null)) {
+          if (existing.projectId !== project.id || existing.taskId !== dto.taskId || existing.commentId !== (dto.commentId ?? null)) {
             throw new ConflictException('Запрос уже использован');
           }
           return expenseDto(existing);
         }
       }
+      if (dto.commentId && !await tx.taskComment.findFirst({
+        where: { id: dto.commentId, taskId: dto.taskId, removedAt: null }, select: { id: true },
+      })) throw new NotFoundException('Комментарий не найден');
       const key = { companyId: actor.companyId, projectId: project.id, periodMonth };
       const openPeriod = month >= monthKey(new Date());
       await tx.projectBudgetPeriod.upsert({
@@ -196,7 +199,7 @@ export class BudgetService {
       });
       const expense = await tx.projectExpense.create({
         data: {
-          ...key, authorId: actor.sub, taskId: dto.taskId, incurredOn, category: dto.category, source: dto.source,
+          ...key, authorId: actor.sub, taskId: dto.taskId, commentId: dto.commentId, incurredOn, category: dto.category, source: dto.source,
           description, amount: dto.amount, requestId: dto.requestId,
         },
       });

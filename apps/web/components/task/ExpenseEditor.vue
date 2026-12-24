@@ -1,6 +1,7 @@
 <script lang="ts">
 export interface ExpenseEntry {
   id: string
+  commentId: string | null
   description: string
   amount: string
   category: string
@@ -23,9 +24,9 @@ const pending = ref(false)
 const draft = ref<(Omit<ExpenseEntry, 'id' | 'createdAt' | 'authorId' | 'voidedAt'> & { id?: string; voided: boolean; reason: string; requestId?: string }) | null>(null)
 const choices = (labels: Record<string, string>) => Object.entries(labels).map(([value, label]) => ({ value, label }))
 
-function open(entry?: ExpenseEntry, voided = false) {
+function open(entry?: ExpenseEntry, voided = false, commentId?: string) {
   draft.value = {
-    id: entry?.id, description: entry?.description ?? '', amount: entry?.amount ?? '', category: entry?.category ?? 'OTHER',
+    id: entry?.id, commentId: commentId ?? null, description: entry?.description ?? '', amount: entry?.amount ?? '', category: entry?.category ?? 'OTHER',
     source: entry?.source ?? 'PROJECT_BUDGET', incurredOn: entry?.incurredOn ?? new Date().toISOString().slice(0, 10),
     attachment: entry?.attachment ?? null, requestId: entry ? undefined : crypto.randomUUID(), voided, reason: ''
   }
@@ -46,11 +47,11 @@ async function save() {
   pending.value = true
   try {
     const base = `/api/projects/${encodeURIComponent(props.projectId)}/budget/expenses`
-    const { id, attachment, voided, reason, requestId, ...fields } = draft.value
+    const { id, attachment, voided, reason, requestId, commentId, ...fields } = draft.value
     const body = { ...fields, amount: fields.amount.trim().replace(',', '.'), taskId: props.taskId }
     await crmFetch(id ? `${base}/${encodeURIComponent(id)}` : base, {
       method: id ? 'PATCH' : 'POST', body: id ? (voided ? { taskId: props.taskId, voided, reason }
-        : { ...body, reason, attachmentUrl: attachment?.url ?? null }) : { ...body, attachmentUrl: attachment?.url, requestId }
+        : { ...body, reason, attachmentUrl: attachment?.url ?? null }) : { ...body, attachmentUrl: attachment?.url, requestId, commentId: commentId ?? undefined }
     })
     draft.value = null
     emit('changed')
@@ -63,7 +64,7 @@ async function save() {
 </script>
 
 <template>
-  <UiSheet :model-value="Boolean(draft)" :title="draft?.voided ? 'Аннулировать расход' : draft?.id ? 'Изменить расход' : 'Добавить расход'"
+  <UiSheet :model-value="Boolean(draft)" :title="draft?.voided ? 'Аннулировать расход' : draft?.id ? 'Изменить расход' : draft?.commentId ? 'Добавить расход к комментарию' : 'Добавить расход'"
     :pending="pending || isUploading" :submit="draft?.voided ? 'Аннулировать' : 'Сохранить'" manual
     @update:model-value="value => { if (!value) draft = null }" @submit="save">
     <div v-if="draft" class="grid gap-3 sm:grid-cols-2">

@@ -320,6 +320,10 @@ export class UpdateTaskCommentDto {
 }
 
 export class TaskTimeDto {
+  @IsOptional()
+  @IsString()
+  commentId?: string;
+
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)

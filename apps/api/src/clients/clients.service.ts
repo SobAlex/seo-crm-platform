@@ -3,7 +3,7 @@ import { can } from '@crm/access';
 import { BriefStatus, ClientStatus, Prisma } from '@prisma/client';
 import { AuthPayload } from '../auth/auth.types';
 import { currentActor, lockCompany } from '../auth/membership-policy';
-import { assertCan } from '../access';
+import { assertCan, scopeFor } from '../access';
 import { personFullName } from '../common/helpers';
 import { generateBriefPublicToken, mapTemplateQuestionsForSnapshot } from '../briefs/brief-snapshot';
 import { activeBriefToken, briefLinkSelection, type BriefLinkState } from '../briefs/brief-link';
@@ -13,10 +13,17 @@ import { PrismaService } from '../prisma/prisma.service';
 import { projectSlug } from '../projects/slugs';
 import { ClientContactDto, ClientDocumentDto, ClientDto, CreateClientCommentDto } from './dto';
 
+function clientScope(actor: AuthPayload): Prisma.ClientWhereInput {
+  const client = { companyId: actor.companyId, trashedAt: null, archivedAt: null };
+  if (scopeFor(actor, 'client.view') === 'workspace') return client;
+  assertCan(actor, 'client.card.view');
+  return { ...client, projects: { some: { ...projectWhere(actor, 'project.view'), archivedAt: null, status: { not: 'ARCHIVED' } } } };
+}
+
 function clientInclude(actor: AuthPayload) {
   return {
     projects: {
-      where: projectWhere(actor, 'project.view'),
+      where: { ...projectWhere(actor, 'project.view'), archivedAt: null, status: { not: 'ARCHIVED' } },
       select: { id: true, name: true, domain: true, status: true, monthlyBudget: true },
     },
     briefs: {
@@ -72,9 +79,8 @@ export class ClientsService {
   constructor(private readonly prisma: PrismaService) {}
 
   async list(actor: AuthPayload) {
-    assertCan(actor, 'client.view');
     const rows = await this.prisma.client.findMany({
-      where: { companyId: actor.companyId, trashedAt: null, archivedAt: null },
+      where: clientScope(actor),
       orderBy: { createdAt: 'desc' },
       include: clientInclude(actor),
     });
@@ -82,7 +88,6 @@ export class ClientsService {
   }
 
   async get(actor: AuthPayload, id: string) {
-    assertCan(actor, 'client.view');
     const row = await this.find(actor, id);
     return this.present(row, actor);
   }
@@ -373,7 +378,7 @@ export class ClientsService {
 
   private async find(actor: AuthPayload, id: string) {
     const row = await this.prisma.client.findFirst({
-      where: { id: resolveClientId(id), companyId: actor.companyId, trashedAt: null },
+      where: { ...clientScope(actor), id: resolveClientId(id) },
       include: clientInclude(actor),
     });
     if (!row) throw new NotFoundException('Клиент не найден');
@@ -431,7 +436,8 @@ export class ClientsService {
     },
     actor: AuthPayload,
   ) {
-    const brief = row.briefs[0];
+    const fullAccess = scopeFor(actor, 'client.view') === 'workspace';
+    const brief = fullAccess ? row.briefs[0] : undefined;
     const briefDate = brief
       ? (brief.completedAt ?? brief.createdAt).toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' })
       : undefined;
@@ -452,15 +458,15 @@ export class ClientsService {
       inn: row.inn,
       city: row.city,
       website: row.website,
-      ratePerHour: can(actor.role, 'finance.rate.view', { isMember: row.projects.length > 0 })
+      ratePerHour: fullAccess && can(actor.role, 'finance.rate.view', { isMember: row.projects.length > 0 })
         ? money(row.hourlyRate) : null,
       contactPerson: primaryContact?.name ?? row.contactPerson ?? '',
       contactPosition: primaryContact?.position ?? row.contactPosition ?? '',
       phone: primaryContact?.phone ?? row.contactPhone ?? '',
       email: primaryContact?.email ?? row.contactEmail ?? '',
       contacts: row.contacts ?? [],
-      documents: row.documents ?? [],
-      comments: (row.comments ?? []).map((comment) => ({
+      documents: fullAccess ? row.documents ?? [] : [],
+      comments: (fullAccess ? row.comments ?? [] : []).map((comment) => ({
         id: comment.id,
         text: comment.text,
         attachments: normalizeAttachments(comment.attachments),
@@ -486,7 +492,7 @@ export class ClientsService {
         name: project.name,
         site: project.domain ?? '',
         status: project.status === 'ACTIVE' ? 'active' : 'paused',
-        monthlyBudget: can(actor.role, 'finance.fee.view', { isMember: true })
+        monthlyBudget: fullAccess && can(actor.role, 'finance.fee.view', { isMember: true })
           ? money(project.monthlyBudget ?? null) : null,
       })),
     };

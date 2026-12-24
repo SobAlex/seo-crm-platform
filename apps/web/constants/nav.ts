@@ -17,7 +17,7 @@ export const NAV: NavItem[] = [
   { id: 'tasks', to: '/tasks/assigned', label: 'Мои задачи', icon: 'check', roles: ['contractor'] },
   { id: 'chat', to: '/chat', label: 'Чат', icon: 'chat', roles: STAFF },
   { id: 'reports', to: '/reports', label: 'Отчёты', icon: 'report', roles: STAFF },
-  { id: 'clients', to: '/clients', label: 'Клиенты', icon: 'users', roles: ['owner', 'seo_head', 'mgr_head', 'account_manager'] },
+  { id: 'clients', to: '/clients', label: 'Клиенты', icon: 'users', roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist'] },
   { id: 'executors', to: '/executors', label: 'Сотрудники', icon: 'team', roles: STAFF },
   { id: 'calendar', to: '/calendar', label: 'Календарь', icon: 'calendar', roles: STAFF },
   { id: 'lifecycle', to: '/lifecycle', label: 'Архив и корзина', icon: 'folder', roles: STAFF },

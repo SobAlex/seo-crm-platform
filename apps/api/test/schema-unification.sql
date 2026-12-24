@@ -138,7 +138,9 @@ SELECT pg_temp.expect_failure($q$ UPDATE "Task" SET "categoryId" = 'stage5-test-
 SELECT pg_temp.expect_failure($q$ UPDATE "Task" SET "parentTaskId" = 'stage5-test-task2' WHERE id = 'stage5-test-task1' $q$, '23503', 'parent from another project rejected');
 UPDATE "Task" SET "parentTaskId" = 'stage5-test-task4' WHERE id = 'stage5-test-task1';
 SELECT pg_temp.expect_failure($q$ UPDATE "Task" SET "parentTaskId" = 'stage5-test-task1' WHERE id = 'stage5-test-task4' $q$, '23514', 'parent cycle rejected');
-SELECT pg_temp.expect_failure($q$ UPDATE "Task" SET "lifecycleStatus" = 'IN_PROGRESS' WHERE id = 'stage5-test-task3' $q$, '23514', 'work without primary assignee rejected');
+UPDATE "Task" SET "lifecycleStatus" = 'IN_PROGRESS' WHERE id = 'stage5-test-task3';
+SELECT pg_temp.assert_ok((SELECT "lifecycleStatus" = 'IN_PROGRESS' FROM "Task" WHERE id = 'stage5-test-task3'), 'status is independent of assignment');
+UPDATE "Task" SET "lifecycleStatus" = 'PLANNED' WHERE id = 'stage5-test-task3';
 SELECT pg_temp.expect_failure($q$ UPDATE "Task" SET "reporterId" = 'stage5-test-u4' WHERE id = 'stage5-test-task1' $q$, '23514', 'external reporter rejected');
 SELECT pg_temp.expect_failure($q$ INSERT INTO "TaskAssignee" (id,"taskId","userId") VALUES ('stage5-test-invalid','stage5-test-task1','stage5-test-u2') $q$, '23514', 'primary assignee cannot duplicate collaborator');
 SELECT pg_temp.expect_failure($q$ INSERT INTO "TaskAssignee" (id,"taskId","userId",role)

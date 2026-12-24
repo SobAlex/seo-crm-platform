@@ -5,7 +5,7 @@ import { scopeFor } from './access';
 import type { AuthPayload } from './auth/auth.types';
 
 const projectChanges = new Set<Action>([
-  'project.update', 'project.apply_template', 'project.archive', 'project.assign_team', 'project.sources.link',
+  'project.update', 'project.settings.update', 'project.apply_template', 'project.archive', 'project.assign_team', 'project.sources.link',
   'task.create', 'task.update', 'task.assign',
   'finance.expense.write', 'finance.expense.correct', 'finance.budget.manage',
   'report.draft', 'report.review', 'report.publish', 'report.send', 'portal.request.create',

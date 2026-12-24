@@ -19,30 +19,64 @@ const types: { value: string; label: string; permission: Action }[] = [
   { value: 'brief', label: 'Брифы', permission: 'client.manage' }
 ]
 const allowed = computed(() => types.filter(type => can(type.permission)))
+const route = useRoute()
+const router = useRouter()
 const kind = ref(allowed.value[0]?.value ?? 'task')
 const state = ref<'archive' | 'trash'>('archive')
 const tabs = [{ value: 'archive', label: 'Архив' }, { value: 'trash', label: 'Корзина' }]
 interface RecordRow { id: string; name: string; archivedAt: string | null; trashedAt: string | null; restoreUntil: string | null }
-const { data, pending, error, refresh } = useAsyncData('record-lifecycle', () =>
-  crmFetch<RecordRow[]>('/api/lifecycle', { query: { kind: kind.value, state: state.value } }), { watch: [kind, state] })
+const data = ref<RecordRow[]>([])
+const pending = ref(true)
+const error = shallowRef<unknown>(null)
+let generation = 0
+async function refresh() {
+  const request = ++generation
+  const query = { kind: kind.value, state: state.value }
+  pending.value = true
+  data.value = []
+  error.value = null
+  try {
+    const records = await crmFetch<RecordRow[]>('/api/lifecycle', { query })
+    if (generation === request) data.value = records
+  } catch (failure) {
+    if (generation === request) error.value = failure
+  } finally {
+    if (generation === request) pending.value = false
+  }
+}
+function selectKind(value: string) {
+  if (allowed.value.some(type => type.value === value)) {
+    kind.value = value
+    void router.replace({ query: { ...route.query, kind: value } })
+  }
+}
+function selectState(value: string) {
+  if (value === 'archive' || value === 'trash') {
+    state.value = value
+    void router.replace({ query: { ...route.query, state: value } })
+  }
+}
 const search = ref('')
 const columns = [{ key: 'name', label: 'Объект', required: true }, { key: 'date', label: 'Дата' }, { key: 'actions', label: 'Действия' }]
 const preferences = useRegistryPreferences('lifecycle', { columns, mode: registryBinding(state as Ref<string>, 'state', value => ['archive', 'trash'].includes(value)),
   filters: { kind: registryBinding(kind, 'kind', value => allowed.value.some(type => type.value === value)) } })
 const { pageSize, sort, visibleColumns } = preferences
+watch([kind, state, preferences.ready], () => { if (preferences.ready.value || preferences.error.value) void refresh() })
+watch(preferences.error, () => { if (!preferences.ready.value) void refresh() })
 const rows = computed(() => (data.value ?? []).filter(row => row.name.toLowerCase().includes(search.value.trim().toLowerCase())))
 const { paged, page, pages, start } = useRegistryRows(rows, pageSize, sort, (record, key) =>
   key === 'date' ? record.trashedAt ?? record.archivedAt : record.name)
 const running = ref('')
 
 async function change(record: RecordRow, operation: 'restore' | 'purge') {
-  if (running.value) return
+  if (running.value || pending.value) return
+  const recordKind = kind.value
   if (operation === 'purge' && !await confirm({ title: 'Удалить объект окончательно?',
     text: 'Окончательно удалённый объект нельзя восстановить.', ok: 'Удалить окончательно', toast: false })) return
   running.value = record.id
   try {
     await crmFetch(`/api/lifecycle/${encodeURIComponent(record.id)}`, { method: 'POST',
-      body: { kind: kind.value, operation, ...(operation === 'purge' && { confirmation: 'DELETE' }) } })
+      body: { kind: recordKind, operation, ...(operation === 'purge' && { confirmation: 'DELETE' }) } })
     await refresh()
     notify(operation === 'restore' ? 'Объект восстановлен' : 'Объект удалён', 'success')
   } catch (exception) { notify(apiErrorMessage(exception), 'error') }
@@ -52,10 +86,10 @@ async function change(record: RecordRow, operation: 'restore' | 'purge') {
 
 <template>
   <PageRegistry title="Архив и корзина">
-    <template #focus><UiSegmented v-model="state" :options="tabs" aria-label="Состояние объектов" /></template>
+    <template #focus><UiSegmented :model-value="state" @update:model-value="selectState" :options="tabs" aria-label="Состояние объектов" /></template>
     <div class="space-y-4">
       <div class="flex flex-wrap items-end gap-2">
-        <UiField label="Тип объектов"><USelect v-model="kind" :options="allowed" class="max-w-xs" /></UiField>
+        <UiField label="Тип объектов"><USelect :model-value="kind" @update:model-value="selectKind" aria-label="Тип объектов" :options="allowed" class="max-w-xs" /></UiField>
         <UInput v-model="search" type="search" aria-label="Поиск по архиву" placeholder="Поиск по названию" />
         <USelect :model-value="sort?.key ?? 'date'" :options="[{ value: 'date', label: 'По дате' }, { value: 'name', label: 'По названию' }]"
           aria-label="Сортировка архива" @update:model-value="preferences.changeSort" />

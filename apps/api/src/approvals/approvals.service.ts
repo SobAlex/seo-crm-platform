@@ -108,9 +108,9 @@ export class ApprovalsService {
         throw new ForbiddenException('Передать материалы может исполнитель, постановщик или менеджер задачи');
       }
       if (task.archivedAt || task.lifecycleStatus === 'DONE') throw new ConflictException('Задача закрыта для согласования');
-      if (row.readyAt) return present(row);
       const manager = await this.responsibleManager(tx, live.companyId, project.id);
       if (!manager) throw new ConflictException('Назначьте ответственного менеджера в команде проекта');
+      if (row.readyAt) return present(row);
       const saved = await tx.clientApproval.update({ where: { id }, data: { readyAt: new Date(), readyById: live.sub } });
       await this.log(tx, live, row, 'approval.ready', 'Материалы переданы менеджеру');
       await this.notifications.record(tx, [{ companyId: live.companyId, userId: manager.userId, actorId: live.sub,
@@ -232,10 +232,7 @@ export class ApprovalsService {
   }
 
   private async isManager(db: Prisma.TransactionClient, actor: AuthPayload, projectId: string) {
-    return Boolean(await db.projectMember.findFirst({ where: { projectId, companyId: actor.companyId, userId: actor.sub,
-      projectRole: 'PM', membership: { role: { in: ['owner', 'mgr_head', 'account_manager'] }, isActive: true, blockedAt: null } },
-      select: { id: true },
-    }));
+    return (await this.responsibleManager(db, actor.companyId, projectId))?.userId === actor.sub;
   }
 
   private async assertManager(db: Prisma.TransactionClient, actor: AuthPayload, projectId: string) {

@@ -3,7 +3,7 @@ import { registryBinding, useRegistryContext, useRegistryPreferences, useRegistr
 // clients.html → Сетка 1 (Registry): фокус «Сотрудничество», поиск, реестр клиентов с брифом и проектами.
 import type { BriefSent, ClientBriefSummary, DirectoryClient } from '~/types/clients'
 
-definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager'] })
+definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist'] })
 useHead({ title: 'Клиенты — SEO Control' })
 
 const { can } = useRole()

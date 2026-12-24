@@ -1,7 +1,9 @@
 export default defineEventHandler(async (event) => {
-  const issued = await upstream<IssuedSession>('/api/auth/login', {
+  const started = performance.now()
+  const issued = await upstream<IssuedSession & { workspaces: { href: string }[] }>('/api/auth/login', {
     method: 'POST', headers: bffHeaders(event), body: await readBody(event)
   })
   writeSessionCookie(event, issued)
-  return { ok: true }
+  setResponseHeader(event, 'Server-Timing', `auth;dur=${Math.round(performance.now() - started)}`)
+  return { ok: true, workspaces: issued.workspaces }
 })

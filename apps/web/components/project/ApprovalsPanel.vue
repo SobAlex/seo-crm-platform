@@ -30,8 +30,9 @@ const manager = ref<string | null>(null)
 const recipient = ref<{ id: string; name: string } | null>(null)
 const decision = ref<{ row: Approval; status: 'APPROVED' | 'REJECTED'; comment: string } | null>(null)
 const superseded = computed(() => new Set(rows.value.map(row => row.priorApprovalId).filter(Boolean)))
-const stateLabel = (row: Approval) => row.status === 'DRAFT' && row.readyAt ? 'На рассмотрении менеджера'
+const stateLabel = (row: Approval) => row.status === 'DRAFT' && row.readyAt ? (taskIdWithoutManager.value ? 'Нужен ответственный менеджер' : 'На рассмотрении менеджера')
   : row.status === 'REJECTED' && row.decisionSource === 'manager' ? 'На уточнении' : statuses[row.status]
+const taskIdWithoutManager = computed(() => Boolean(props.taskId && !manager.value))
 const pending = ref(false)
 const form = ref<{ id?: string; priorApprovalId?: string; taskId?: string; requestId: string; title: string; description: string; until: string; files: File[] } | null>(null)
 const statuses = { DRAFT: 'Черновик', PENDING: 'Ожидает ответа', REVOKED: 'Отозвано', APPROVED: 'Принято', REJECTED: 'Отклонено' }

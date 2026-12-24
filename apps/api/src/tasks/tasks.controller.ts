@@ -87,6 +87,7 @@ export class TasksController {
   }
 
   @Patch(':id/status')
+  @AllowExternalRoles('contractor')
   patchStatus(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Body() dto: ChangeStatusDto) {
     return this.tasks.changeStatus(req.user, id, dto);
   }

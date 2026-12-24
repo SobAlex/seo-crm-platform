@@ -69,13 +69,13 @@ interface ApiPlan { id: string; type: string; name: string; desc: string; month:
 function asRole(role: string): 'seo' | 'pm' | 'contractor' {
   return role === 'pm' || role === 'contractor' ? role : 'seo'
 }
-function mapRoadmap(row: ApiRoadmap, index: number): Roadmap {
+function mapRoadmap(row: ApiRoadmap): Roadmap {
   return {
     id: row.id,
     type: row.type,
     name: row.name,
     desc: '',
-    open: index === 0,
+    open: false,
     directions: row.directions.map(direction => ({
       id: direction.id,
       name: direction.name,
@@ -97,14 +97,14 @@ function mapPlanRow(typeId: string, row: ApiPlanRow): PlanRow {
     hours: row.hours
   }
 }
-function mapPlan(row: ApiPlan, index: number): MonthPlan {
+function mapPlan(row: ApiPlan): MonthPlan {
   return {
     id: row.id,
     type: row.type,
     name: row.name,
     month: row.month,
     desc: row.desc,
-    open: index === 0,
+    open: false,
     actions: true,
     quickAdd: true,
     rows: row.rows.map(item => mapPlanRow(row.type, item))
@@ -113,8 +113,6 @@ function mapPlan(row: ApiPlan, index: number): MonthPlan {
 
 async function refreshLibrary() {
   libraryError.value = ''
-  const openMapIds = new Set(roadmaps.value.filter(r => r.open).map(r => r.id))
-  const openPlanIds = new Set(plans.value.filter(p => p.open).map(p => p.id))
   try {
     const [typeRows, mapRows, planRows, wfRows] = await Promise.all([
       crmFetch<ApiType[]>('/api/templates/types', { credentials: 'include' }),
@@ -123,14 +121,8 @@ async function refreshLibrary() {
       crmFetch<ApiWorkflow[]>('/api/templates/workflows', { credentials: 'include' })
     ])
     types.value = typeRows.map(row => ({ id: row.id, name: row.name, color: row.color, desc: row.description }))
-    roadmaps.value = mapRows.map((row, idx) => ({
-      ...mapRoadmap(row, idx),
-      open: openMapIds.size ? openMapIds.has(row.id) : idx === 0
-    }))
-    plans.value = planRows.map((row, idx) => ({
-      ...mapPlan(row, idx),
-      open: openPlanIds.size ? openPlanIds.has(row.id) : idx === 0
-    }))
+    roadmaps.value = mapRows.map(mapRoadmap)
+    plans.value = planRows.map(mapPlan)
     workflowRows.value = wfRows
     if (!types.value.some(type => type.id === monthType.value)) monthType.value = types.value[0]?.id ?? ''
   } catch (error) {
@@ -203,7 +195,7 @@ const target = ref<{
 async function duplicateRoadmap(rm: Roadmap) {
   try {
     const copy = await crmFetch<ApiRoadmap>(`/api/templates/roadmaps/${rm.id}/duplicate`, { method: 'POST', credentials: 'include' })
-    const mapped = { ...mapRoadmap(copy, 0), open: true, ring: true }
+    const mapped = { ...mapRoadmap(copy), open: true, ring: true }
     roadmaps.value.splice(roadmaps.value.indexOf(rm) + 1, 0, mapped)
     notify(`Создана копия: ${mapped.name}`, 'success')
   } catch (error) {
@@ -455,7 +447,7 @@ async function duplicatePlan(p: MonthPlan) {
       method: 'POST',
       credentials: 'include'
     })
-    const mapped = { ...mapPlan(copy, 0), open: true, ring: true }
+    const mapped = { ...mapPlan(copy), open: true, ring: true }
     plans.value.splice(plans.value.indexOf(p) + 1, 0, mapped)
     notify(`Создана копия: ${mapped.name}`, 'success')
   } catch (error) {
@@ -509,7 +501,7 @@ async function onPlanCreated(d: PlanDraft) {
         }))
       }
     })
-    plans.value.unshift({ ...mapPlan(saved, 0), open: true, ring: true })
+    plans.value.unshift({ ...mapPlan(saved), open: true, ring: true })
     monthType.value = d.type
   } catch (error) {
     notify(apiErrorMessage(error), 'error')

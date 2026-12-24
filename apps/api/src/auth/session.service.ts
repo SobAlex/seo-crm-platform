@@ -72,8 +72,8 @@ export class SessionService {
     return row;
   }
 
-  async workspaces(userId: string) {
-    const rows = await this.prisma.companyMember.findMany({
+  async workspaces(userId: string, db: Prisma.TransactionClient = this.prisma) {
+    const rows = await db.companyMember.findMany({
       where: { userId, isActive: true, blockedAt: null, company: { archivedAt: null, workspaceSlug: { isNot: null } } },
       select: { role: true, company: { select: companyFields } },
       orderBy: [{ company: { name: 'asc' } }, { companyId: 'asc' }],

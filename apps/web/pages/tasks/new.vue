@@ -125,7 +125,12 @@ async function loadFormOptions() {
     projects.value = projectRows.map(row => ({ value: row.id, label: row.name }))
     members.value = people.filter(row => row.role !== 'client').map(row => ({ value: row.id, label: row.name, role: row.role }))
     workflows.value = wfRows
-    form.project = (qProject && projects.value.some(p => p.value === qProject)) ? qProject : (projects.value[0]?.value ?? '')
+    if (qProject && !projects.value.some(project => project.value === qProject)) {
+      form.project = ''
+      loadError.value = 'Проект недоступен для создания задачи.'
+      return
+    }
+    form.project = qProject || projects.value[0]?.value || ''
   } catch (error) {
     loadError.value = apiErrorMessage(error)
   } finally { initializing.value = false }
@@ -204,7 +209,8 @@ async function submit() {
           <h3 class="text-sm font-semibold tracking-tight mb-5">Основное</h3>
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4 lg:gap-5">
             <UiField label="Проект" for="new-task-project" class="md:col-span-2">
-              <USelect id="new-task-project" v-model="form.project" :options="projects" :disabled="initializing" placeholder="Выберите проект" />
+              <p v-if="qProject" id="new-task-project" class="rounded-xl bg-zinc-50 px-3 py-2 text-sm text-zinc-700">{{ projects.find(project => project.value === form.project)?.label || '—' }}</p>
+              <USelect v-else id="new-task-project" v-model="form.project" :options="projects" :disabled="initializing" placeholder="Выберите проект" />
             </UiField>
 
             <UiField label="Направление (бизнес-процесс)" opt="опционально" class="md:col-span-2">

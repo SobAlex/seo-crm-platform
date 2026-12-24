@@ -391,6 +391,8 @@ export class ProjectsService {
     const plannedHoursTotal = project.tasks.reduce((sum, t) => sum + Number(t.plannedHours), 0);
 
     return {
+      canEditSettings: !project.archivedAt && project.status !== ProjectStatus.ARCHIVED &&
+        can(role, 'project.settings.update', { isMember: project.members.some(member => member.userId === actor.sub && member.projectRole !== 'GUEST') }),
       id: project.id,
       slug: projectSlug(project.id),
       name: project.name,
@@ -633,7 +635,8 @@ export class ProjectsService {
     const updated = await this.prisma.$transaction(async (tx) => {
       await lockCompany(tx, actor.companyId);
       const actingMember = await currentActor(tx, actor);
-      const current = await this.ownedProject(actingMember, id, 'project.update', tx);
+      await this.ownedProject(actingMember, id, 'project.update', tx);
+      const current = await this.ownedProject(actingMember, id, 'project.settings.update', tx);
       const changesBudget = dto.budgetMonthly !== undefined && dto.budgetMonthly !== money(current.monthlyBudget);
       const changesRate = dto.ratePerHour !== undefined && dto.ratePerHour !== money(current.hourlyRate);
       if (changesBudget || changesRate) {
