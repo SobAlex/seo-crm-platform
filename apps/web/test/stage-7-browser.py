@@ -394,10 +394,10 @@ def main():
         month = form.get_by_text(re.compile(r"^\d{4}-\d{2}$")).inner_text()
         for label in ("Пункт дорожной карты", "Родительская задача", "Роль"):
             expect(form.get_by_text(label, exact=True)).to_have_count(0)
-        form.get_by_text("Выберите сотрудников", exact=True).first.click()
-        owner.get_by_role("option", name="Тест Этапа", exact=True).first.click()
+        form.locator("button").filter(has_text="Выберите сотрудников").first.click()
+        owner.get_by_role("listbox").get_by_role("option", name="Тест Этапа", exact=True).first.click()
         owner.keyboard.press("Escape")
-        expect(form.get_by_text("Тест Этапа", exact=True).first).to_be_visible()
+        expect(form.locator("button").filter(has_text="Тест Этапа")).to_be_visible()
         screenshot(owner, "12-free-task-from-month")
         form.get_by_placeholder("Кратко и по делу").fill("Задача с мобильной ширины")
         with owner.expect_response(lambda response: response.url == workspace + "/api/tasks" and response.request.method == "POST") as created:
