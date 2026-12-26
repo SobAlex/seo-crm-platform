@@ -10,6 +10,7 @@ const props = withDefaults(defineProps<{
   highlighted?: boolean
   canRemove?: boolean
   chatSide?: 'left' | 'right'
+  discussion?: boolean
 }>(), {
   canReport: false,
   highlighted: false
@@ -70,7 +71,7 @@ async function copyCommentLink() {
     :id="c.id ? `comment-${c.id}` : undefined"
     :data-msg="c.id"
     class="relative transition-all duration-500"
-    :class="[chatSide ? ['w-fit max-w-[92%] sm:max-w-[85%] rounded-2xl px-3 py-2 ring-1 ring-inset ring-black/5 break-words', chatSide === 'right' ? 'ml-auto bg-blue-50' : 'mr-auto bg-zinc-50'] : 'p-4 lg:p-5', highlighted
+    :class="[chatSide ? ['w-fit max-w-[92%] sm:max-w-[85%] rounded-2xl px-3 py-2 ring-1 ring-inset ring-black/5 break-words', chatSide === 'right' ? 'ml-auto bg-blue-50' : 'mr-auto bg-zinc-50'] : discussion ? 'rounded-xl border border-zinc-100 bg-zinc-50/40 p-3 lg:px-4' : 'p-4 lg:p-5', highlighted
       ? 'ring-2 ring-inset ring-blue-500/50 bg-blue-50/60 border-l-2 border-blue-500'
       : c.report
         ? 'border-l-2 border-emerald-500 bg-emerald-50/40'

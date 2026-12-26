@@ -22,7 +22,7 @@ const BADGE: Record<TypeColor, string> = {
 const emit = defineEmits<{
   duplicate: []
   edit: []
-  remove: []
+  changed: []
   editDirection: [dir: RoadmapDirection]
   removeDirection: [dirId: string]
   duplicateDirection: [dirId: string]
@@ -39,9 +39,6 @@ const { confirm } = useConfirm()
 
 const works = computed(() => props.roadmap.directions.reduce((n, d) => n + d.works.length, 0))
 
-async function remove() {
-  if (await confirm(CONFIRM_TEMPLATE)) emit('remove')
-}
 async function removeDirection(d: RoadmapDirection) {
   if (await confirm(CONFIRM_TEMPLATE)) emit('removeDirection', d.id)
 }
@@ -71,7 +68,7 @@ async function removeWork(d: RoadmapDirection, workId: string) {
         <TemplatesAct :allowed="can('templates.manage')" :tip="TIP_MANAGE" class="text-zinc-500 hover:text-zinc-900 transition" @click="emit('duplicate')">Дублировать</TemplatesAct>
         <TemplatesAct :allowed="can('templates.manage')" :tip="TIP_MANAGE" class="text-zinc-500 hover:text-zinc-900 transition" @click="emit('edit')">Редактировать</TemplatesAct>
         <span class="text-zinc-300">·</span>
-        <TemplatesAct :allowed="can('templates.manage')" :tip="TIP_DELETE" class="text-zinc-500 hover:text-red-600 transition" @click="remove">Удалить</TemplatesAct>
+        <SharedLifecycleActions v-if="can('templates.manage')" kind="roadmap-template" :record-id="roadmap.id" archive @changed="emit('changed')" />
       </div>
     </div>
 

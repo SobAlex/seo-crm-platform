@@ -87,16 +87,6 @@ async function duplicateBrief() {
   }
 }
 
-async function archiveBrief() {
-  if (!templateId.value || !await confirm({ title: 'Архивировать шаблон?', ok: 'Архивировать' })) return
-  try {
-    await crmFetch('/api/templates/briefs/' + templateId.value, { method: 'DELETE' })
-    await loadBrief()
-    notify('Шаблон архивирован', 'success')
-  } catch (error) {
-    notify(apiErrorMessage(error), 'error')
-  }
-}
 
 function needsOptions(type: FieldType) {
   return type !== 'TEXT'
@@ -191,7 +181,7 @@ async function saveBrief() {
       <UiField label="Название"><UInput v-model="templateTitle" :disabled="!can('brief.manage')" /></UiField>
       <template v-if="templateId && can('brief.manage')">
         <UButton color="white" :disabled="saving" @click="duplicateBrief">Дублировать</UButton>
-        <UButton color="white" :disabled="saving" @click="archiveBrief">В архив</UButton>
+        <SharedLifecycleActions kind="brief-template" :record-id="templateId" archive @changed="loadBrief()" />
       </template>
     </div>
     <p v-if="loading" class="px-4 py-8 rounded-2xl bg-white shadow-card text-sm text-zinc-500">Загрузка шаблона брифа…</p>

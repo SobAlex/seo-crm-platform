@@ -121,7 +121,7 @@ async function act(row: Approval, action: 'ready' | 'send' | 'revoke') {
   }
 }
 async function saveDecision() {
-  if (!decision.value || pending.value) return
+  if (!decision.value?.comment.trim() || pending.value) return
   pending.value = true
   try {
     const { row, status, comment } = decision.value
@@ -202,9 +202,9 @@ async function saveDecision() {
     </article>
     <UiRegistryPager v-if="!taskId" v-model:page="page" v-model:size="pageSize" :count="paged.length" :total="filtered.length" :start="start" :pages="pages" />
     <UiSheet :model-value="Boolean(decision)" :title="decision?.status === 'REJECTED' ? 'Вернуть материалы на уточнение' : 'Согласовать материалы'"
-      :pending="pending" manual @submit="saveDecision" @update:model-value="value => { if (!value) decision = null }">
-      <UiField v-if="decision" :label="decision.status === 'REJECTED' ? 'Причина возврата' : 'Комментарий менеджера'" :req="decision.status === 'REJECTED'">
-        <UTextarea v-model="decision.comment" :required="decision.status === 'REJECTED'" maxlength="4000" />
+      :pending="pending" :submit-allowed="Boolean(decision?.comment.trim()) && !pending" manual @submit="saveDecision" @update:model-value="value => { if (!value) decision = null }">
+      <UiField v-if="decision" :label="decision.status === 'REJECTED' ? 'Причина возврата' : 'Комментарий менеджера'" req>
+        <UTextarea v-model="decision.comment" required maxlength="4000" />
       </UiField>
     </UiSheet>
   </section>

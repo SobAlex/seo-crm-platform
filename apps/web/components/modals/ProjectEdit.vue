@@ -36,8 +36,7 @@ const curIdx = (now.getFullYear() - 2025) * 12 + now.getMonth()
 const defaultStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
 const STATUS_OPTIONS = [
   { value: 'ACTIVE', label: 'Активен' },
-  { value: 'ON_HOLD', label: 'На паузе' },
-  { value: 'ARCHIVED', label: 'В архиве' }
+  { value: 'ON_HOLD', label: 'На паузе' }
 ]
 
 const form = ref({

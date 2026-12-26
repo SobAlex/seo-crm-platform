@@ -2,6 +2,7 @@ import { TaskLifecycleStatus } from '@prisma/client';
 import { Type } from 'class-transformer';
 import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsISO8601, IsNumber, IsOptional, IsString, IsUUID, Matches, Max, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
 import { AttachmentDto } from '../files/attachments';
+import { ExpenseInputDto } from '../projects/budget/dto';
 
 const LIFECYCLE_STATUSES = Object.values(TaskLifecycleStatus);
 const TASK_COMMANDS = ['start', 'resume', 'submit', 'complete', 'accept', 'rework'] as const;
@@ -59,6 +60,10 @@ export class CreateTaskDto {
   @IsString()
   @MinLength(1, { message: 'Выберите проект' })
   projectId!: string;
+
+  @IsOptional()
+  @IsString()
+  reporterId?: string;
 
   @IsOptional()
   @IsString()
@@ -269,6 +274,32 @@ export class DuplicateTaskDto {
   requestId?: string;
 }
 
+export class TimeInputDto {
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(999999.99)
+  hours!: number;
+
+  @IsOptional()
+  @IsISO8601({ strict: true })
+  loggedAt?: string;
+
+  @IsOptional()
+  @IsString()
+  comment?: string;
+}
+
+export class TaskTimeDto extends TimeInputDto {
+  @IsOptional()
+  @IsString()
+  commentId?: string;
+
+  @IsOptional()
+  @IsUUID('4')
+  requestId?: string;
+}
+
 export class CreateCommentDto {
   @IsOptional()
   @IsString()
@@ -295,6 +326,20 @@ export class CreateCommentDto {
 
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(20)
+  @ValidateNested({ each: true })
+  @Type(() => TimeInputDto)
+  timeEntries?: TimeInputDto[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @ValidateNested({ each: true })
+  @Type(() => ExpenseInputDto)
+  expenses?: ExpenseInputDto[];
+
+  @IsOptional()
+  @IsArray()
   @ValidateNested({ each: true })
   @Type(() => AttachmentDto)
   attachments?: AttachmentDto[];
@@ -317,30 +362,6 @@ export class UpdateTaskCommentDto {
   @ValidateNested({ each: true })
   @Type(() => AttachmentDto)
   attachments!: AttachmentDto[];
-}
-
-export class TaskTimeDto {
-  @IsOptional()
-  @IsString()
-  commentId?: string;
-
-  @Type(() => Number)
-  @IsNumber({ maxDecimalPlaces: 2 })
-  @Min(0)
-  @Max(999999.99)
-  hours!: number;
-
-  @IsOptional()
-  @IsISO8601({ strict: true })
-  loggedAt?: string;
-
-  @IsOptional()
-  @IsString()
-  comment?: string;
-
-  @IsOptional()
-  @IsUUID('4')
-  requestId?: string;
 }
 
 export class CorrectTaskTimeDto {

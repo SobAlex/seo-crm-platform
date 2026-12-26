@@ -161,12 +161,12 @@ export class ApprovalsService {
       if (!row.taskId || row.status !== 'DRAFT' || !row.readyAt) throw new ConflictException('Материалы не ожидают решения менеджера');
       const task = await this.visibleTask(tx, live, project.id, row.taskId);
       if (task.archivedAt || task.lifecycleStatus === 'DONE') throw new ConflictException('Задача закрыта для согласования');
-      if (dto.status === 'REJECTED' && !comment) throw new BadRequestException('Опишите, что уточнить в материалах');
+      if (!comment) throw new BadRequestException('Укажите пояснение к решению менеджера');
       const saved = await tx.clientApproval.update({ where: { id }, data: {
         status: dto.status, respondedAt: new Date(), respondedById: live.sub, clientComment: comment,
       } });
       const title = dto.status === 'APPROVED' ? 'Менеджер согласовал материалы' : 'Менеджер вернул материалы на уточнение';
-      await this.log(tx, live, row, 'approval.manager.decided', title, { status: dto.status });
+      await this.log(tx, live, row, 'approval.manager.decided', title, { status: dto.status, comment });
       await this.notifyDecision(tx, live, row, task, title);
       return present(saved);
     });
@@ -182,7 +182,7 @@ export class ApprovalsService {
         throw new ConflictException('Отозвать можно действующее согласование');
       }
       const saved = await tx.clientApproval.update({ where: { id }, data: { status: 'REVOKED', revokedAt: new Date() } });
-      if (row.sentAt) await this.resumeLegacyTask(tx, row, live.sub, 'Согласование отозвано');
+      if (row.sentAt) await this.resumeLegacyTask(tx, row, live, 'Согласование отозвано');
       await this.log(tx, live, row, 'approval.revoked', 'Согласование отозвано');
       return present(saved);
     });
@@ -209,7 +209,7 @@ export class ApprovalsService {
       const updated = await tx.clientApproval.update({ where: { id }, data: { status: dto.status, respondedAt: new Date(),
         respondedById: live.sub, clientComment: comment } });
       const task = row.taskId ? await tx.task.findUnique({ where: { id: row.taskId }, select: { reporterId: true, assigneeId: true } }) : null;
-      await this.resumeLegacyTask(tx, row, live.sub, 'Получен ответ клиента');
+      await this.resumeLegacyTask(tx, row, live, 'Получен ответ клиента');
       await this.log(tx, live, row, 'approval.responded', 'Клиент ответил на согласование', { status: dto.status });
       await this.notifyDecision(tx, live, row, task, dto.status === 'APPROVED' ? 'Клиент принял материалы' : 'Клиент отклонил материалы');
       return present(updated);
@@ -240,13 +240,21 @@ export class ApprovalsService {
     if (!await this.isManager(db, actor, projectId)) throw new ForbiddenException('Отправляет назначенный менеджер проекта');
   }
 
-  private async resumeLegacyTask(tx: Prisma.TransactionClient, row: ClientApproval, actorId: string, reason: string) {
+  private async resumeLegacyTask(tx: Prisma.TransactionClient, row: ClientApproval, actor: AuthPayload, reason: string) {
     const taskId = row.taskId;
     if (!taskId || await tx.clientApproval.findFirst({ where: { taskId, status: 'PENDING', sentAt: { not: null } }, select: { id: true } })) return;
     const before: TaskLifecycleStatus = 'WAITING_CLIENT';
     const after: TaskLifecycleStatus = 'ON_REVIEW';
     const changed = await tx.task.updateMany({ where: { id: taskId, lifecycleStatus: before, trashedAt: null, archivedAt: null }, data: { lifecycleStatus: after } });
-    if (changed.count) await tx.taskStatusHistory.create({ data: { taskId, changedById: actorId, oldStatus: before, newStatus: after, reason } });
+    if (!changed.count) return;
+    const history = await tx.taskStatusHistory.create({
+      data: { taskId, changedById: actor.sub, oldStatus: before, newStatus: after, reason }, select: { id: true },
+    });
+    const task = await tx.task.findUniqueOrThrow({
+      where: { id: taskId },
+      select: { id: true, title: true, reporterId: true, assigneeId: true, assignees: { select: { userId: true } } },
+    });
+    await this.notifications.recordTaskStatus(tx, actor, task, before, after, history.id);
   }
 
   private async visibleTask(db: Prisma.TransactionClient, actor: AuthPayload, projectId: string, id: string) {

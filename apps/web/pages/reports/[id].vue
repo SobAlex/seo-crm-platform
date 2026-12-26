@@ -258,7 +258,7 @@ const TIP_COMPOSE = 'Составлять отчёты может сотрудн
         <h1 :title="report?.title || `Отчёт за ${monthLower}`" class="text-base font-semibold tracking-tight text-ink leading-none truncate max-w-[200px]">{{ report?.title || `Отчёт за ${monthLower}` }}</h1>
       </template>
       <template #actions>
-        <SharedLifecycleActions v-if="report && can('report.review')" kind="report" :record-id="report.id" :trash="report.status === 'DRAFT'" @changed="navigateTo('/reports')" />
+        <SharedLifecycleActions v-if="report && can('report.review')" kind="report" :record-id="report.id" @changed="navigateTo('/reports')" />
         <AccessGate :allowed="editing" :tip="TIP_COMPOSE">
           <UButton color="white" :loading="saving" :disabled="!editing || saving" :data-deny-tip="TIP_COMPOSE" class="rounded-full border-zinc-200 shadow-none" @click="saveReport">Сохранить</UButton>
         </AccessGate>

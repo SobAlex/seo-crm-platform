@@ -1,4 +1,6 @@
 <script lang="ts">
+export interface DraftTime { hours: number; loggedAt?: string; comment: string }
+
 export interface TimeEntry {
   id: string
   userId: string | null
@@ -15,11 +17,11 @@ export interface TimeEntry {
 
 <script setup lang="ts">
 const props = defineProps<{ taskId: string }>()
-const emit = defineEmits<{ changed: [] }>()
+const emit = defineEmits<{ changed: []; draft: [index: number, entry: DraftTime] }>()
 const url = computed(() => '/api/tasks/' + encodeURIComponent(props.taskId) + '/time')
 const pending = ref(false)
 const notify = useNotify()
-const draft = ref<{ id?: string; hours: string; date: string; originalDate?: string; comment: string; reason: string; requestId?: string; commentId?: string; voided?: boolean } | null>(null)
+const draft = ref<{ id?: string; hours: string; date: string; originalDate?: string; comment: string; reason: string; requestId?: string; commentId?: string; voided?: boolean; draftIndex?: number } | null>(null)
 
 function open(entry?: TimeEntry, voided = false, commentId?: string) {
   draft.value = {
@@ -29,14 +31,30 @@ function open(entry?: TimeEntry, voided = false, commentId?: string) {
   }
 }
 
-defineExpose({ open })
+function openDraft(index: number, entry?: DraftTime) {
+  open()
+  if (!draft.value) return
+  draft.value.draftIndex = index
+  if (entry) {
+    draft.value.hours = String(entry.hours)
+    draft.value.date = entry.loggedAt ?? draft.value.date
+    draft.value.comment = entry.comment
+  }
+}
+
+defineExpose({ open, openDraft })
 
 async function save() {
   if (!draft.value || pending.value) return
   pending.value = true
   try {
-    const { id, hours, date, originalDate, comment, reason, requestId, commentId, voided } = draft.value
+    const { id, hours, date, originalDate, comment, reason, requestId, commentId, voided, draftIndex } = draft.value
     const body = { hours: voided ? 0 : Number(hours), loggedAt: date === originalDate ? undefined : date, comment }
+    if (draftIndex !== undefined) {
+      emit('draft', draftIndex, body)
+      draft.value = null
+      return
+    }
     await crmFetch(id ? `${url.value}/${encodeURIComponent(id)}` : url.value, {
       method: id ? 'PATCH' : 'POST', body: id ? { ...body, reason } : { ...body, requestId, commentId }
     })
@@ -51,7 +69,7 @@ async function save() {
 </script>
 
 <template>
-  <UiSheet :model-value="Boolean(draft)" :title="draft?.voided ? 'Аннулировать время' : draft?.id ? 'Изменить запись времени' : draft?.commentId ? 'Списать время к комментарию' : 'Списать время'"
+  <UiSheet :model-value="Boolean(draft)" :title="draft?.voided ? 'Аннулировать время' : draft?.id ? 'Изменить запись времени' : (draft?.commentId || draft?.draftIndex !== undefined) ? 'Добавить время к комментарию' : 'Списать время'"
     :pending="pending" :submit="draft?.voided ? 'Аннулировать' : 'Сохранить'" manual
     @update:model-value="value => { if (!value) draft = null }" @submit="save">
     <div v-if="draft" class="grid gap-3 sm:grid-cols-2">

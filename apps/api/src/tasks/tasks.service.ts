@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { can, type AccessContext } from '@crm/access';
-import { NotificationType, Prisma, TaskLifecycleStatus, type TaskParticipantRole } from '@prisma/client';
+import { Prisma, TaskLifecycleStatus, type TaskParticipantRole } from '@prisma/client';
 import { AuthPayload } from '../auth/auth.types';
 import { currentActor, lockCompany } from '../auth/membership-policy';
 import { assertCan, assertCanWithContext, scopeFor } from '../access';
@@ -8,6 +8,7 @@ import { bindAttachments, normalizeAttachments } from '../files/attachments';
 import { NotificationsService } from '../notifications/notifications.service';
 import { projectWhere, reportWhere, taskAssignmentWhere, taskViewWhere } from '../object-access';
 import { PrismaService } from '../prisma/prisma.service';
+import { BudgetService } from '../projects/budget/budget.service';
 import { resolveProjectId } from '../projects/slugs';
 import { metricMonth } from '../analytics/metrics';
 import { ChangeStatusDto, CorrectTaskTimeDto, CreateCommentDto, CreateTaskDto, ReworkTaskDto, type TaskCommand, TaskTimeDto, UpdateTaskCommentDto, UpdateTaskDto, UpdateTaskParticipantsDto } from './dto';
@@ -22,6 +23,7 @@ export class TasksService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly notifications: NotificationsService,
+    private readonly budgets: BudgetService,
   ) {}
 
   async changeStatus(actor: AuthPayload, taskId: string, dto: ChangeStatusDto) {
@@ -49,13 +51,7 @@ export class TasksService {
         // Older tasks may only have the original review text on the task itself.
         reason: task.reviewComment,
       }, select: { id: true } });
-      const recipient = status === 'ON_REVIEW' ? task.reporterId : status === 'REWORK' ? task.assigneeId : null;
-      if (recipient) await this.notifications.record(tx, [{
-        companyId: live.companyId, userId: recipient, actorId: live.sub, objectId: id,
-        type: status === 'ON_REVIEW' ? 'TASK_SUBMITTED' : 'TASK_REWORK', eventKey: 'task:status:' + history.id,
-        title: status === 'ON_REVIEW' ? 'Задача на проверке' : 'Задача на доработке',
-        message: task.title, link: '/tasks/' + id,
-      }]);
+      await this.notifications.recordTaskStatus(tx, live, task, from, status, history.id);
       return this.present(updated);
     });
   }
@@ -79,17 +75,17 @@ export class TasksService {
     reason?: string,
     rework?: ReworkTaskDto,
   ) {
-    const result = await this.mutate(actor, id, async (tx, currentActor, task) => {
+    const saved = await this.mutate(actor, id, async (tx, currentActor, task) => {
       if (rework?.requestId) {
         const existing = await tx.taskComment.findUnique({
           where: { taskId_authorId_requestId: { taskId: id, authorId: currentActor.sub, requestId: rework.requestId } },
-          select: { rework: { select: { id: true } } },
+          select: { rework: { select: { id: true, reason: true } } },
         });
-        if (existing?.rework) return { task, notice: null };
+        if (existing?.rework) return task;
         if (existing) throw new ConflictException('Запрос уже использован');
       }
       const from = task.lifecycleStatus;
-      if (command === from) return { task, notice: null };
+      if (command === from) return task;
       const action =
         command === 'IN_PROGRESS' ? (from === 'ON_REVIEW' ? 'rework' : 'start')
           : command === 'ON_REVIEW' ? 'submit' : command === 'DONE' ? (from === 'IN_PROGRESS' ? 'complete' : 'accept')
@@ -98,7 +94,7 @@ export class TasksService {
       const hasNote = Boolean(note?.replace(/<[^>]*>|&(?:nbsp|#160);/gi, '').trim());
       const ctx = this.contextFor(currentActor, task);
       let next: TaskLifecycleStatus;
-      let notice: { recipient: string | null; type: NotificationType; title: string; message: string } | null = null;
+
 
       if (action === 'start' || action === 'resume' || action === 'submit') {
         assertCanWithContext(currentActor, 'task.update', ctx);
@@ -111,10 +107,6 @@ export class TasksService {
           next = 'IN_PROGRESS';
         } else if (action === 'submit' && from === 'IN_PROGRESS') {
           next = 'ON_REVIEW';
-          notice = {
-            recipient: task.reporterId, type: 'TASK_SUBMITTED', title: 'Задача на проверке',
-            message: 'Задача «' + task.title + '» сдана на проверку.',
-          };
         } else {
           throw new ConflictException('Переход недоступен из текущего статуса задачи');
         }
@@ -131,14 +123,6 @@ export class TasksService {
         if (from !== 'ON_REVIEW') throw new ConflictException('Задача должна быть на проверке');
         if (action === 'rework' && !hasNote) throw new BadRequestException('Опишите, что исправить');
         next = action === 'accept' ? 'DONE' : 'IN_PROGRESS';
-        notice = {
-          recipient: task.assigneeId,
-          type: action === 'accept' ? 'TASK_DONE' : 'TASK_REWORK',
-          title: action === 'accept' ? 'Задача принята' : 'Задача возвращена',
-          message: action === 'accept'
-            ? 'Задача «' + task.title + '» принята и завершена.'
-            : 'Задача «' + task.title + '» возвращена на доработку.',
-        };
       } else {
         throw new BadRequestException('Выберите допустимую команду перехода');
       }
@@ -158,32 +142,19 @@ export class TasksService {
         where: { id },
         data: { lifecycleStatus: next, reviewComment: action === 'rework' ? note : null },
       });
-      await this.recordStatusHistory(tx, id, currentActor.sub, from, next, note, comment?.id);
+      const previous = from === 'IN_PROGRESS' && task.reviewComment ? 'REWORK' : from;
+      const effective = comment ? 'REWORK' : next;
+      const history = await this.recordStatusHistory(tx, id, currentActor.sub, from, next, note, comment?.id);
+      if (previous !== effective) await this.notifications.recordTaskStatus(tx, currentActor, task, previous, effective, history.id, comment?.id);
       if (comment) {
         await tx.activityLog.create({ data: {
           companyId: currentActor.companyId, projectId: task.projectId, taskId: id, actorId: currentActor.sub,
           action: 'task.rework', entity: 'TaskComment', entityId: comment.id, summary: 'Задача возвращена на доработку',
         } });
-        if (notice?.recipient) {
-          const { recipient, ...event } = notice;
-          await this.notifications.record(tx, [{ ...event, companyId: currentActor.companyId, userId: recipient,
-            actorId: currentActor.sub, objectId: id, eventKey: 'task:rework:' + comment.id,
-            link: '/tasks/' + id + '#comment-' + comment.id,
-          }]);
-        }
-        return { task: updated, notice: null };
       }
-      return { task: updated, notice };
+      return updated;
     });
-
-    if (result.notice?.recipient && result.notice.recipient !== actor.sub) {
-      const { recipient, ...notice } = result.notice;
-      await this.notifications.createNotification({
-        ...notice, companyId: actor.companyId, userId: recipient, actorId: actor.sub, objectId: id,
-        eventKey: `transition:${id}:${result.task.updatedAt.toISOString()}:${notice.type}`, link: '/tasks/' + id,
-      });
-    }
-    return this.present(result.task);
+    return this.present(saved);
   }
 
   async assigned(actor: AuthPayload) {
@@ -214,7 +185,7 @@ export class TasksService {
           where: { isInternal: false, OR: [{ removedAt: null }, { rework: { isNot: null } }] },
           orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
           select: { id: true, text: true, attachments: true, createdAt: true, authorId: true, requestId: true,
-            removedAt: true, rework: { select: { id: true } },
+            removedAt: true, rework: { select: { id: true, reason: true } },
             author: { select: { firstName: true, lastName: true } } },
         },
         timeLogs: {
@@ -240,12 +211,12 @@ export class TasksService {
       },
       comments: comments.map(({ author, attachments, removedAt, rework, authorId, requestId, ...comment }) => ({
         ...comment,
-        text: removedAt ? 'Комментарий удалён' : comment.text,
+        text: rework?.reason ?? (removedAt && !rework ? 'Комментарий удалён' : comment.text),
         remark: Boolean(rework),
         removed: Boolean(removedAt),
         requestId: authorId === actor.sub ? requestId : null,
         author: author ? [author.firstName, author.lastName].join(' ').trim() : 'Участник',
-        attachments: removedAt ? [] : normalizeAttachments(attachments),
+        attachments: removedAt && !rework ? [] : normalizeAttachments(attachments),
       })),
       timeLogs: task.timeLogs.map((entry) => ({ ...entry, hours: Number(entry.hours),
         commentId: entry.commentId && visibleCommentIds.has(entry.commentId) ? entry.commentId : null })),
@@ -418,7 +389,9 @@ export class TasksService {
         },
         assignee: { select: { id: true, firstName: true, lastName: true, email: true } },
         assignees: { select: { userId: true, role: true, user: { select: { firstName: true, lastName: true } } } },
-        category: { select: { id: true, name: true, color: true } },
+        category: { select: { id: true, name: true, color: true, statuses: {
+          where: { archivedAt: null }, orderBy: { sortOrder: 'asc' }, select: { id: true, name: true },
+        } } },
         workflowStatus: { select: { id: true, name: true, sortOrder: true } },
         creator: { select: { id: true, firstName: true, lastName: true } },
         reporterMembership: {
@@ -460,7 +433,7 @@ export class TasksService {
         comments: {
           where: { OR: [{ removedAt: null }, { rework: { isNot: null } }] },
           orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-          include: { author: { select: { firstName: true, lastName: true } }, rework: { select: { id: true } } },
+          include: { author: { select: { firstName: true, lastName: true } }, rework: { select: { id: true, reason: true } } },
         },
         statusHistory: {
           orderBy: { createdAt: 'desc' },
@@ -494,6 +467,7 @@ export class TasksService {
       project: { id: task.project.id, name: task.project.name, siteUrl: task.project.domain },
       categoryId: task.categoryId,
       categoryName: task.category?.name ?? null,
+      workSteps: task.category?.statuses ?? [],
       categoryColor: task.category?.color ?? null,
       workflowStatusId: task.workflowStatusId,
       workflowStatusName: task.workflowStatus?.name ?? null,
@@ -588,15 +562,15 @@ export class TasksService {
         id: comment.id,
         requestId: comment.requestId,
         authorId: comment.authorId,
-        text: comment.removedAt ? 'Комментарий удалён' : comment.text,
+        text: comment.rework?.reason ?? (comment.removedAt && !comment.rework ? 'Комментарий удалён' : comment.text),
         isInReport: !comment.removedAt && comment.isReportNote,
         clientVisible: !comment.removedAt && comment.clientVisible,
         audience: comment.isInternal ? 'internal' : 'participants',
         remark: Boolean(comment.rework),
         removed: Boolean(comment.removedAt),
-        canEdit: !comment.removedAt && mayWork && !task.archivedAt && !task.project.archivedAt && task.project.status !== 'ARCHIVED' &&
+        canEdit: !comment.removedAt && !comment.rework && mayWork && !task.archivedAt && !task.project.archivedAt && task.project.status !== 'ARCHIVED' &&
           comment.authorId === actor.sub && can(actor.role, 'comment.internal.write', ctx),
-        attachments: comment.removedAt ? [] : normalizeAttachments(comment.attachments),
+        attachments: comment.removedAt && !comment.rework ? [] : normalizeAttachments(comment.attachments),
         createdAt: comment.createdAt,
         author: comment.author ? `${comment.author.firstName} ${comment.author.lastName}`.trim() : 'Сотрудник',
       })),
@@ -627,6 +601,11 @@ export class TasksService {
         }
       }
       if (dto.assigneeId) await this.ensureMember(actor.companyId, dto.assigneeId, tx);
+      const reporterId = dto.reporterId || actor.sub;
+      if (reporterId !== actor.sub) {
+        assertCan(liveActor, 'task.assign');
+        await this.assertReporter(tx, liveActor, projectId, reporterId);
+      }
       const links = await this.resolveRoadmapLinks(tx, projectId, dto.roadmapStageId, dto.roadmapItemId);
       const workflow = await this.resolveWorkflow(actor.companyId, dto.categoryId, dto.workflowStatusId, tx);
       const parentTaskId = await this.resolveParentTask(actor.companyId, projectId, dto.parentTaskId ?? dto.parentId, undefined, tx);
@@ -635,7 +614,7 @@ export class TasksService {
         data: {
           projectId,
           creatorId: actor.sub,
-          reporterId: actor.sub,
+          reporterId,
           requestId: dto.requestId,
           assigneeId: dto.assigneeId || null,
           parentTaskId,
@@ -732,7 +711,7 @@ export class TasksService {
       if (changesProcess || changesStep) {
         if (changesProcess) this.assertCanManage(liveActor, current);
         else if (!ctx.isAssignee) throw new ForbiddenException('Этап меняет исполнитель или соисполнитель');
-        workflow = await this.resolveWorkflow(actor.companyId, categoryId, dto.workflowStatusId, tx);
+        workflow = await this.resolveWorkflow(actor.companyId, categoryId, dto.workflowStatusId, tx, !changesProcess);
         await tx.activityLog.create({
           data: {
             companyId: actor.companyId, projectId: current.projectId, taskId: id, actorId: actor.sub,
@@ -795,12 +774,7 @@ export class TasksService {
       this.assertCanManage(liveActor, current);
       const reporterId = dto.reporterId ?? current.reporterId;
       if (reporterId !== current.reporterId) {
-        const member = await this.ensureMember(actor.companyId, reporterId, tx);
-        const candidate = { ...liveActor, sub: reporterId, memberId: member.id, role: member.role };
-        const scope = projectWhere(candidate, 'task.create');
-        if (!await tx.project.findFirst({ where: { ...scope, id: current.projectId }, select: { id: true } })) {
-          throw new ForbiddenException('Новый постановщик должен иметь право создавать задачи проекта');
-        }
+        await this.assertReporter(tx, liveActor, current.projectId, reporterId);
       }
       const assigneeId = dto.assigneeId === undefined ? current.assigneeId : dto.assigneeId;
       const changedAssignee = assigneeId !== current.assigneeId;
@@ -919,6 +893,9 @@ export class TasksService {
     const urls = (dto.attachments ?? []).map((attachment) => attachment.url);
     const text = (dto.text ?? '').trim() || (urls.length ? 'Вложение' : '');
     if (!text) throw new BadRequestException('Напишите сообщение или прикрепите файл');
+    if ((dto.timeEntries?.length || dto.expenses?.length) && !dto.requestId) {
+      throw new BadRequestException('Укажите идентификатор отправки комментария');
+    }
     const { saved, recipients } = await this.mutate(actor, id, async (tx, liveActor, task) => {
       const ctx = this.contextFor(liveActor, task);
       assertCanWithContext(liveActor, 'comment.internal.write', ctx);
@@ -935,7 +912,7 @@ export class TasksService {
         });
         if (existing) return { saved: existing, recipients: [] };
       }
-      if (dto.hours != null) {
+      if (dto.hours != null || dto.timeEntries?.length) {
         this.assertTimeParticipant(liveActor, task);
       }
       const attachments = await bindAttachments(tx, liveActor, 'TASK', id, urls);
@@ -949,28 +926,22 @@ export class TasksService {
       if (dto.hours != null) {
         await tx.taskTimeLog.create({
           data: {
-            taskId: id, userId: actor.sub, enteredById: actor.sub, requestId: dto.requestId,
+            taskId: id, userId: actor.sub, enteredById: actor.sub, requestId: dto.requestId, commentId: saved.id,
             hours: dto.hours, comment: text, loggedAt: new Date(),
           },
         });
       }
-      const participants = [...new Set([task.reporterId, task.assigneeId, ...task.assignees.map((item) => item.userId)])]
-        .filter((id): id is string => id !== null && id !== actor.sub);
-      const recipients = await tx.companyMember.findMany({
-        where: {
-          companyId: actor.companyId, userId: { in: participants }, isActive: true, blockedAt: null,
-          role: { notIn: isInternal ? ['client', 'contractor'] : ['client'] }, user: { blockedAt: null },
-        },
-        select: { id: true, userId: true, role: true },
-      });
-      const eligibleRecipients = [];
-      for (const recipient of recipients) {
-        const recipientContext = { ...liveActor, sub: recipient.userId, memberId: recipient.id, role: recipient.role };
-        if (await tx.task.findFirst({ where: { ...taskViewWhere(recipientContext), id }, select: { id: true } })) {
-          eligibleRecipients.push(recipient);
-        }
+      for (const entry of dto.timeEntries ?? []) {
+        await tx.taskTimeLog.create({ data: {
+          taskId: id, commentId: saved.id, userId: liveActor.sub, enteredById: liveActor.sub, hours: entry.hours,
+          loggedAt: entry.loggedAt ? new Date(entry.loggedAt) : new Date(), comment: entry.comment?.trim() || null,
+        } });
       }
-      return { saved, recipients: eligibleRecipients };
+      if (dto.expenses?.length) {
+        await this.budgets.createCommentExpenses(tx, liveActor, task.projectId, id, saved.id, dto.expenses);
+      }
+      const recipients = await this.notifications.taskRecipients(tx, liveActor, task, isInternal);
+      return { saved, recipients };
     });
     await Promise.all(recipients.map((recipient) => this.notifications.createNotification({
       companyId: actor.companyId,
@@ -997,7 +968,7 @@ export class TasksService {
       const context = this.contextFor(liveActor, task);
       assertCanWithContext(liveActor, 'report.draft', context);
       const comment = await tx.taskComment.findFirst({ where: { id: commentId, taskId: id, removedAt: null },
-        include: { rework: { select: { id: true } } } });
+        include: { rework: { select: { id: true, reason: true } } } });
       if (!comment) throw new NotFoundException('Комментарий не найден');
       if (clientVisible) {
         assertCanWithContext(liveActor, 'comment.client.write', context);
@@ -1023,8 +994,11 @@ export class TasksService {
   async editComment(actor: AuthPayload, id: string, commentId: string, dto?: UpdateTaskCommentDto) {
     return this.mutate(actor, id, async (tx, liveActor, task) => {
       assertCanWithContext(liveActor, 'comment.internal.write', this.contextFor(liveActor, task));
-      const comment = await tx.taskComment.findFirst({ where: { id: commentId, taskId: id, removedAt: null } });
+      const comment = await tx.taskComment.findFirst({
+        where: { id: commentId, taskId: id, removedAt: null }, include: { rework: { select: { id: true } } },
+      });
       if (!comment) throw new NotFoundException('Комментарий не найден');
+      if (comment.rework) throw new ConflictException('Историческое замечание хранится без изменений');
       if (comment.authorId !== liveActor.sub) throw new ForbiddenException('Изменить комментарий может его автор');
       const urls = (dto?.attachments ?? []).map(file => file.url);
       const text = dto?.text.trim() || (urls.length ? 'Вложение' : '');
@@ -1193,6 +1167,14 @@ export class TasksService {
     return task;
   }
 
+  private async assertReporter(tx: Prisma.TransactionClient, actor: AuthPayload, projectId: string, reporterId: string) {
+    const member = await this.ensureMember(actor.companyId, reporterId, tx);
+    const candidate = { ...actor, sub: reporterId, memberId: member.id, role: member.role };
+    if (!await tx.project.findFirst({ where: { ...projectWhere(candidate, 'task.create'), id: projectId }, select: { id: true } })) {
+      throw new ForbiddenException('Постановщик должен иметь право создавать задачи проекта');
+    }
+  }
+
   private async ensureMember(companyId: string, userId: string, db: Prisma.TransactionClient = this.prisma) {
     const member = await db.companyMember.findFirst({ where: { companyId, userId, isActive: true, blockedAt: null, role: { not: 'client' }, user: { blockedAt: null } } });
     if (!member) throw new NotFoundException('Сотрудник не найден');
@@ -1204,13 +1186,14 @@ export class TasksService {
     categoryId?: string | null,
     workflowStatusId?: string | null,
     db: Prisma.TransactionClient = this.prisma,
+    existingAssignment = false,
   ): Promise<{ categoryId: string | null; workflowStatusId: string | null }> {
     if (!categoryId) {
       if (workflowStatusId) throw new BadRequestException('Сначала выберите бизнес-процесс');
       return { categoryId: null, workflowStatusId: null };
     }
     const cat = await db.workflowCategory.findFirst({
-      where: { id: categoryId, companyId, archivedAt: null },
+      where: { id: categoryId, companyId, ...(!existingAssignment && { archivedAt: null, trashedAt: null }) },
       include: { statuses: { where: { archivedAt: null }, orderBy: { sortOrder: 'asc' } } },
     });
     if (!cat) throw new NotFoundException('Бизнес-процесс не найден');
@@ -1267,7 +1250,7 @@ export class TasksService {
     reason?: string | null,
     commentId?: string,
   ) {
-    await tx.taskStatusHistory.create({
+    return tx.taskStatusHistory.create({
       data: {
         taskId,
         changedById,

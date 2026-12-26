@@ -128,6 +128,7 @@ enum NotificationType {
   TASK_REWORK
   TASK_DONE
   TASK_COMMENT
+  TASK_STATUS_CHANGED
   REPORT_READY
   CLIENT_APPROVAL
   TASK_PARTICIPANTS
@@ -325,6 +326,8 @@ model EmployeeVacation {
 // --- 2. Справочники и шаблоны ---
 
 model ProjectType {
+  archivedAt DateTime?
+  trashedAt  DateTime?
   id          String  @id @default(cuid())
   companyId   String
   name        String
@@ -343,6 +346,7 @@ model ProjectType {
 }
 
 model WorkflowCategory {
+  trashedAt  DateTime?
   id        String @id @default(cuid())
   archivedAt DateTime?
   companyId String
@@ -378,6 +382,8 @@ model WorkflowStatus {
 }
 
 model RoadmapTemplate {
+  archivedAt DateTime?
+  trashedAt  DateTime?
   id            String   @id @default(cuid())
   projectTypeId String
   name          String
@@ -421,6 +427,8 @@ model RoadmapTaskTemplate {
 }
 
 model MonthlyPlanTemplate {
+  archivedAt DateTime?
+  trashedAt  DateTime?
   id            String  @id @default(cuid())
   projectTypeId String
   name          String
@@ -451,6 +459,7 @@ model MonthlyPlanTaskTemplate {
 }
 
 model BriefTemplate {
+  trashedAt  DateTime?
   id        String   @id @default(cuid())
   companyId String
   title     String

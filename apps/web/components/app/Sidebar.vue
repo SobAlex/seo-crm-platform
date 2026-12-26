@@ -27,6 +27,7 @@ interface Notice {
 const DOT: Record<string, string> = {
   PROJECT_ASSIGNED: 'bg-blue-500',
   TASK_ASSIGNED: 'bg-blue-500',
+  TASK_STATUS_CHANGED: 'bg-sky-500',
   TASK_SUBMITTED: 'bg-amber-500',
   TASK_REWORK: 'bg-amber-500',
   TASK_DONE: 'bg-emerald-500',

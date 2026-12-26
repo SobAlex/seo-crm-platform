@@ -22,7 +22,7 @@ const props = defineProps<{ plan: MonthPlan; typeName: string; roadmaps: Roadmap
 const emit = defineEmits<{
   duplicate: []
   edit: []
-  remove: []
+  changed: []
   removeRow: [rowId: string]
   addRow: [row: PlanRow]
 }>()
@@ -33,9 +33,6 @@ const notify = useNotify()
 
 const total = computed(() => props.plan.rows.reduce((s, r) => s + r.hours, 0))
 
-async function remove() {
-  if (await confirm(CONFIRM_TEMPLATE)) emit('remove')
-}
 async function removeRow(id: string) {
   if (await confirm(CONFIRM_ITEM)) emit('removeRow', id)
 }
@@ -101,7 +98,7 @@ function add() {
         <TemplatesAct :allowed="can('templates.manage')" :tip="TIP_MANAGE" class="text-zinc-500 hover:text-zinc-900 transition" @click="emit('duplicate')">Дублировать</TemplatesAct>
         <TemplatesAct :allowed="can('templates.manage')" :tip="TIP_MANAGE" class="text-zinc-500 hover:text-zinc-900 transition" @click="emit('edit')">Редактировать</TemplatesAct>
         <span class="text-zinc-300">·</span>
-        <TemplatesAct :allowed="can('templates.manage')" :tip="TIP_DELETE" class="text-zinc-500 hover:text-red-600 transition" @click="remove">Удалить</TemplatesAct>
+        <SharedLifecycleActions v-if="can('templates.manage')" kind="plan-template" :record-id="plan.id" archive @changed="emit('changed')" />
       </div>
     </div>
     <div v-else class="px-4 lg:px-6 py-3 border-t border-zinc-100">

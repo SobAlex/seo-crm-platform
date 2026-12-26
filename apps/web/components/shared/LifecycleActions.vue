@@ -2,8 +2,8 @@
 const props = withDefaults(defineProps<{
   kind: string
   recordId: string
-  trash?: boolean
-}>(), { trash: true })
+  archive?: boolean
+}>(), { archive: false })
 const emit = defineEmits<{ changed: ['archive' | 'trash'] }>()
 const { confirm } = useConfirm()
 const notify = useNotify()
@@ -28,12 +28,13 @@ async function change(operation: 'archive' | 'trash') {
 
 const items = computed(() => [[
   { label: 'Архивировать', click: () => change('archive') },
-  ...(props.trash ? [{ label: 'Переместить в корзину', click: () => change('trash') }] : [])
+  { label: 'Переместить в корзину', click: () => change('trash') }
 ]])
 </script>
 
 <template>
-  <UDropdown :items="items">
+  <UDropdown v-if="archive" :items="items">
     <UButton color="white" size="xs" :loading="loading">Архив и корзина</UButton>
   </UDropdown>
+  <UButton v-else color="white" size="xs" :loading="loading" @click="change('trash')">В корзину</UButton>
 </template>

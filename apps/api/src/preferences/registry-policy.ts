@@ -41,11 +41,13 @@ const screens: Record<string, Screen> = {
   templates: { action: 'project.view', roles: ['owner', 'seo_head', 'mgr_head'],
     columns: ['name', 'description', { key: 'actions', action: 'templates.manage' }], sort: ['name'],
     modes: ['types', 'roadmap', 'month', 'workflows', 'brief'], filters: {} },
-  lifecycle: { action: 'project.view', columns: ['name', 'date', 'actions'], sort: ['name', 'date'], modes: ['archive', 'trash'],
+  lifecycle: { action: 'project.view', columns: ['name', 'date', 'actions'], sort: ['name', 'date'], modes: ['archive', 'trash', 'legacy'],
     filters: { kind: 'lifecycleKind' } },
 };
 
 const lifecycleAccess: Record<string, Action> = {
+  'project-type': 'templates.manage', 'roadmap-template': 'templates.manage', 'plan-template': 'templates.manage',
+  'workflow-template': 'workflows.manage', 'brief-template': 'brief.manage',
   project: 'project.archive', client: 'client.manage', task: 'task.delete',
   roadmap: 'project.update', stage: 'project.update', work: 'project.update', plan: 'project.update',
   report: 'report.draft', brief: 'client.manage',

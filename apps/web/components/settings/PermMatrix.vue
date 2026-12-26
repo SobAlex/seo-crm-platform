@@ -27,7 +27,7 @@ const LABEL: Record<Action, string> = {
   'project.settings.update': 'Редактировать основные настройки проекта',
   'project.update': 'Редактировать проект, карту и план месяца',
   'project.apply_template': 'Применить шаблон к проекту',
-  'project.archive': 'Архивировать проект',
+  'project.archive': 'Управлять корзиной проектов',
   'project.delete': 'Удалить проект',
   'project.assign_team': 'Управлять командой проекта',
   'task.create': 'Задача из карты, свободная и подзадача',

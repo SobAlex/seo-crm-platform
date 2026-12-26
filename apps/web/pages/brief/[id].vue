@@ -90,7 +90,7 @@ function print() {
 <template>
   <PageForm title="Ответы на бриф" :back="back">
     <template #actions>
-      <SharedLifecycleActions v-if="brief && can('client.manage')" kind="brief" :record-id="brief.id" :trash="brief.status === 'DRAFT'" @changed="navigateTo(back.to)" />
+      <SharedLifecycleActions v-if="brief && can('client.manage')" kind="brief" :record-id="brief.id" @changed="navigateTo(back.to)" />
       <UButton color="white" class="rounded-full text-zinc-700" @click="print">Печать / Экспорт PDF</UButton>
     </template>
 

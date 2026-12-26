@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { globalTaskOptions } from '~/types/tasks'
 // Вкладка «Бизнес-процессы»: этапы процессов из БД, создание, редактирование, настройка статусов и удаление.
-import { TIP_DELETE, TIP_MANAGE, count } from '~/types/templates'
+import { TIP_MANAGE, count } from '~/types/templates'
 import type { WorkflowItem } from './WorkflowFormModal.vue'
 
 const NAMED_HEX: Record<string, string> = {
@@ -28,12 +28,11 @@ const emit = defineEmits<{
   create: []
   edit: [workflow: WorkflowItem]
   configure: [workflow: WorkflowItem]
-  remove: [workflow: WorkflowItem]
+  changed: []
   duplicate: [id: string]
 }>()
 
 const { can } = useRole()
-const { confirm } = useConfirm()
 
 function hexColor(raw?: string) {
   if (!raw) return '#64748b'
@@ -42,14 +41,6 @@ function hexColor(raw?: string) {
 
 const edge = (i: number, n: number) => (i === 0 ? 'Начальный' : i === n - 1 ? 'Завершающий' : '')
 
-async function askRemove(wf: WorkflowItem) {
-  if (!(await confirm({
-    title: `Удалить бизнес-процесс «${wf.name}»?`,
-    text: 'Если процесс используют задачи, сначала назначьте им другой процесс.',
-    ok: 'Удалить'
-  }))) return
-  emit('remove', wf)
-}
 </script>
 
 <template>
@@ -76,7 +67,7 @@ async function askRemove(wf: WorkflowItem) {
           <div class="flex flex-wrap items-center gap-3 text-xs">
             <TemplatesAct :allowed="can('workflows.manage')" :tip="TIP_MANAGE" class="text-zinc-500 hover:text-zinc-900 transition" @click="emit('edit', wf)">Редактировать</TemplatesAct>
             <TemplatesAct :allowed="can('workflows.manage')" :tip="TIP_MANAGE" class="text-zinc-500 hover:text-zinc-900 transition" @click="emit('duplicate', wf.id)">Дублировать</TemplatesAct>
-            <TemplatesAct :allowed="can('workflows.manage')" :tip="TIP_DELETE" class="text-zinc-500 hover:text-red-600 transition" @click="askRemove(wf)">Удалить</TemplatesAct>
+            <SharedLifecycleActions v-if="can('workflows.manage')" kind="workflow-template" :record-id="wf.id" archive @changed="emit('changed')" />
             <TemplatesAct :allowed="can('workflows.manage')" :tip="TIP_MANAGE" class="px-3.5 py-1.5 rounded-full bg-white border border-zinc-200 text-sm font-medium text-zinc-900 hover:bg-zinc-50 transition" @click="emit('configure', wf)">Настроить</TemplatesAct>
           </div>
         </div>

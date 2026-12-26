@@ -1,3 +1,4 @@
+import { LifecycleService } from '../lifecycle/lifecycle.service';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { BriefFieldType, Prisma } from '@prisma/client';
 import { AuthPayload } from '../auth/auth.types';
@@ -28,16 +29,18 @@ function hours(value: Prisma.Decimal): number {
   return Number(value);
 }
 
+const active = { archivedAt: null, trashedAt: null } as const;
+
 @Injectable()
 export class TemplatesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly lifecycle: LifecycleService) {}
 
   async types(actor: AuthPayload) {
     assertCan(actor, 'directory.view');
     const rows = await this.prisma.projectType.findMany({
-      where: { companyId: actor.companyId },
+      where: { companyId: actor.companyId, ...active },
       orderBy: { name: 'asc' },
-      include: { _count: { select: { roadmaps: true, projects: true, monthlyPlans: true } } },
+      include: { _count: { select: { roadmaps: { where: active }, projects: true, monthlyPlans: { where: active } } } },
     });
     return rows.map((row) => ({
       id: row.id,
@@ -78,18 +81,8 @@ export class TemplatesService {
     return { id: row.id, name: row.name, description: row.description ?? '', color: marker(row.color) };
   }
 
-  async deleteType(actor: AuthPayload, id: string) {
-    assertCan(actor, 'templates.manage');
-    await this.ownedType(actor.companyId, id);
-    try {
-      await this.prisma.projectType.delete({ where: { id } });
-    } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003') {
-        throw new BadRequestException('Тип проекта привязан к существующим записям и не может быть удалён');
-      }
-      throw error;
-    }
-    return { id };
+  deleteType(actor: AuthPayload, id: string) {
+    return this.lifecycle.change(actor, id, { kind: 'project-type', operation: 'trash' });
   }
 
   async duplicateType(actor: AuthPayload, id: string) {
@@ -103,7 +96,7 @@ export class TemplatesService {
   async roadmaps(actor: AuthPayload) {
     assertCan(actor, 'directory.view');
     const rows = await this.prisma.roadmapTemplate.findMany({
-      where: { projectType: { companyId: actor.companyId } },
+      where: { ...active, projectType: { companyId: actor.companyId, ...active } },
       orderBy: { createdAt: 'asc' },
       include: {
         stages: { orderBy: { sortOrder: 'asc' }, include: { tasks: { orderBy: { sortOrder: 'asc' } } } },
@@ -148,17 +141,14 @@ export class TemplatesService {
     return { id: row.id, type: row.projectTypeId, name: row.name };
   }
 
-  async deleteRoadmap(actor: AuthPayload, id: string) {
-    assertCan(actor, 'templates.manage');
-    await this.ownedRoadmap(actor.companyId, id);
-    await this.prisma.roadmapTemplate.delete({ where: { id } });
-    return { id };
+  deleteRoadmap(actor: AuthPayload, id: string) {
+    return this.lifecycle.change(actor, id, { kind: 'roadmap-template', operation: 'trash' });
   }
 
   async duplicateRoadmap(actor: AuthPayload, id: string) {
     assertCan(actor, 'templates.manage');
     const source = await this.prisma.roadmapTemplate.findFirst({
-      where: { id, projectType: { companyId: actor.companyId } },
+      where: { id, ...active, projectType: { companyId: actor.companyId, ...active } },
       include: { stages: { orderBy: { sortOrder: 'asc' }, include: { tasks: { orderBy: { sortOrder: 'asc' } } } } },
     });
     if (!source) throw new NotFoundException('Дорожная карта не найдена');
@@ -226,7 +216,7 @@ export class TemplatesService {
     assertCan(actor, 'templates.manage');
     return this.prisma.$transaction(async (tx) => {
       const source = await tx.roadmapStageTemplate.findFirst({
-        where: { id, template: { projectType: { companyId: actor.companyId } } },
+        where: { id, template: { ...active, projectType: { companyId: actor.companyId, ...active } } },
         include: { tasks: { select: { title: true, defaultHours: true, assigneeRole: true, sortOrder: true } } },
       });
       if (!source) throw new NotFoundException('Этап не найден');
@@ -242,7 +232,7 @@ export class TemplatesService {
   async updateStage(actor: AuthPayload, id: string, dto: UpdateStageDto) {
     assertCan(actor, 'templates.manage');
     const current = await this.prisma.roadmapStageTemplate.findFirst({
-      where: { id, template: { projectType: { companyId: actor.companyId } } },
+      where: { id, template: { ...active, projectType: { companyId: actor.companyId, ...active } } },
       include: { tasks: { orderBy: { sortOrder: 'asc' } } },
     });
     if (!current) throw new NotFoundException('Направление не найдено');
@@ -272,7 +262,7 @@ export class TemplatesService {
   async deleteStage(actor: AuthPayload, id: string) {
     assertCan(actor, 'templates.manage');
     const stage = await this.prisma.roadmapStageTemplate.findFirst({
-      where: { id, template: { projectType: { companyId: actor.companyId } } },
+      where: { id, template: { ...active, projectType: { companyId: actor.companyId, ...active } } },
     });
     if (!stage) throw new NotFoundException('Направление не найдено');
     await this.prisma.roadmapStageTemplate.delete({ where: { id } });
@@ -282,7 +272,7 @@ export class TemplatesService {
   async addWork(actor: AuthPayload, stageId: string, dto: WorkDto) {
     assertCan(actor, 'templates.manage');
     const stage = await this.prisma.roadmapStageTemplate.findFirst({
-      where: { id: stageId, template: { projectType: { companyId: actor.companyId } } },
+      where: { id: stageId, template: { ...active, projectType: { companyId: actor.companyId, ...active } } },
     });
     if (!stage) throw new NotFoundException('Направление не найдено');
     const last = await this.prisma.roadmapTaskTemplate.aggregate({ where: { stageId }, _max: { sortOrder: true } });
@@ -301,7 +291,7 @@ export class TemplatesService {
   async updateWork(actor: AuthPayload, id: string, dto: UpdateWorkDto) {
     assertCan(actor, 'templates.manage');
     const current = await this.prisma.roadmapTaskTemplate.findFirst({
-      where: { id, stage: { template: { projectType: { companyId: actor.companyId } } } },
+      where: { id, stage: { template: { ...active, projectType: { companyId: actor.companyId, ...active } } } },
       include: { stage: { select: { templateId: true } } },
     });
     if (!current) throw new NotFoundException('Работа не найдена');
@@ -334,7 +324,7 @@ export class TemplatesService {
   async deleteWork(actor: AuthPayload, id: string) {
     assertCan(actor, 'templates.manage');
     const work = await this.prisma.roadmapTaskTemplate.findFirst({
-      where: { id, stage: { template: { projectType: { companyId: actor.companyId } } } },
+      where: { id, stage: { template: { ...active, projectType: { companyId: actor.companyId, ...active } } } },
     });
     if (!work) throw new NotFoundException('Работа не найдена');
     await this.prisma.roadmapTaskTemplate.delete({ where: { id } });
@@ -345,7 +335,7 @@ export class TemplatesService {
     assertCan(actor, 'templates.manage');
     return this.prisma.$transaction(async (tx) => {
       const source = await tx.roadmapTaskTemplate.findFirst({
-        where: { id, stage: { template: { projectType: { companyId: actor.companyId } } } },
+        where: { id, stage: { template: { ...active, projectType: { companyId: actor.companyId, ...active } } } },
       });
       if (!source) throw new NotFoundException('Работа не найдена');
       const order = await tx.roadmapTaskTemplate.aggregate({ where: { stageId: source.stageId }, _max: { sortOrder: true } });
@@ -360,7 +350,7 @@ export class TemplatesService {
   async plans(actor: AuthPayload) {
     assertCan(actor, 'directory.view');
     const rows = await this.prisma.monthlyPlanTemplate.findMany({
-      where: { projectType: { companyId: actor.companyId } },
+      where: { ...active, projectType: { companyId: actor.companyId, ...active } },
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
       include: {
         tasks: {
@@ -455,7 +445,7 @@ export class TemplatesService {
   async duplicatePlan(actor: AuthPayload, id: string) {
     assertCan(actor, 'templates.manage');
     const source = await this.prisma.monthlyPlanTemplate.findFirst({
-      where: { id, projectType: { companyId: actor.companyId } },
+      where: { id, ...active, projectType: { companyId: actor.companyId, ...active } },
       include: { tasks: { orderBy: { sortOrder: 'asc' } } },
     });
     if (!source) throw new NotFoundException('Месячный план не найден');
@@ -490,11 +480,8 @@ export class TemplatesService {
     return this.presentPlan(copy, countInType);
   }
 
-  async deletePlan(actor: AuthPayload, id: string) {
-    assertCan(actor, 'templates.manage');
-    await this.ownedPlan(actor.companyId, id);
-    await this.prisma.monthlyPlanTemplate.delete({ where: { id } });
-    return { id };
+  deletePlan(actor: AuthPayload, id: string) {
+    return this.lifecycle.change(actor, id, { kind: 'plan-template', operation: 'trash' });
   }
 
   async addPlanItem(actor: AuthPayload, planId: string, dto: MonthlyPlanItemDto) {
@@ -528,7 +515,7 @@ export class TemplatesService {
   async deletePlanItem(actor: AuthPayload, id: string) {
     assertCan(actor, 'templates.manage');
     const item = await this.prisma.monthlyPlanTaskTemplate.findFirst({
-      where: { id, plan: { projectType: { companyId: actor.companyId } } },
+      where: { id, plan: { ...active, projectType: { companyId: actor.companyId, ...active } } },
     });
     if (!item) throw new NotFoundException('Задача плана не найдена');
     await this.prisma.monthlyPlanTaskTemplate.delete({ where: { id } });
@@ -574,7 +561,7 @@ export class TemplatesService {
     const ids = items.map((item) => item.roadmapTaskTemplateId).filter((id): id is string => !!id);
     if (!ids.length) return new Set<string>();
     const found = await this.prisma.roadmapTaskTemplate.findMany({
-      where: { id: { in: ids }, stage: { template: { projectTypeId, projectType: { companyId } } } },
+      where: { id: { in: ids }, stage: { template: { projectTypeId, ...active, projectType: { companyId, ...active } } } },
       select: { id: true },
     });
     if (found.length !== new Set(ids).size) {
@@ -585,21 +572,21 @@ export class TemplatesService {
 
   private async ownedPlan(companyId: string, id: string) {
     const row = await this.prisma.monthlyPlanTemplate.findFirst({
-      where: { id, projectType: { companyId } },
+      where: { id, ...active, projectType: { companyId, ...active } },
     });
     if (!row) throw new NotFoundException('Месячный план не найден');
     return row;
   }
 
   private async ownedType(companyId: string, id: string) {
-    const row = await this.prisma.projectType.findFirst({ where: { id, companyId } });
+    const row = await this.prisma.projectType.findFirst({ where: { id, companyId, ...active } });
     if (!row) throw new NotFoundException('Тип проекта не найден');
     return row;
   }
 
   private async ownedRoadmap(companyId: string, id: string) {
     const row = await this.prisma.roadmapTemplate.findFirst({
-      where: { id, projectType: { companyId } },
+      where: { id, ...active, projectType: { companyId, ...active } },
     });
     if (!row) throw new NotFoundException('Дорожная карта не найдена');
     return row;
@@ -608,7 +595,7 @@ export class TemplatesService {
   async workflows(actor: AuthPayload) {
     assertCan(actor, 'directory.view');
     const rows = await this.prisma.workflowCategory.findMany({
-      where: { companyId: actor.companyId, archivedAt: null },
+      where: { companyId: actor.companyId, ...active },
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
       include: { statuses: { where: { archivedAt: null }, orderBy: { sortOrder: 'asc' } } },
     });
@@ -670,7 +657,7 @@ export class TemplatesService {
   async updateWorkflow(actor: AuthPayload, id: string, dto: WorkflowDto) {
     assertCan(actor, 'workflows.manage');
     const current = await this.prisma.workflowCategory.findFirst({
-      where: { companyId: actor.companyId, archivedAt: null, id },
+      where: { companyId: actor.companyId, ...active, id },
     });
     if (!current) throw new NotFoundException('Бизнес-процесс не найден');
 
@@ -725,23 +712,15 @@ export class TemplatesService {
     };
   }
 
-  async deleteWorkflow(actor: AuthPayload, id: string) {
-    assertCan(actor, 'workflows.manage');
-    const current = await this.prisma.workflowCategory.findFirst({
-      where: { companyId: actor.companyId, id },
-    });
-    if (!current) throw new NotFoundException('Бизнес-процесс не найден');
-    await this.prisma.workflowCategory.updateMany({ where: { id: current.id, companyId: actor.companyId, archivedAt: null },
-      data: { archivedAt: new Date() },
-    });
-    return { id: current.id };
+  deleteWorkflow(actor: AuthPayload, id: string) {
+    return this.lifecycle.change(actor, id, { kind: 'workflow-template', operation: 'trash' });
   }
 
   async duplicateWorkflow(actor: AuthPayload, id: string) {
     assertCan(actor, 'workflows.manage');
     return this.prisma.$transaction(async (tx) => {
       const source = await tx.workflowCategory.findFirst({
-        where: { id, companyId: actor.companyId, archivedAt: null },
+        where: { id, companyId: actor.companyId, ...active },
         include: { statuses: { where: { archivedAt: null }, select: { name: true, sortOrder: true, isInitial: true, isDone: true } } },
       });
       if (!source) throw new NotFoundException('Бизнес-процесс не найден');
@@ -757,7 +736,7 @@ export class TemplatesService {
   async briefTemplates(actor: AuthPayload) {
     assertCan(actor, 'directory.view');
     return this.prisma.briefTemplate.findMany({
-      where: { companyId: actor.companyId, archivedAt: null },
+      where: { companyId: actor.companyId, ...active },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, title: true },
     });
   }
@@ -765,7 +744,7 @@ export class TemplatesService {
   async brief(actor: AuthPayload, id?: string) {
     assertCan(actor, 'directory.view');
     const row = await this.prisma.briefTemplate.findFirst({
-      where: { companyId: actor.companyId, archivedAt: null, ...(id ? { id } : { questions: { some: {} } }) },
+      where: { companyId: actor.companyId, ...active, ...(id ? { id } : { questions: { some: {} } }) },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       include: { questions: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } },
     });
@@ -787,7 +766,7 @@ export class TemplatesService {
       await lockCompany(tx, actor.companyId);
       assertCan(await currentActor(tx, actor), 'brief.manage');
       const current = create ? null : await tx.briefTemplate.findFirst({
-        where: { companyId: actor.companyId, archivedAt: null, ...(id && { id }) },
+        where: { companyId: actor.companyId, ...active, ...(id && { id }) },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       });
       if (id && !current) throw new NotFoundException('Шаблон брифа не найден');
@@ -811,16 +790,8 @@ export class TemplatesService {
     return this.saveBrief(actor, { title: source.title + ' (копия)', questions: source.questions }, undefined, true);
   }
 
-  async archiveBrief(actor: AuthPayload, id: string) {
-    return this.prisma.$transaction(async (tx) => {
-      await lockCompany(tx, actor.companyId);
-      assertCan(await currentActor(tx, actor), 'brief.manage');
-      const saved = await tx.briefTemplate.updateMany({
-        where: { id, companyId: actor.companyId, archivedAt: null }, data: { archivedAt: new Date() },
-      });
-      if (!saved.count) throw new NotFoundException('Шаблон брифа не найден');
-      return { id };
-    });
+  archiveBrief(actor: AuthPayload, id: string) {
+    return this.lifecycle.change(actor, id, { kind: 'brief-template', operation: 'archive' });
   }
 
   private presentBrief(row: {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TaskDraftActivity from '~/components/task/DraftActivity.vue'
 import { effectiveTaskStatus, globalTaskOptions, taskStatusLabel } from '~/types/tasks'
 import { fmtH, mapApiCommentRow, renderSafeMessageHtml, type ApiCommentPayload, type CommentDraft } from '~/types/task'
 
@@ -31,7 +32,7 @@ const detailPending = ref(false)
 const saving = ref(false)
 const notify = useNotify()
 const route = useRoute()
-const timeEditor = ref<{ open: (row?: undefined, correcting?: boolean, commentId?: string) => void } | null>(null)
+const draftActivity = ref<InstanceType<typeof TaskDraftActivity> | null>(null)
 const composer = ref<{ clearDraft: () => void } | null>(null)
 const discussion = ref<HTMLUListElement | null>(null)
 const entries = computed(() => {
@@ -102,11 +103,12 @@ async function discuss(draft: CommentDraft) {
     await crmFetch('/api/tasks/' + encodeURIComponent(id) + '/comments', {
       method: 'POST',
       body: {
-        text: draft.html, attachments: draft.files, audience: 'participants', requestId
+        text: draft.html, attachments: draft.files, audience: 'participants', requestId, ...draftActivity.value?.payload()
       }
     })
     requestId = undefined
     composer.value?.clearDraft()
+    draftActivity.value?.clear()
     if (selected.value === id) await openTask(id, true)
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
@@ -141,7 +143,7 @@ const statusOptions = computed(() => [
         <p class="text-sm text-zinc-500">{{ taskStatusLabel(effectiveTaskStatus(task.lifecycleStatus, task.reviewComment)) }}</p>
       </li>
     </ul>
-    <p v-if="detailPending" role="status" class="text-sm text-zinc-500">Загружаем задачу…</p>
+    <p v-if="detailPending && !detail" role="status" class="text-sm text-zinc-500">Загружаем задачу…</p>
     <p v-else-if="detailError" role="alert" class="text-sm text-red-700">{{ detailError }}</p>
     <section v-else-if="detail && !error" class="rounded-2xl bg-white shadow-card p-5 space-y-3">
       <h2 class="font-semibold">{{ detail.title }}</h2>
@@ -153,11 +155,11 @@ const statusOptions = computed(() => [
       <div v-if="detail.descriptionFiles.length" class="flex flex-wrap gap-2"><CommonFileChip v-for="file in detail.descriptionFiles" :key="file.url" :file="file" /></div>
       <p v-if="detail.reviewComment" class="rounded-xl bg-amber-50 p-3 text-sm"><span v-html="renderSafeMessageHtml(detail.reviewComment)" /></p>
       <h3 class="font-medium">Обсуждение и ход работ</h3>
-      <ul v-if="entries.length" ref="discussion" aria-label="История обсуждения" class="max-h-96 overflow-y-auto overscroll-contain divide-y divide-zinc-200 text-sm">
+      <ul v-if="entries.length" ref="discussion" aria-label="История обсуждения" class="max-h-96 overflow-y-auto overscroll-contain space-y-2 text-sm">
         <template v-for="entry in entries" :key="entry.kind + entry.row.id">
-          <CommonFeedMessage v-if="entry.kind === 'comment'" :c="{ ...mapApiCommentRow(entry.row), remark: entry.row.remark }">
+          <CommonFeedMessage v-if="entry.kind === 'comment'" :c="{ ...mapApiCommentRow(entry.row), remark: entry.row.remark }" discussion>
             <template #actions>
-              <UDropdown v-if="!entry.row.removed" :items="[[{ label: 'Добавить время к комментарию', click: () => timeEditor?.open(undefined, false, entry.row.id) }]]">
+              <UDropdown v-if="!entry.row.removed" :items="[[{ label: 'Добавить время к комментарию', click: () => draftActivity?.openTime(undefined, false, entry.row.id) }]]">
                 <UButton size="xs" color="gray" variant="ghost" icon="i-heroicons-ellipsis-horizontal" aria-label="Действия комментария" />
               </UDropdown>
             </template>
@@ -177,9 +179,9 @@ const statusOptions = computed(() => [
         </template>
       </ul>
       <CommonRichComposer ref="composer" :can-write="!saving" retain-draft @send="discuss">
-        <template #actions><UButton color="white" size="xs" icon="i-heroicons-clock" @click="timeEditor?.open()">Время</UButton></template>
+        <template #actions><UButton color="white" size="xs" icon="i-heroicons-clock" @click="draftActivity?.addTime()">Время</UButton></template>
       </CommonRichComposer>
-      <TaskTimeLedger ref="timeEditor" :task-id="detail.id" @changed="openTask(detail.id)" />
+      <TaskDraftActivity ref="draftActivity" :task-id="detail.id" :busy="saving" @changed="openTask(detail.id)" @cancel="composer?.clearDraft(); requestId = undefined" />
     </section>
   </PageRegistry>
 </template>

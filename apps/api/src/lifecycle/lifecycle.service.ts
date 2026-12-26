@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import type { Action } from '@crm/access';
 import { Prisma, type ProjectStatus } from '@prisma/client';
 import { scopeFor } from '../access';
@@ -8,7 +8,7 @@ import { BillingService } from '../billing/billing.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { resolveClientId } from '../clients/clients.service';
 import { resolveProjectId } from '../projects/slugs';
-import { RECORD_KINDS, type ChangeLifecycleDto, type LifecycleOperation, type RecordKind } from './dto';
+import { TEMPLATE_KINDS, type ChangeLifecycleDto, type LifecycleOperation, type RecordKind } from './dto';
 
 const DAY = 86_400_000;
 const RETENTION = 30 * DAY;
@@ -19,7 +19,15 @@ const noProject = Prisma.sql`NULL::text`;
 const projectRef = Prisma.sql`r."projectId"`;
 const projectJoin = Prisma.sql`JOIN "Project" p ON p.id = r."projectId"`;
 const projectTenant = Prisma.sql`p."companyId"`;
+const typeJoin = Prisma.sql`JOIN "ProjectType" t ON t.id = r."projectTypeId"`;
+const typeTenant = Prisma.sql`t."companyId"`;
+const templateKinds = new Set<RecordKind>(TEMPLATE_KINDS);
 const registry: Record<RecordKind, Registry> = {
+  'project-type': { table: 'ProjectType', title: 'name', join: Prisma.empty, tenant: directTenant, project: noProject, action: 'templates.manage' },
+  'roadmap-template': { table: 'RoadmapTemplate', title: 'name', join: typeJoin, tenant: typeTenant, project: noProject, action: 'templates.manage' },
+  'plan-template': { table: 'MonthlyPlanTemplate', title: 'name', join: typeJoin, tenant: typeTenant, project: noProject, action: 'templates.manage' },
+  'workflow-template': { table: 'WorkflowCategory', title: 'name', join: Prisma.empty, tenant: directTenant, project: noProject, action: 'workflows.manage' },
+  'brief-template': { table: 'BriefTemplate', title: 'title', join: Prisma.empty, tenant: directTenant, project: noProject, action: 'brief.manage' },
   client: { table: 'Client', title: 'name', join: Prisma.empty, tenant: directTenant, project: noProject, action: 'client.manage' },
   project: { table: 'Project', title: 'name', join: Prisma.empty, tenant: directTenant, project: Prisma.sql`r.id`, action: 'project.archive' },
   task: { table: 'Task', title: 'title', join: Prisma.empty, tenant: directTenant, project: projectRef, action: 'task.delete' },
@@ -35,30 +43,13 @@ const identifier = (value: string) => Prisma.raw('"' + value + '"');
 type Current = { id: string; archivedAt: Date | null; trashedAt: Date | null; projectId: string | null; name: string };
 
 @Injectable()
-export class LifecycleService implements OnModuleInit, OnModuleDestroy {
-  private readonly logger = new Logger(LifecycleService.name);
-  private timer?: NodeJS.Timeout;
-  private running?: Promise<void>;
-
+export class LifecycleService {
   constructor(private readonly prisma: PrismaService, private readonly billing: BillingService) {}
 
-  onModuleInit() {
-    this.timer = setInterval(() => {
-      this.running ??= this.expire().catch(() => { this.logger.warn('Сроки хранения не обработаны'); })
-        .finally(() => { this.running = undefined; });
-    }, 60 * 60_000);
-    this.timer.unref();
-  }
-
-  async onModuleDestroy() {
-    clearInterval(this.timer);
-    await this.running;
-  }
-
-  async list(actor: AuthPayload, kind: RecordKind, state: 'archive' | 'trash', now = new Date()) {
+  async list(actor: AuthPayload, kind: RecordKind, state: 'archive' | 'trash' | 'legacy') {
     const rule = registry[kind];
     const access = this.scope(actor, kind);
-    if (state === 'trash') await this.sweepCompany(actor.companyId, now);
+    if (state !== 'trash' && (state === 'archive') !== templateKinds.has(kind)) return [];
     const where = state === 'trash' ? Prisma.sql`r."trashedAt" IS NOT NULL`
       : Prisma.sql`r."trashedAt" IS NULL AND r."archivedAt" IS NOT NULL`;
     const rows = await this.prisma.$queryRaw<Current[]>`
@@ -85,6 +76,9 @@ export class LifecycleService implements OnModuleInit, OnModuleDestroy {
 
   async change(actor: AuthPayload, rawId: string, command: ChangeLifecycleDto, now = new Date()) {
     const { kind, operation } = command;
+    if (operation === 'archive' && !templateKinds.has(kind)) {
+      throw new BadRequestException('Архивирование доступно только для шаблонов');
+    }
     const id = kind === 'project' ? resolveProjectId(rawId) : kind === 'client' ? resolveClientId(rawId) : rawId;
     try {
       return await this.prisma.$transaction(async (tx) => {
@@ -102,14 +96,13 @@ export class LifecycleService implements OnModuleInit, OnModuleDestroy {
           await tx.$executeRaw`DELETE FROM ${identifier(rule.table)} WHERE id::text = ${row.id}`;
         } else if (operation === 'restore') {
           if (row.trashedAt && now.getTime() - row.trashedAt.getTime() >= RETENTION) {
-            throw new ConflictException('Срок восстановления из корзины истёк. Объект переводится в архив');
+            throw new ConflictException('Срок восстановления из корзины истёк');
           }
           if (!row.archivedAt && !row.trashedAt) return row;
           await this.assertRestore(tx, live, kind, row);
           await this.writeState(tx, kind, row, operation, now);
         } else {
           if (operation === 'archive' && row.archivedAt && !row.trashedAt || operation === 'trash' && row.trashedAt) return row;
-          if (operation === 'trash' && (kind === 'report' || kind === 'brief')) await this.assertDraft(tx, kind, row.id);
           if (kind === 'task' && await tx.task.count({ where: { parentTaskId: row.id, archivedAt: null, trashedAt: null } })) {
             throw new ConflictException('Сначала обработайте действующие подзадачи');
           }
@@ -197,7 +190,7 @@ export class LifecycleService implements OnModuleInit, OnModuleDestroy {
     }
     if (row.trashedAt && row.archivedAt) return;
     if (kind === 'roadmap' && await tx.projectRoadmap.count({ where: { id: { not: row.id }, projectId: row.projectId!, archivedAt: null, trashedAt: null } })) {
-      throw new ConflictException('Сначала архивируйте действующую дорожную карту');
+      throw new ConflictException('Сначала переместите действующую дорожную карту в корзину');
     }
     if (kind === 'plan') {
       const plan = await tx.projectMonthlyPlan.findUniqueOrThrow({ where: { id: row.id }, select: { periodMonth: true } });
@@ -213,10 +206,28 @@ export class LifecycleService implements OnModuleInit, OnModuleDestroy {
       : await tx.clientBrief.findFirst({ where: { id, status: 'DRAFT', completedAt: null, priorBriefId: null,
         answers: { none: {} }, deliveryAttempts: { none: {} },
       }, select: { id: true } });
-    if (!draft) throw new ConflictException('Исторический объект можно архивировать');
+    if (!draft) throw new ConflictException('Исторический объект нельзя удалить окончательно');
   }
 
   private async assertPurge(tx: Prisma.TransactionClient, kind: RecordKind, row: Current) {
+    const id = row.id;
+    const hasTemplateLinks =
+      (kind === 'project-type' && await tx.projectType.findFirst({ where: { id, OR: [
+        { projects: { some: {} } }, { roadmaps: { some: {} } }, { monthlyPlans: { some: {} } },
+      ] }, select: { id: true } })) ||
+      (kind === 'roadmap-template' && (
+        await tx.projectRoadmap.findFirst({ where: { sourceTemplateId: id }, select: { id: true } }) ||
+        await tx.projectRoadmapStage.findFirst({ where: { roadmapTemplateId: id }, select: { id: true } }) ||
+        await tx.roadmapTemplate.findFirst({ where: { id, OR: [
+          { projects: { some: {} } }, { stages: { some: { tasks: { some: { monthlyPlanTasks: { some: {} } } } } } },
+        ] }, select: { id: true } })
+      )) ||
+      (kind === 'plan-template' && await tx.projectMonthlyPlan.findFirst({ where: { monthlyPlanTemplateId: id }, select: { id: true } })) ||
+      (kind === 'workflow-template' && await tx.workflowCategory.findFirst({ where: { id, OR: [
+        { tasks: { some: {} } }, { projectRoadmaps: { some: {} } },
+      ] }, select: { id: true } })) ||
+      (kind === 'brief-template' && await tx.clientBrief.findFirst({ where: { briefTemplateId: id }, select: { id: true } }));
+    if (hasTemplateLinks) throw new ConflictException('Шаблон связан с записями, которые нужно сохранить');
     if (kind === 'report' || kind === 'brief') await this.assertDraft(tx, kind, row.id);
     if (kind === 'task' && await tx.task.findFirst({ where: { id: row.id, OR: [
       { statusHistory: { some: {} } }, { timeLogs: { some: {} } }, { comments: { some: {} } }, { approvals: { some: {} } },
@@ -241,25 +252,5 @@ export class LifecycleService implements OnModuleInit, OnModuleDestroy {
       metadata: { previousArchive: row.archivedAt?.toISOString() ?? null, previousTrash: row.trashedAt?.toISOString() ?? null,
         scheduled: actorId === null }, createdAt: at,
     } });
-  }
-
-  private async expire(now = new Date()) {
-    const companies = await this.prisma.company.findMany({ where: { archivedAt: null }, select: { id: true } });
-    for (const { id } of companies) await this.sweepCompany(id, now);
-  }
-
-  private async sweepCompany(companyId: string, now: Date) {
-    await this.prisma.$transaction(async (tx) => {
-      await lockCompany(tx, companyId);
-      const cutoff = new Date(now.getTime() - RETENTION);
-      for (const kind of RECORD_KINDS) {
-        const expired = await tx.$queryRaw<Current[]>`${this.select(kind)} WHERE ${registry[kind].tenant} = ${companyId}
-          AND r."trashedAt" <= ${cutoff} ORDER BY r."trashedAt" ASC LIMIT 100 FOR UPDATE OF r`;
-        for (const record of expired) {
-          await this.writeState(tx, kind, record, 'archive', now);
-          await this.log(tx, companyId, null, kind, record, 'archive', now);
-        }
-      }
-    });
   }
 }

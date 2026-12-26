@@ -250,6 +250,18 @@ def main():
         screenshot(owner, "03-task-detail")
         print("PASS shared filters, one-row seven-stage board, no duplicate subtasks and approval guard", flush=True)
 
+        manager_review = checked(owner, approval_path, "POST", {"title": "Решение ответственного менеджера", "taskId": task["id"]})
+        checked(owner, approval_path + f"/{manager_review['id']}/ready", "POST")
+        owner.reload()
+        owner.get_by_role("button", name="Согласовать", exact=True).click()
+        decision = owner.get_by_role("dialog")
+        expect(decision.get_by_role("button", name="Сохранить", exact=True)).to_be_disabled()
+        decision.get_by_role("textbox").fill("Материалы проверены. Пояснение сохранено.")
+        screenshot(owner, "14-manager-decision")
+        decision.get_by_role("button", name="Сохранить", exact=True).click()
+        expect(owner.get_by_text("Материалы проверены. Пояснение сохранено.", exact=True)).to_be_visible()
+        print("PASS manager decision requires and displays an explanation", flush=True)
+
         pdf = owner.evaluate("""async url => { const response = await fetch(url); return [response.status, (await response.text()).slice(0,4)] }""", f"/api/reports/{report['id']}/publications/{pub['id']}/pdf")
         assert pdf == [200, "%PDF"], pdf
         recipients = {channel: f"report-{channel.lower()}-{uuid4().hex[:10]}@example.test" for channel in ("LINK", "PDF")}
@@ -272,7 +284,7 @@ def main():
         expect(owner.get_by_role("button", name="Встреча по проверке календаря")).to_be_visible()
         print("PASS manual calendar event and authenticated PDF", flush=True)
 
-        checked(owner, "/api/templates/briefs", "POST", {"title": "Бриф приёмки",
+        brief_template = checked(owner, "/api/templates/briefs", "POST", {"title": "Бриф приёмки",
             "questions": [{"fieldType": "TEXT", "question": "Цель проекта", "isRequired": True}]})
         owner.goto(workspace + "/clients?search=" + quote(client["name"]))
         owner.locator("tbody tr").filter(has_text=client["name"]).get_by_role("button", name="Создать ссылку", exact=True).click()
@@ -290,30 +302,25 @@ def main():
 
         project_path = f"/api/projects/{project['id']}"
         brief = checked(owner, f"/api/clients/{client['id']}")["brief"]
+        checked(owner, f"/api/lifecycle/{brief_template['id']}", "POST", {"kind": "brief-template", "operation": "archive"})
         for kind, record in (("project", project), ("brief", brief)):
-            checked(owner, f"/api/lifecycle/{record['id']}", "POST", {"kind": kind, "operation": "archive"})
-        owner.goto(workspace + "/lifecycle?kind=project&state=archive")
-        expect(owner.get_by_role("heading", name=long_name, exact=True)).to_be_visible()
-        owner.get_by_label("Тип объектов").select_option("brief")
-        owner.wait_for_url("**/lifecycle?kind=brief&state=archive")
-        brief_name = owner.get_by_role("heading", name="Бриф приёмки", exact=True)
-        expect(brief_name).to_be_visible()
-        expect(owner.get_by_role("heading", name=long_name, exact=True)).to_have_count(0)
+            checked(owner, f"/api/lifecycle/{record['id']}", "POST", {"kind": kind, "operation": "trash"})
+        owner.goto(workspace + "/lifecycle?kind=brief-template&state=archive")
+        template_name = owner.get_by_role("heading", name="Бриф приёмки", exact=True)
+        expect(template_name).to_be_visible()
+        expect(owner.get_by_label("Тип объектов").locator("option[value='project']")).to_have_count(0)
         owner.reload()
-        expect(brief_name).to_be_visible()
-        screenshot(owner, "08-archive-brief-filter")
-        owner.evaluate("""() => {
-            const select = document.querySelector('select[aria-label="Тип объектов"]')
-            select.value = 'project'
-            select.dispatchEvent(new Event('input', { bubbles: true }))
-            document.querySelectorAll('[aria-label="Состояние объектов"] button')[1].click()
-        }""")
+        expect(template_name).to_be_visible()
+        screenshot(owner, "08-archive-brief-template")
+        owner.get_by_role("button", name="Корзина", exact=True).click()
+        owner.get_by_label("Тип объектов").select_option("project")
         owner.wait_for_url("**/lifecycle?kind=project&state=trash")
-        expect(owner.get_by_role("heading", name=long_name, exact=True)).to_have_count(0)
+        expect(owner.get_by_role("heading", name=long_name, exact=True)).to_be_visible()
         owner.reload()
         expect(owner.get_by_role("button", name="Корзина", exact=True)).to_have_attribute("aria-pressed", "true")
         expect(owner.get_by_label("Тип объектов")).to_have_value("project")
-        for kind, record in (("project", project), ("brief", brief)):
+        screenshot(owner, "11-working-project-trash")
+        for kind, record in (("project", project), ("brief", brief), ("brief-template", brief_template)):
             checked(owner, f"/api/lifecycle/{record['id']}", "POST", {"kind": kind, "operation": "restore"})
         checked(owner, project_path + "/members", "POST", {"userId": colleague_user["id"], "projectRole": "EXECUTOR"})
         colleague.goto(workspace + f"/projects/{project['id']}")
@@ -374,10 +381,19 @@ def main():
         owner.get_by_role("button", name="Открыть меню").click()
         owner.get_by_role("button", name="Уведомления", exact=True).click()
         expect(owner.get_by_text("Уведомления", exact=True).last).to_be_visible()
-        owner.goto(workspace + f"/tasks/new?project={project['id']}")
+        owner.goto(workspace + f"/projects/{project['id']}#month")
+        owner.get_by_role("link", name="Добавить задачу", exact=True).click()
         form = owner.locator("#task-form")
         expect(form.locator("#new-task-project")).to_have_text(long_name)
         expect(form.locator("select#new-task-project")).to_have_count(0)
+        expect(form.get_by_text("Месяц плана", exact=True)).to_be_visible()
+        for label in ("Пункт дорожной карты", "Родительская задача", "Роль"):
+            expect(form.get_by_text(label, exact=True)).to_have_count(0)
+        form.get_by_text("Выберите сотрудников", exact=True).first.click()
+        owner.get_by_role("option", name="Тест Этапа", exact=True).first.click()
+        owner.keyboard.press("Escape")
+        expect(form.get_by_text("Тест Этапа", exact=True).first).to_be_visible()
+        screenshot(owner, "12-free-task-from-month")
         form.get_by_placeholder("Кратко и по делу").fill("Задача с мобильной ширины")
         with owner.expect_response(lambda response: response.url == workspace + "/api/tasks" and response.request.method == "POST") as created:
             form.get_by_role("button", name="Создать", exact=True).click()
@@ -392,24 +408,42 @@ def main():
         editing.get_by_role("button", name="Сохранить", exact=True).click()
         expect(editing).to_have_count(0)
         assert checked(owner, f"/api/tasks/{created_id}")["title"] == "Изменена на мобильной ширине"
-        owner.get_by_role("button", name="Время", exact=True).click()
-        time = owner.get_by_role("dialog")
-        time.get_by_role("spinbutton").fill("1.25")
-        time.get_by_role("button", name="Сохранить", exact=True).click()
-        expect(owner.locator("#comments").get_by_text("Время ·", exact=False)).to_be_visible()
-        owner.get_by_role("button", name="Расход", exact=True).click()
-        expense = owner.get_by_role("dialog")
-        expense.locator("input[required]").nth(0).fill("Расход с мобильной ширины")
-        expense.locator("input[required]").nth(1).fill("1500")
-        expense.get_by_role("button", name="Сохранить", exact=True).click()
-        expect(owner.locator("#comments").get_by_text("Расход с мобильной ширины", exact=False)).to_be_visible()
+        def add_draft(button, amount, description=None):
+            owner.get_by_role("button", name=button, exact=True).click()
+            editor = owner.get_by_role("dialog")
+            if description:
+                editor.locator("input[required]").nth(0).fill(description)
+                editor.locator("input[required]").nth(1).fill(amount)
+            else:
+                editor.get_by_role("spinbutton").fill(amount)
+            editor.get_by_role("button", name="Сохранить", exact=True).click()
+            expect(editor).to_have_count(0)
+
         history = owner.get_by_role("list", name="История обсуждения")
         box = owner.get_by_role("textbox", name="Текст сообщения")
+        add_draft("Время", "10")
+        add_draft("Расход", "999", "Черновик к отмене")
+        owner.get_by_role("button", name="Отменить черновик").click()
+        expect(owner.get_by_text("Черновик к отмене", exact=False)).to_have_count(0)
+        path = f"/api/tasks/{created_id}"
+        assert checked(owner, path + "/time") == []
+        assert checked(owner, project_path + f"/budget?taskId={created_id}")["taskEntries"] == []
+        add_draft("Время", "1.25")
+        add_draft("Время", "0.75")
+        add_draft("Расход", "1500", "Расход с мобильной ширины")
+        add_draft("Расход", "600", "Материалы по задаче")
+        expect(owner.get_by_text("К черновику комментария", exact=True)).to_be_visible()
+        assert checked(owner, path)["actualHours"] == 0
+        screenshot(owner, "13-comment-activity-draft")
         first = "Результат работы для обсуждения"
         for index in range(6):
             box.fill(f"{first} {index + 1}")
             owner.get_by_role("button", name="Отправить", exact=True).click()
             expect(history.get_by_text(f"{first} {index + 1}", exact=True)).to_have_count(1)
+        with_activity = history.locator("li[data-msg]").filter(has_text=f"{first} 1")
+        expect(with_activity.get_by_text("Затраченное время ·", exact=False)).to_have_count(2)
+        expect(with_activity.get_by_text("Расход с мобильной ширины", exact=False)).to_be_visible()
+        expect(with_activity.get_by_text("Материалы по задаче", exact=False)).to_be_visible()
         assert history.get_by_text(f"{first} 1", exact=True).evaluate("(first, last) => Boolean(first.compareDocumentPosition(last) & 4)",
             history.get_by_text(f"{first} 6", exact=True).element_handle())
         owner.wait_for_function("""() => {
@@ -430,8 +464,8 @@ def main():
             expect(editor).to_have_count(0)
         expect(comment.get_by_text("Затраченное время ·", exact=False)).to_contain_text("0,5 ч")
         expect(comment.get_by_text("Работа из обсуждения", exact=False)).to_be_visible()
-        assert checked(owner, f"/api/tasks/{created_id}")["actualHours"] == 1.75
-        comment.scroll_into_view_if_needed()
+        assert checked(owner, f"/api/tasks/{created_id}")["actualHours"] == 2.5
+        with_activity.scroll_into_view_if_needed()
         screenshot(owner, "04-task-discussion-mobile")
         owner.goto(workspace + f"/projects/{project['id']}#budget")
         expect(owner.get_by_role("heading", name="Бюджет и расходы", exact=True)).to_be_visible()
@@ -444,8 +478,23 @@ def main():
         contractor_time = contractor.get_by_role("dialog")
         contractor_time.get_by_role("spinbutton").fill("0.5")
         contractor_time.get_by_role("button", name="Сохранить", exact=True).click()
+        contractor.get_by_role("textbox", name="Текст сообщения").fill("Работа подрядчика")
+        contractor.get_by_role("button", name="Отправить", exact=True).click()
         expect(contractor.get_by_text("Время · 0,5 ч", exact=True)).to_be_visible()
         print("PASS mobile menu, notification center, task create/edit, time, expense and contractor", flush=True)
+
+        owner.goto(workspace + f"/tasks/{created_id}")
+        owner.get_by_role("link", name="Добавить", exact=True).click()
+        child_form = owner.locator("#task-form")
+        expect(child_form.get_by_text("Изменена на мобильной ширине", exact=True)).to_be_visible()
+        expect(child_form.locator("select#new-task-project")).to_have_count(0)
+        child_form.get_by_placeholder("Кратко и по делу").fill("Подзадача из родительской карточки")
+        with owner.expect_response(lambda response: response.url == workspace + "/api/tasks" and response.request.method == "POST") as child:
+            child_form.get_by_role("button", name="Создать", exact=True).click()
+        assert child.value.ok, child.value.text()
+        child_detail = checked(owner, f"/api/tasks/{child.value.json()['id']}")
+        assert child_detail["parent"]["id"] == created_id and child_detail["projectId"] == project["id"]
+        print("PASS subtask inherits its parent and project", flush=True)
 
         verify_carryover(owner, colleague, workspace, actor["id"], colleague_user["id"])
 

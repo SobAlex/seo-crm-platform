@@ -1,4 +1,6 @@
 <script lang="ts">
+export type DraftExpense = Pick<ExpenseEntry, 'description' | 'amount' | 'source' | 'category' | 'incurredOn' | 'attachment'>
+
 export interface ExpenseEntry {
   id: string
   commentId: string | null
@@ -17,11 +19,11 @@ export interface ExpenseEntry {
 <script setup lang="ts">
 import { expenseCategories, expenseSources } from '~/types/tasks'
 const props = defineProps<{ projectId: string; taskId: string }>()
-const emit = defineEmits<{ changed: [] }>()
+const emit = defineEmits<{ changed: []; draft: [index: number, entry: DraftExpense] }>()
 const { uploadFile, isUploading } = useFileUpload({ maxMb: 20 })
 const notify = useNotify()
 const pending = ref(false)
-const draft = ref<(Omit<ExpenseEntry, 'id' | 'createdAt' | 'authorId' | 'voidedAt'> & { id?: string; voided: boolean; reason: string; requestId?: string }) | null>(null)
+const draft = ref<(Omit<ExpenseEntry, 'id' | 'createdAt' | 'authorId' | 'voidedAt'> & { id?: string; voided: boolean; reason: string; requestId?: string; draftIndex?: number }) | null>(null)
 const choices = (labels: Record<string, string>) => Object.entries(labels).map(([value, label]) => ({ value, label }))
 
 function open(entry?: ExpenseEntry, voided = false, commentId?: string) {
@@ -32,7 +34,12 @@ function open(entry?: ExpenseEntry, voided = false, commentId?: string) {
   }
 }
 
-defineExpose({ open })
+function openDraft(index: number, entry?: DraftExpense) {
+  open()
+  if (draft.value) Object.assign(draft.value, entry, { draftIndex: index })
+}
+
+defineExpose({ open, openDraft })
 
 async function attach(event: Event) {
   const file = (event.target as HTMLInputElement).files?.[0]
@@ -47,8 +54,13 @@ async function save() {
   pending.value = true
   try {
     const base = `/api/projects/${encodeURIComponent(props.projectId)}/budget/expenses`
-    const { id, attachment, voided, reason, requestId, commentId, ...fields } = draft.value
+    const { id, attachment, voided, reason, requestId, commentId, draftIndex, ...fields } = draft.value
     const body = { ...fields, amount: fields.amount.trim().replace(',', '.'), taskId: props.taskId }
+    if (draftIndex !== undefined) {
+      emit('draft', draftIndex, { ...fields, amount: body.amount, attachment })
+      draft.value = null
+      return
+    }
     await crmFetch(id ? `${base}/${encodeURIComponent(id)}` : base, {
       method: id ? 'PATCH' : 'POST', body: id ? (voided ? { taskId: props.taskId, voided, reason }
         : { ...body, reason, attachmentUrl: attachment?.url ?? null }) : { ...body, attachmentUrl: attachment?.url, requestId, commentId: commentId ?? undefined }
@@ -64,7 +76,7 @@ async function save() {
 </script>
 
 <template>
-  <UiSheet :model-value="Boolean(draft)" :title="draft?.voided ? 'Аннулировать расход' : draft?.id ? 'Изменить расход' : draft?.commentId ? 'Добавить расход к комментарию' : 'Добавить расход'"
+  <UiSheet :model-value="Boolean(draft)" :title="draft?.voided ? 'Аннулировать расход' : draft?.id ? 'Изменить расход' : (draft?.commentId || draft?.draftIndex !== undefined) ? 'Добавить расход к комментарию' : 'Добавить расход'"
     :pending="pending || isUploading" :submit="draft?.voided ? 'Аннулировать' : 'Сохранить'" manual
     @update:model-value="value => { if (!value) draft = null }" @submit="save">
     <div v-if="draft" class="grid gap-3 sm:grid-cols-2">

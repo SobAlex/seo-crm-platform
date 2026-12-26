@@ -7,7 +7,7 @@ import { bindAttachments } from '../../files/attachments';
 import { projectWhere, taskViewWhere } from '../../object-access';
 import { PrismaService } from '../../prisma/prisma.service';
 import { resolveProjectId } from '../slugs';
-import { MONTH, type BudgetConditionsDto, type CorrectExpenseDto, type CreateExpenseDto } from './dto';
+import { MONTH, type BudgetConditionsDto, type CorrectExpenseDto, type CreateExpenseDto, type ExpenseInputDto } from './dto';
 
 const zero = new Prisma.Decimal(0);
 
@@ -164,6 +164,22 @@ export class BudgetService {
   }
 
   async create(actor: AuthPayload, rawId: string, dto: CreateExpenseDto) {
+    return this.transact(actor, rawId, 'finance.expense.write',
+      (tx, project, liveActor) => this.saveExpense(tx, liveActor, project, dto));
+  }
+
+  async createCommentExpenses(tx: Prisma.TransactionClient, actor: AuthPayload, projectId: string,
+    taskId: string, commentId: string, expenses: ExpenseInputDto[],
+  ) {
+    const project = await this.project(tx, actor, projectId, 'finance.expense.write');
+    for (const expense of expenses) {
+      await this.saveExpense(tx, actor, project, { ...expense, taskId, commentId });
+    }
+  }
+
+  private async saveExpense(tx: Prisma.TransactionClient, actor: AuthPayload,
+    project: Awaited<ReturnType<BudgetService['project']>>, dto: CreateExpenseDto,
+  ) {
     const incurredOn = new Date(dto.incurredOn + 'T00:00:00Z');
     if (!Number.isFinite(incurredOn.getTime()) || incurredOn.toISOString().slice(0, 10) !== dto.incurredOn) {
       throw new BadRequestException('Некорректная дата расхода');
@@ -172,43 +188,41 @@ export class BudgetService {
     if (!description) throw new BadRequestException('Опишите расход');
     const month = monthKey(incurredOn);
     const periodMonth = monthStart(month);
-    return this.transact(actor, rawId, 'finance.expense.write', async (tx, project, liveActor) => {
-      if (!dto.taskId) throw new ForbiddenException('Добавьте расход из задачи');
-      await this.task(tx, liveActor, project.id, dto.taskId);
-      if (dto.requestId) {
-        const existing = await tx.projectExpense.findUnique({
-          where: { companyId_authorId_requestId: { companyId: actor.companyId, authorId: actor.sub, requestId: dto.requestId } },
-        });
-        if (existing) {
-          if (existing.projectId !== project.id || existing.taskId !== dto.taskId || existing.commentId !== (dto.commentId ?? null)) {
-            throw new ConflictException('Запрос уже использован');
-          }
-          return expenseDto(existing);
+    if (!dto.taskId) throw new ForbiddenException('Добавьте расход из задачи');
+    await this.task(tx, actor, project.id, dto.taskId);
+    if (dto.requestId) {
+      const existing = await tx.projectExpense.findUnique({
+        where: { companyId_authorId_requestId: { companyId: actor.companyId, authorId: actor.sub, requestId: dto.requestId } },
+      });
+      if (existing) {
+        if (existing.projectId !== project.id || existing.taskId !== dto.taskId || existing.commentId !== (dto.commentId ?? null)) {
+          throw new ConflictException('Запрос уже использован');
         }
+        return expenseDto(existing);
       }
-      if (dto.commentId && !await tx.taskComment.findFirst({
-        where: { id: dto.commentId, taskId: dto.taskId, removedAt: null }, select: { id: true },
-      })) throw new NotFoundException('Комментарий не найден');
-      const key = { companyId: actor.companyId, projectId: project.id, periodMonth };
-      const openPeriod = month >= monthKey(new Date());
-      await tx.projectBudgetPeriod.upsert({
-        where: { companyId_projectId_periodMonth: key }, update: {},
-        create: { ...key,
-          budget: openPeriod ? project.monthlyBudget : null,
-          hourlyRate: openPeriod ? project.hourlyRate ?? project.client?.hourlyRate ?? null : null },
-      });
-      const expense = await tx.projectExpense.create({
-        data: {
-          ...key, authorId: actor.sub, taskId: dto.taskId, commentId: dto.commentId, incurredOn, category: dto.category, source: dto.source,
-          description, amount: dto.amount, requestId: dto.requestId,
-        },
-      });
-      if (!dto.attachmentUrl) return expenseDto(expense);
-      const [attachment] = await bindAttachments(tx, liveActor, 'EXPENSE', expense.id, [dto.attachmentUrl]);
-      return expenseDto(await tx.projectExpense.update({
-        where: { id: expense.id }, data: { attachment: { ...attachment } },
-      }));
+    }
+    if (dto.commentId && !await tx.taskComment.findFirst({
+      where: { id: dto.commentId, taskId: dto.taskId, removedAt: null }, select: { id: true },
+    })) throw new NotFoundException('Комментарий не найден');
+    const key = { companyId: actor.companyId, projectId: project.id, periodMonth };
+    const openPeriod = month >= monthKey(new Date());
+    await tx.projectBudgetPeriod.upsert({
+      where: { companyId_projectId_periodMonth: key }, update: {},
+      create: { ...key,
+        budget: openPeriod ? project.monthlyBudget : null,
+        hourlyRate: openPeriod ? project.hourlyRate ?? project.client?.hourlyRate ?? null : null },
     });
+    const expense = await tx.projectExpense.create({
+      data: {
+        ...key, authorId: actor.sub, taskId: dto.taskId, commentId: dto.commentId, incurredOn, category: dto.category, source: dto.source,
+        description, amount: dto.amount, requestId: dto.requestId,
+      },
+    });
+    if (!dto.attachmentUrl) return expenseDto(expense);
+    const [attachment] = await bindAttachments(tx, actor, 'EXPENSE', expense.id, [dto.attachmentUrl]);
+    return expenseDto(await tx.projectExpense.update({
+      where: { id: expense.id }, data: { attachment: { ...attachment } },
+    }));
   }
 
   async correct(actor: AuthPayload, rawId: string, id: string, dto: CorrectExpenseDto) {

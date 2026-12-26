@@ -634,7 +634,7 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
     const reactivate = () => call('put', '/api/projects/' + paused.id, tenant.workspace, tenant.host)
       .send({ name: 'Пауза', status: 'ACTIVE' });
     await reactivate().expect(403);
-    await call('post', '/api/projects/' + active.id + '/archive', tenant.workspace, tenant.host).expect(201);
+    await call('delete', '/api/projects/' + active.id, tenant.workspace, tenant.host).expect(200);
     await reactivate().expect(200);
     const { body: billing } = await call('get', '/api/billing/current', tenant.workspace, tenant.host).expect(200);
     expect(billing).toMatchObject({ maxProjects: 1, projectsUsed: 1 });
@@ -936,6 +936,67 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
       expect(body).toHaveLength(502);
       expect((body as { id: string }[]).some(row => row.id === taskId)).toBe(true);
     });
+  });
+
+  it('commits a comment and all of its ledger entries once and rolls them back together', async () => {
+    const tenant = await register('comment-ledger');
+    const project = await prisma.project.create({ data: { companyId: tenant.id, name: 'Журнал обсуждения' } });
+    const task = (await call('post', '/api/tasks', tenant.workspace, tenant.host)
+      .send({ projectId: project.id, title: 'Учёт работы', assigneeId: tenant.userId }).expect(201)).body as { id: string };
+    const post = () => call('post', `/api/tasks/${task.id}/comments`, tenant.workspace, tenant.host);
+    const expense = { incurredOn: '2026-12-23', category: 'DEVELOPMENT', source: 'PROJECT_BUDGET', amount: '200', description: 'Материалы' };
+    const request = { requestId: randomUUID(), text: 'Записи выполненной работы', timeEntries: [{ hours: 1.5 }, { hours: 2 }],
+      expenses: [expense, { ...expense, amount: '300' }] };
+    await post().send({ ...request, expenses: [expense, { ...expense, incurredOn: '2026-02-30' }] }).expect(400);
+    expect(await prisma.taskComment.count({ where: { taskId: task.id } })).toBe(0);
+    expect(await prisma.taskTimeLog.count({ where: { taskId: task.id } })).toBe(0);
+    expect(await prisma.projectExpense.count({ where: { taskId: task.id } })).toBe(0);
+    await Promise.all([post().send(request).expect(201), post().send(request).expect(201)]);
+    const comment = await prisma.taskComment.findFirstOrThrow({ where: { taskId: task.id }, include: { timeEntries: true, expenses: true } });
+    expect(comment.timeEntries).toHaveLength(2);
+    expect(comment.expenses.map(row => Number(row.amount)).sort()).toEqual([200, 300]);
+    expect(await prisma.taskComment.count({ where: { taskId: task.id } })).toBe(1);
+    expect(Number((await prisma.task.findUniqueOrThrow({ where: { id: task.id } })).actualHours)).toBe(3.5);
+    await call('post', `/api/tasks/${task.id}/comments`, b.workspace, b.host).send(request).expect(404);
+  });
+
+  it('notifies every eligible participant once per status change and keeps historical remarks immutable', async () => {
+    const tenant = await register('status-participants');
+    const project = await prisma.project.create({ data: { name: 'Статусы участников', companyId: tenant.id } });
+    const people = [];
+    for (const suffix of ['reporter', 'worker', 'watcher', 'denied', 'disabled']) {
+      const address = email('status-' + suffix);
+      await inviteAndDeliver(tenant, address, 'seo_specialist');
+      const account = (await accept(mailbox.get(address)!).expect(201)).body as { sessionToken: string };
+      const token = await enter(account.sessionToken, tenant.host);
+      const profile = (await call('get', '/api/auth/me', token, tenant.host).expect(200)).body as { id: string };
+      if (suffix !== 'denied') await prisma.projectMember.create({
+        data: { companyId: tenant.id, projectId: project.id, userId: profile.id, projectRole: 'EXECUTOR' },
+      });
+      people.push({ id: profile.id, token });
+    }
+    const [reporter, assignee, watcher, denied, disabled] = people;
+    const { id } = (await call('post', '/api/tasks', tenant.workspace, tenant.host)
+      .send({ projectId: project.id, title: 'Работа команды', reporterId: reporter.id, assigneeId: assignee.id,
+        collaboratorIds: [watcher.id, denied.id, disabled.id], watcherIds: [assignee.id, watcher.id] })
+      .expect(201)).body as { id: string };
+    await prisma.companyMember.update({ where: { companyId_userId: { companyId: tenant.id, userId: disabled.id } }, data: { isActive: false } });
+    const status = () => call('patch', `/api/tasks/${id}/status`, tenant.workspace, tenant.host).send({ status: 'ON_REVIEW' }).expect(200);
+    await Promise.all([status(), status()]);
+    const events = await prisma.notification.findMany({ where: { companyId: tenant.id, objectId: id, type: 'TASK_STATUS_CHANGED' } });
+    expect(events.map(row => row.userId).sort()).toEqual([reporter.id, assignee.id, watcher.id].sort());
+    expect(events.every(row => row.title === 'Работа команды' && row.message.includes('Запланирована → На проверке') &&
+      row.actorId === tenant.userId && row.link === '/tasks/' + id)).toBe(true);
+    const remark = (await call('post', `/api/tasks/${id}/rework`, reporter.token, tenant.host)
+      .send({ text: 'Неизменяемое замечание', requestId: randomUUID() }).expect(201)).body as { id: string };
+    expect(remark.id).toBe(id);
+    const note = await prisma.taskComment.findFirstOrThrow({ where: { taskId: id, rework: { isNot: null } } });
+    const notePath = `/api/tasks/${id}/comments/${note.id}`;
+    await call('patch', notePath, reporter.token, tenant.host).send({ text: 'Заменить', attachments: [] }).expect(409);
+    await call('delete', notePath, reporter.token, tenant.host).expect(409);
+    expect(await prisma.notification.count({ where: { companyId: tenant.id, link: `/tasks/${id}#comment-${note.id}` } })).toBe(2);
+    const detail = (await call('get', `/api/tasks/${id}`, assignee.token, tenant.host).expect(200)).body as { comments: unknown[] };
+    expect(detail.comments).toContainEqual(expect.objectContaining({ id: note.id, text: 'Неизменяемое замечание', canEdit: false }));
   });
 
   it('uses the same monthly ledger for project and task expenses and retains the period conditions', async () => {
@@ -1255,7 +1316,7 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
     await call('post', path + '/roadmap', tenant.workspace, tenant.host).send({ replace: true }).expect(201);
     expect((await get()).roadmapStages).toHaveLength(0);
     expect((await get()).tasks.map(({ id }: { id: string }) => id)).toContain(loadedTask);
-    expect((await prisma.projectRoadmap.findUniqueOrThrow({ where: { id: workingMap.id } })).archivedAt).toBeInstanceOf(Date);
+    expect((await prisma.projectRoadmap.findUniqueOrThrow({ where: { id: workingMap.id } })).trashedAt).toBeInstanceOf(Date);
     const { body: newTask } = await call('post', '/api/tasks/' + loadedTask + '/duplicate', tenant.workspace, tenant.host)
       .send({ requestId: randomUUID() }).expect(201);
     await call('post', path + '/monthly-plans/' + period + '/tasks', tenant.workspace, tenant.host)
@@ -1420,7 +1481,7 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
     const { body: liveLink } = await call('post', publication(second.id) + '/links', tenant.workspace, tenant.host).expect(201);
     const archivedPath = '/api' + new URL(liveLink.url).pathname;
     await call('get', archivedPath).expect(200);
-    await call('post', '/api/projects/' + project.id + '/archive', tenant.workspace, tenant.host).expect(201);
+    await call('delete', '/api/projects/' + project.id, tenant.workspace, tenant.host).expect(200);
     await call('get', archivedPath).expect(404);
     await call('get', archivedPath + '/pdf').expect(404);
     expect(await prisma.reportPublication.count({ where: { reportId: report.id } })).toBe(2);
@@ -1481,7 +1542,26 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
     await staff('post', path + '/' + managerReview.id + '/decision').send({ status: 'REJECTED', comment: 'Уточните источник' }).expect(201);
     const { body: managerRevision } = await staff('post', path).send({ title: 'Редакция менеджеру', priorApprovalId: managerReview.id }).expect(201);
     await staff('post', path + '/' + managerRevision.id + '/ready').expect(201);
-    await staff('post', path + '/' + managerRevision.id + '/decision').send({ status: 'APPROVED' }).expect(201);
+    await staff('post', path + '/' + managerRevision.id + '/decision').send({ status: 'APPROVED' }).expect(400);
+    await staff('post', path + '/' + managerRevision.id + '/decision')
+      .send({ status: 'APPROVED', comment: 'Проверено владельцем проекта' }).expect(201);
+    const managerEmail = email('approval-manager');
+    await inviteAndDeliver(tenant, managerEmail, 'account_manager');
+    const managerAccount = (await accept(mailbox.get(managerEmail)!).expect(201)).body as { sessionToken: string };
+    const managerSession = await enter(managerAccount.sessionToken, tenant.host);
+    const managerProfile = (await call('get', '/api/auth/me', managerSession, tenant.host).expect(200)).body as { id: string };
+    await prisma.projectMember.create({ data: {
+      companyId: tenant.id, userId: managerProfile.id, projectId: project.id, projectRole: 'PM', isPrimary: true,
+    } });
+    const otherMaterial = (await staff('post', path).send({ title: 'Материал для отдельного менеджера', taskId: task.id }).expect(201)).body as { id: string };
+    const decisionPath = path + '/' + otherMaterial.id + '/decision';
+    await staff('post', path + '/' + otherMaterial.id + '/ready').expect(201);
+    const decision = { status: 'APPROVED', comment: 'Проверено ответственным менеджером' };
+    await staff('post', decisionPath).send(decision).expect(403);
+    await call('post', decisionPath, managerSession, tenant.host).send(decision).expect(201);
+    expect(await prisma.clientApproval.findUniqueOrThrow({ where: { id: otherMaterial.id } })).toMatchObject({
+      respondedById: managerProfile.id, respondedAt: expect.any(Date), clientComment: decision.comment, status: 'APPROVED',
+    });
     await taskTransition('submit').expect(201);
     await taskTransition('accept').expect(409);
     const approvals = '/api/portal/approvals';
@@ -1498,7 +1578,8 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
       await taskTransition('accept').expect(409);
       const { body: revision } = await staff('post', path).send({ title: 'Уточнённые материалы', priorApprovalId: approval.id }).expect(201);
       await staff('post', path + '/' + revision.id + '/ready').expect(201);
-      await send(revision.id).expect(201);
+      await call('post', path + '/' + revision.id + '/send', managerSession, tenant.host)
+        .send({ recipientUserId: recipient.portalUserId }).expect(201);
       await portal('post', approvals + '/' + revision.id + '/respond', actual).send({ status: 'APPROVED' }).expect(201);
     }
     await taskTransition('accept').expect(201);
@@ -1544,7 +1625,7 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
     await staff('get', '/api/briefs/' + reopened.id).expect(200).expect(({ body }) => expect(body.questions[0].textAnswer).toBe(''));
   });
 
-  it('filters archive and trash by all supported record kinds and restores the original records', async () => {
+  it('archives only templates, filters trash for all kinds and preserves existing archived work', async () => {
     const tenant = await register('lifecycle-kind-filters');
     const api = (method: 'get' | 'post', path: string) => call(method, path, tenant.workspace, tenant.host);
     const client = await prisma.client.create({ data: { companyId: tenant.id, name: 'Клиент архива' } });
@@ -1561,22 +1642,47 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
     const plan = await prisma.projectMonthlyPlan.findFirstOrThrow({ where: { projectId: stage.projectId } });
     const records = { client: client.id, project: project.id, task: (task.body as { id: string }).id, roadmap: roadmapId,
       stage: stage.id, work: work.id, plan: plan.id, report: (report.body as { id: string }).id, brief: brief.id };
-    const registry = (kind: string, state: 'archive' | 'trash') => api('get', `/api/lifecycle?kind=${kind}&state=${state}`).expect(200);
-    for (const [kind, id] of Object.entries(records)) {
-      const change = (operation: string) => api('post', '/api/lifecycle/' + id).send({ kind, operation }).expect(201);
-      for (const [operation, other] of [['archive', 'trash'], ['trash', 'archive']] as const) {
-        await change(operation);
-        expect(((await registry(kind, operation)).body as { id: string }[]).map(row => row.id)).toEqual([id]);
-        expect((await registry(kind, other)).body).toEqual([]);
-        expect((await registry(kind === 'brief' ? 'project' : 'brief', operation)).body).toEqual([]);
-        await change('restore');
-        expect((await registry(kind, operation)).body).toEqual([]);
-      }
+    const type = await prisma.projectType.create({ data: { companyId: tenant.id, name: 'Тип' } });
+    const roadmapTemplate = await prisma.roadmapTemplate.create({ data: { projectTypeId: type.id, name: 'Карта' } });
+    const planTemplate = await prisma.monthlyPlanTemplate.create({ data: { projectTypeId: type.id, name: 'План' } });
+    const workflow = await prisma.workflowCategory.create({ data: { companyId: tenant.id, name: 'Процесс', color: 'blue' } });
+    const briefTemplate = await prisma.briefTemplate.create({ data: { companyId: tenant.id, title: 'Шаблон брифа' } });
+    const templates = { 'project-type': type.id, 'roadmap-template': roadmapTemplate.id, 'plan-template': planTemplate.id,
+      'workflow-template': workflow.id, 'brief-template': briefTemplate.id };
+    const registry = (kind: string, state: 'archive' | 'trash' | 'legacy') => api('get', `/api/lifecycle?kind=${kind}&state=${state}`).expect(200);
+    const change = (kind: string, id: string, operation: string) => api('post', '/api/lifecycle/' + id).send({ kind, operation });
+    for (const [kind, id] of Object.entries(templates)) {
+      await change(kind, id, 'archive').expect(201);
+      expect((await registry(kind, 'archive')).body).toEqual([expect.objectContaining({ id })]);
+      await change(kind, id, 'restore').expect(201);
+      await change(kind, id, 'trash').expect(201);
+      expect((await registry(kind, 'trash')).body).toEqual([expect.objectContaining({ id })]);
+      await change(kind, id, 'restore').expect(201);
+      expect((await registry(kind, 'trash')).body).toEqual([]);
     }
-    expect(await prisma.activityLog.count({ where: { companyId: tenant.id, action: 'lifecycle.restore' } })).toBe(18);
+    for (const [kind, id] of Object.entries(records)) {
+      await change(kind, id, 'archive').expect(400);
+      await change(kind, id, 'trash').expect(201);
+      expect((await registry(kind, 'trash')).body).toEqual([expect.objectContaining({ id })]);
+      expect((await registry(kind, 'archive')).body).toEqual([]);
+      await change(kind, id, 'restore').expect(201);
+      expect((await registry(kind, 'trash')).body).toEqual([]);
+    }
+    await prisma.clientBrief.update({ where: { id: brief.id }, data: { archivedAt: new Date('2026-12-01') } });
+    expect((await registry('brief', 'archive')).body).toEqual([]);
+    expect((await registry('brief', 'legacy')).body).toEqual([expect.objectContaining({ id: brief.id })]);
+    expect((await registry('brief', 'trash')).body).toEqual([]);
+    await change('brief', brief.id, 'restore').expect(201);
+    expect((await registry('brief', 'legacy')).body).toEqual([]);
+    await change('roadmap-template', roadmapTemplate.id, 'archive').expect(201);
+    await api('post', path + '/roadmap').send({ templateId: roadmapTemplate.id, replace: true }).expect(404);
+    await change('workflow-template', workflow.id, 'trash').expect(201);
+    await api('post', '/api/tasks').send({ projectId: project.id, title: 'Скрытый процесс', categoryId: workflow.id }).expect(404);
+    expect(await prisma.projectRoadmapItem.count({ where: { id: work.id } })).toBe(1);
+    expect(await prisma.activityLog.count({ where: { companyId: tenant.id, action: 'lifecycle.restore' } })).toBe(20);
   });
 
-  it('restores records without duplicating them, enforces active quota and archives expired trash without destroying work', async () => {
+  it('restores records without duplicating them, enforces active quota and retains expired trash without changing its type', async () => {
     const tenant = await register('record-lifecycle');
     await prisma.subscription.update({ where: { companyId: tenant.id }, data: { maxProjects: 1 } });
     const api = (method: 'get' | 'post' | 'delete', path: string) => call(method, path, tenant.workspace, tenant.host);
@@ -1586,7 +1692,7 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
     await api('post', '/api/tasks/' + task.id + '/time').send({ hours: 1, requestId: randomUUID() }).expect(201);
     const change = (kind: string, id: string, operation: string, confirmation?: string) => api('post', '/api/lifecycle/' + id)
       .send({ kind, operation, confirmation });
-    await change('project', project.id, 'archive').expect(201);
+    await change('project', project.id, 'trash').expect(201);
     await api('get', '/api/projects').expect(200).expect(({ body }) => expect(body).toEqual([]));
     const { body: replacement } = await create('Другой проект');
     await change('project', project.id, 'restore').expect(403);
@@ -1596,13 +1702,13 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
     await api('delete', '/api/tasks/' + task.id).expect(200);
     await change('task', task.id, 'purge', 'DELETE').expect(409);
     await prisma.task.update({ where: { id: task.id }, data: { trashedAt: new Date(Date.now() - 31 * 86_400_000) } });
-    await api('get', '/api/lifecycle?kind=task&state=trash').expect(200).expect(({ body }) => expect(body).toEqual([]));
+    await api('get', '/api/lifecycle?kind=task&state=trash').expect(200)
+      .expect(({ body }) => expect(body).toEqual([expect.objectContaining({ id: task.id })]));
     const retained = await prisma.task.findUniqueOrThrow({ where: { id: task.id } });
-    expect(retained.archivedAt).toBeInstanceOf(Date);
-    expect(retained.trashedAt).toBeNull();
+    expect(retained.archivedAt).toBeNull();
+    expect(retained.trashedAt).toBeInstanceOf(Date);
+    await change('task', task.id, 'restore').expect(409);
     expect(await prisma.taskTimeLog.count({ where: { taskId: task.id } })).toBe(1);
-    await change('task', task.id, 'restore').expect(201);
-    expect(await prisma.task.count({ where: { id: task.id, archivedAt: null, trashedAt: null } })).toBe(1);
 
     const empty = await prisma.project.create({ data: { companyId: tenant.id, name: 'Пустой проект', status: 'ON_HOLD' } });
     await change('project', empty.id, 'trash').expect(201);

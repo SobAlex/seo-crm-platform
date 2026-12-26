@@ -350,9 +350,10 @@ export class ProjectsService {
     const showCost = can(role, 'finance.cost.view', { isMember });
 
     const planTemplates = await this.prisma.monthlyPlanTemplate.findMany({
-      where: project.projectTypeId
-        ? { projectTypeId: project.projectTypeId, projectType: { companyId: actor.companyId } }
-        : { projectType: { companyId: actor.companyId } },
+      where: {
+        archivedAt: null, trashedAt: null, projectType: { companyId: actor.companyId, archivedAt: null, trashedAt: null },
+        ...(project.projectTypeId && { projectTypeId: project.projectTypeId }),
+      },
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
       include: { tasks: { orderBy: { sortOrder: 'asc' } } },
     });
@@ -498,6 +499,7 @@ export class ProjectsService {
         roadmapStageTitle: task.roadmapStage?.title ?? null,
         roadmapItemId: task.roadmapItemId,
         monthlyPlanId: task.monthlyPlanId,
+        additionalPlanTask: Boolean(task.monthlyPlanId && !task.planSourceKey),
         assigneeId: task.assigneeId,
         assigneeName: task.assignee ? `${task.assignee.firstName} ${task.assignee.lastName}`.trim() : null,
         assigneeInitials: task.assignee
@@ -534,6 +536,7 @@ export class ProjectsService {
   async create(actor: AuthPayload, dto: CreateProjectDto) {
     const start = monthDate(dto.startMonth);
     const status = dto.status ?? ProjectStatus.ACTIVE;
+    if (status === ProjectStatus.ARCHIVED) throw new BadRequestException('Используйте рабочий статус проекта');
     const created = await this.prisma.$transaction(async (tx) => {
       await lockCompany(tx, actor.companyId);
       const actingMember = await currentActor(tx, actor);
@@ -646,7 +649,7 @@ export class ProjectsService {
       const archiveChanged = dto.status !== undefined && (dto.status === ProjectStatus.ARCHIVED) !== wasArchived;
       if (archiveChanged) {
         await this.ownedProject(actingMember, id, 'project.archive', tx);
-        throw new ConflictException('Используйте архивирование или восстановление проекта');
+        throw new ConflictException('Восстановите проект в разделе «Архив и корзина»');
       }
       if (dto.status === ProjectStatus.ACTIVE && (current.status !== ProjectStatus.ACTIVE || current.archivedAt)) {
         await this.billing.assertProjectCapacity(actor.companyId, tx);
@@ -654,7 +657,7 @@ export class ProjectsService {
       const start = dto.startMonth ? monthDate(dto.startMonth) : current.startDate;
       const client = dto.clientId ? await this.ownedClient(tx, actor.companyId, dto.clientId) : null;
       const clientId = client?.id ?? current.clientId;
-      const projectTypeId = dto.projectTypeId
+      const projectTypeId = dto.projectTypeId && dto.projectTypeId !== current.projectTypeId
         ? await this.ownedType(tx, actor.companyId, dto.projectTypeId)
         : current.projectTypeId;
       const project = await tx.project.update({
@@ -1111,6 +1114,7 @@ export class ProjectsService {
       roadmapStageTitle: task.roadmapStage?.title ?? null,
       roadmapItemId: task.roadmapItemId,
       monthlyPlanId: task.monthlyPlanId,
+      additionalPlanTask: Boolean(task.monthlyPlanId && !task.planSourceKey),
       assigneeId: task.assigneeId,
       assigneeName: task.assignee ? `${task.assignee.firstName} ${task.assignee.lastName}`.trim() : null,
       assigneeInitials: task.assignee
@@ -1168,7 +1172,8 @@ export class ProjectsService {
   ): Promise<{ name?: string; templateId?: string; items: PlanWork[] }> {
     if (dto.planTemplateId) {
       const template = await tx.monthlyPlanTemplate.findFirst({
-        where: { id: dto.planTemplateId, projectType: { companyId: project.companyId },
+        where: { id: dto.planTemplateId, archivedAt: null, trashedAt: null,
+          projectType: { companyId: project.companyId, archivedAt: null, trashedAt: null },
           ...(project.projectTypeId && { projectTypeId: project.projectTypeId }) },
         include: { tasks: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } },
       });
@@ -1228,7 +1233,7 @@ export class ProjectsService {
     const periodMonth = monthDate(month);
     const current = await tx.projectMonthlyPlan.findFirst({ where: { projectId, periodMonth, archivedAt: null, trashedAt: null } });
     if (current && !options.replace) return current;
-    if (current) await tx.projectMonthlyPlan.update({ where: { id: current.id }, data: { archivedAt: new Date() } });
+    if (current) await tx.projectMonthlyPlan.update({ where: { id: current.id }, data: { trashedAt: new Date() } });
     return tx.projectMonthlyPlan.create({
       data: { projectId, periodMonth, monthIndex: 1, name: options.name || 'План ' + month,
         monthlyPlanTemplateId: options.sourceTemplateId },
@@ -1388,15 +1393,16 @@ export class ProjectsService {
   private async defaultRoadmapWorkflow(tx: Prisma.TransactionClient, projectId: string) {
     const roadmap = await tx.projectRoadmap.findFirst({
       where: { projectId, archivedAt: null, trashedAt: null },
-      select: { defaultWorkflow: { select: { id: true, archivedAt: true, statuses: {
+      select: { defaultWorkflow: { select: { id: true, archivedAt: true, trashedAt: true, statuses: {
         where: { archivedAt: null },
         orderBy: [{ isInitial: 'desc' }, { sortOrder: 'asc' }, { id: 'asc' }], take: 1, select: { id: true },
       } } } },
     });
-    const workflow = roadmap?.defaultWorkflow?.archivedAt ? null : roadmap?.defaultWorkflow;
+    const workflow = roadmap?.defaultWorkflow;
+    const available = workflow && !workflow.archivedAt && !workflow.trashedAt ? workflow : null;
     return {
-      categoryId: workflow?.id ?? null,
-      workflowStatusId: workflow?.statuses[0]?.id ?? null,
+      categoryId: available?.id ?? null,
+      workflowStatusId: available?.statuses[0]?.id ?? null,
     };
   }
 
@@ -1422,7 +1428,7 @@ export class ProjectsService {
         throw new BadRequestException('Шаблон должен соответствовать типу проекта');
       }
       if (active) {
-        await tx.projectRoadmap.update({ where: { id: active.id }, data: { archivedAt: new Date() } });
+        await tx.projectRoadmap.update({ where: { id: active.id }, data: { trashedAt: new Date() } });
       }
       if (template) {
         await this.copyRoadmapAndSpawnTasks(tx, liveActor, project.id, project.startDate ?? monthDate(), template, false);
@@ -1456,7 +1462,7 @@ export class ProjectsService {
       if (!roadmap) throw new NotFoundException('Действующая карта не найдена');
       const workflowId = dto.workflowId || null;
       if (workflowId && !await tx.workflowCategory.findFirst({
-        where: { id: workflowId, companyId: liveActor.companyId, archivedAt: null }, select: { id: true },
+        where: { id: workflowId, companyId: liveActor.companyId, archivedAt: null, trashedAt: null }, select: { id: true },
       })) throw new NotFoundException('Бизнес-процесс не найден');
       if (roadmap.defaultWorkflowId !== workflowId) {
         await tx.projectRoadmap.update({ where: { id: roadmap.id }, data: { defaultWorkflowId: workflowId } });
@@ -1468,27 +1474,6 @@ export class ProjectsService {
       }
       return { id: roadmap.id, defaultWorkflowId: workflowId };
     });
-  }
-
-  async setRoadmapArchive(actor: AuthPayload, id: string, roadmapId: string, restore: boolean) {
-    return this.planning(actor, id, async (tx, liveActor, project) => {
-      const roadmap = await tx.projectRoadmap.findFirst({ where: { id: roadmapId, projectId: project.id, trashedAt: null } });
-      if (!roadmap) throw new NotFoundException('Карта не найдена');
-      if (restore) {
-        const existing = await tx.projectRoadmap.findFirst({
-          where: { projectId: project.id, id: { not: roadmapId }, archivedAt: null, trashedAt: null }, select: { id: true },
-        });
-        if (existing) throw new ConflictException('Сначала архивируйте действующую карту');
-      }
-      const saved = await tx.projectRoadmap.update({
-        where: { id: roadmapId }, data: { archivedAt: restore ? null : roadmap.archivedAt ?? new Date() },
-      });
-      if (Boolean(roadmap.archivedAt) !== Boolean(saved.archivedAt)) await tx.activityLog.create({ data: {
-        companyId: actor.companyId, projectId: project.id, actorId: liveActor.sub, entity: 'ProjectRoadmap', entityId: roadmap.id,
-        action: restore ? 'project.roadmap.restored' : 'project.roadmap.archived', summary: restore ? 'Карта восстановлена' : 'Карта архивирована',
-      }});
-      return { id: saved.id, archivedAt: saved.archivedAt };
-    }, 'project.apply_template');
   }
 
   async saveWorkingStage(actor: AuthPayload, id: string, dto: WorkingRoadmapStageDto, stageId?: string) {
@@ -1635,14 +1620,14 @@ export class ProjectsService {
   }
 
   private async ownedType(tx: Prisma.TransactionClient, companyId: string, typeId: string) {
-    const type = await tx.projectType.findFirst({ where: { id: typeId, companyId }, select: { id: true } });
+    const type = await tx.projectType.findFirst({ where: { id: typeId, companyId, archivedAt: null, trashedAt: null }, select: { id: true } });
     if (!type) throw new NotFoundException('Тип проекта не найден');
     return type.id;
   }
 
   private async ownedRoadmap(tx: Prisma.TransactionClient, companyId: string, templateId: string) {
     const template = await tx.roadmapTemplate.findFirst({
-      where: { id: templateId, projectType: { companyId } },
+      where: { id: templateId, archivedAt: null, trashedAt: null, projectType: { companyId, archivedAt: null, trashedAt: null } },
       include: { stages: { orderBy: [{ monthIndex: 'asc' }, { sortOrder: 'asc' }], include: { tasks: { orderBy: { sortOrder: 'asc' } } } } },
     });
     if (!template) throw new NotFoundException('Дорожная карта не найдена');

@@ -170,15 +170,6 @@ async function onTypeSaved(t: ProjectType) {
     notify(apiErrorMessage(error), 'error')
   }
 }
-async function removeType(id: string) {
-  try {
-    await crmFetch(`/api/templates/types/${id}`, { method: 'DELETE', credentials: 'include' })
-    types.value = types.value.filter(t => t.id !== id)
-    roadmaps.value = roadmaps.value.filter(r => r.type !== id)
-  } catch (error) {
-    notify(apiErrorMessage(error), 'error')
-  }
-}
 
 // ---------- Дорожные карты ----------
 const roadmapOpen = ref(false)
@@ -225,14 +216,6 @@ async function onRoadmapSaved(patch: { type: string; name: string; desc: string 
     roadmapEditOpen.value = false
     await refreshLibrary()
     notify('Дорожная карта сохранена', 'success')
-  } catch (error) {
-    notify(apiErrorMessage(error), 'error')
-  }
-}
-async function removeRoadmap(rm: Roadmap) {
-  try {
-    await crmFetch(`/api/templates/roadmaps/${rm.id}`, { method: 'DELETE', credentials: 'include' })
-    roadmaps.value = roadmaps.value.filter(r => r.id !== rm.id)
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
   }
@@ -397,15 +380,6 @@ async function onWorkflowUpdated(id: string, payload: { name: string; color: str
     notify(apiErrorMessage(error), 'error')
   }
 }
-async function removeWorkflow(wf: ApiWorkflow) {
-  try {
-    await crmFetch(`/api/templates/workflows/${wf.id}`, { method: 'DELETE', credentials: 'include' })
-    await refreshLibrary()
-    notify(`Бизнес-процесс «${wf.name}» удалён`, 'success')
-  } catch (error) {
-    notify(apiErrorMessage(error), 'error')
-  }
-}
 async function onWorkflowSaved(statuses: string[]) {
   const name = workflowName.value
   const existing = workflowRows.value.find(w => w.id === workflowTargetId.value || w.name === name)
@@ -507,14 +481,6 @@ async function onPlanCreated(d: PlanDraft) {
     notify(apiErrorMessage(error), 'error')
   }
 }
-async function removePlan(p: MonthPlan) {
-  try {
-    await crmFetch(`/api/templates/plans/${p.id}`, { method: 'DELETE', credentials: 'include' })
-    plans.value = plans.value.filter(x => x.id !== p.id)
-  } catch (error) {
-    notify(apiErrorMessage(error), 'error')
-  }
-}
 async function addPlanRow(p: MonthPlan, row: PlanRow) {
   try {
     const saved = await crmFetch<ApiPlanRow>(`/api/templates/plans/${p.id}/items`, {
@@ -568,7 +534,7 @@ const workflowsView = useRegistryRows(processRows, pageSize, sort, row => row.na
 
     <!-- ============ ТИПЫ ПРОЕКТОВ ============ -->
     <div v-show="tab === 'types'">
-      <TemplatesTypesPanel :types="typesView.paged.value" :counts="counts" :show-description="visibleColumns.includes('description')" :show-actions="visibleColumns.includes('actions')" @create="typeOpen = true" @edit="openTypeEdit" @remove="removeType"
+      <TemplatesTypesPanel :types="typesView.paged.value" :counts="counts" :show-description="visibleColumns.includes('description')" :show-actions="visibleColumns.includes('actions')" @create="typeOpen = true" @edit="openTypeEdit" @changed="refreshLibrary"
         @duplicate="duplicateTemplate('types', $event)" />
       <UiRegistryPager v-if="typeRows.length" v-model:page="typesView.page.value" v-model:size="pageSize"
         :count="typesView.paged.value.length" :total="typeRows.length" :start="typesView.start.value" :pages="typesView.pages.value" />
@@ -586,7 +552,7 @@ const workflowsView = useRegistryRows(processRows, pageSize, sort, row => row.na
           :label="TYPE_LABEL[rm.type] ?? typeName(rm.type)"
           @duplicate="duplicateRoadmap(rm)"
           @edit="openRoadmapEdit(rm)"
-          @remove="removeRoadmap(rm)"
+          @changed="refreshLibrary"
           @edit-direction="openDirectionEdit(rm, $event)"
           @remove-direction="removeDirection(rm, $event)"
           @duplicate-direction="duplicateTemplate('stages', $event)"
@@ -626,7 +592,7 @@ const workflowsView = useRegistryRows(processRows, pageSize, sort, row => row.na
           :roadmaps="roadmaps"
           @duplicate="duplicatePlan(p)"
           @edit="openPlanEdit(p)"
-          @remove="removePlan(p)"
+          @changed="refreshLibrary"
           @remove-row="removeRow(p, $event)"
           @add-row="addPlanRow(p, $event)"
         />
@@ -644,7 +610,7 @@ const workflowsView = useRegistryRows(processRows, pageSize, sort, row => row.na
         @create="openWorkflowCreate"
         @edit="openWorkflowEdit"
         @configure="openWorkflow"
-        @remove="removeWorkflow"
+        @changed="refreshLibrary"
         @duplicate="duplicateTemplate('workflows', $event)"
       />
       <UiRegistryPager v-if="processRows.length" v-model:page="workflowsView.page.value" v-model:size="pageSize"

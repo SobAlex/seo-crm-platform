@@ -71,7 +71,7 @@
       { "key": "project.update", "group": "Проекты", "label": "Изменить проект, карту и план месяца" },
       { "key": "project.settings.update", "group": "Проекты", "label": "Редактировать основные настройки проекта" },
       { "key": "project.apply_template", "group": "Проекты", "label": "Подключить шаблон к проекту" },
-      { "key": "project.archive", "group": "Проекты", "label": "Архивировать проект" },
+      { "key": "project.archive", "group": "Проекты", "label": "Управлять корзиной проектов" },
       { "key": "project.delete", "group": "Проекты", "label": "Удалить проект" },
       { "key": "project.assign_team", "group": "Проекты", "label": "Назначить людей на проект" },
       { "key": "task.create", "group": "Задачи", "label": "Создать задачу, свободную задачу или подзадачу" },

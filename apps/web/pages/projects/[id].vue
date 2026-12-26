@@ -28,6 +28,7 @@ interface ApiTask {
   roadmapStageTitle: string | null
   roadmapItemId: string | null
   monthlyPlanId: string | null
+  additionalPlanTask: boolean
   originMonth: string
   isCarryover?: boolean
   plannedInPeriod?: boolean
@@ -664,7 +665,8 @@ const monthTasks = computed(() => {
     due: shortDate(t.deadline),
     periodActualHours: t.periodActualHours ?? 0,
     periodLabel: t.isCarryover ? `Переходящая · с ${formatMetricMonthLabel(t.originMonth, false)}`
-      : !t.monthlyPlanId ? 'Вне плана' : !t.plannedInPeriod ? `План · ${formatMetricMonthLabel(t.originMonth, false)}` : '',
+      : !t.monthlyPlanId ? 'Вне плана' : !t.plannedInPeriod ? `План · ${formatMetricMonthLabel(t.originMonth, false)}`
+        : t.additionalPlanTask ? 'Дополнительная' : '',
   }))
 })
 const monthSub = computed(() => {
