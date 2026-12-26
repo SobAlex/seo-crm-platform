@@ -1668,6 +1668,23 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
       await change(kind, id, 'restore').expect(201);
       expect((await registry(kind, 'trash')).body).toEqual([]);
     }
+    await prisma.clientBrief.update({ where: { id: brief.id }, data: { briefTemplateId: briefTemplate.id } });
+    await change('brief-template', briefTemplate.id, 'trash').expect(201);
+    await api('post', '/api/lifecycle/' + briefTemplate.id)
+      .send({ kind: 'brief-template', operation: 'purge', confirmation: 'DELETE' }).expect(409);
+    expect(await prisma.clientBrief.findUniqueOrThrow({ where: { id: brief.id } })).toMatchObject({
+      title: 'Бриф архива', briefTemplateId: briefTemplate.id, archivedAt: null, trashedAt: null,
+    });
+    await change('brief-template', briefTemplate.id, 'restore').expect(201);
+    await prisma.project.update({ where: { id: project.id }, data: {
+      status: 'ARCHIVED', statusBeforeArchive: 'ACTIVE', archivedAt: new Date('2026-12-01'),
+    } });
+    expect((await registry('project', 'legacy')).body).toEqual([expect.objectContaining({ id: project.id })]);
+    expect((await registry('project', 'trash')).body).toEqual([]);
+    await change('project', project.id, 'restore').expect(201);
+    expect(await prisma.project.findUniqueOrThrow({ where: { id: project.id } })).toMatchObject({
+      status: 'ACTIVE', archivedAt: null, trashedAt: null,
+    });
     await prisma.clientBrief.update({ where: { id: brief.id }, data: { archivedAt: new Date('2026-12-01') } });
     expect((await registry('brief', 'archive')).body).toEqual([]);
     expect((await registry('brief', 'legacy')).body).toEqual([expect.objectContaining({ id: brief.id })]);
@@ -1679,7 +1696,7 @@ describe('Stage 6 authorization against disposable PostgreSQL', () => {
     await change('workflow-template', workflow.id, 'trash').expect(201);
     await api('post', '/api/tasks').send({ projectId: project.id, title: 'Скрытый процесс', categoryId: workflow.id }).expect(404);
     expect(await prisma.projectRoadmapItem.count({ where: { id: work.id } })).toBe(1);
-    expect(await prisma.activityLog.count({ where: { companyId: tenant.id, action: 'lifecycle.restore' } })).toBe(20);
+    expect(await prisma.activityLog.count({ where: { companyId: tenant.id, action: 'lifecycle.restore' } })).toBe(22);
   });
 
   it('restores records without duplicating them, enforces active quota and retains expired trash without changing its type', async () => {

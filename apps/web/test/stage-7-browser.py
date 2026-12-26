@@ -383,10 +383,12 @@ def main():
         expect(owner.get_by_text("Уведомления", exact=True).last).to_be_visible()
         owner.goto(workspace + f"/projects/{project['id']}#month")
         owner.get_by_role("link", name="Добавить задачу", exact=True).click()
+        owner.wait_for_function("new URLSearchParams(location.search).has('planMonth')")
         form = owner.locator("#task-form")
         expect(form.locator("#new-task-project")).to_have_text(long_name)
         expect(form.locator("select#new-task-project")).to_have_count(0)
         expect(form.get_by_text("Месяц плана", exact=True)).to_be_visible()
+        month = form.get_by_text(re.compile(r"^\d{4}-\d{2}$")).inner_text()
         for label in ("Пункт дорожной карты", "Родительская задача", "Роль"):
             expect(form.get_by_text(label, exact=True)).to_have_count(0)
         form.get_by_text("Выберите сотрудников", exact=True).first.click()
@@ -400,6 +402,9 @@ def main():
         created_response = created.value
         assert created_response.ok, created_response.text()
         created_id = created_response.json()["id"]
+        free_task = checked(owner, f"/api/tasks/{created_id}")
+        assert free_task["planMonth"] == month and free_task["monthlyPlanId"]
+        assert free_task["roadmapStageId"] is None and free_task["roadmapItemId"] is None
         owner.wait_for_url(workspace + f"/tasks/{created_id}", wait_until="domcontentloaded")
         expect(owner.get_by_role("button", name="Редактировать")).to_be_visible()
         owner.get_by_role("button", name="Редактировать").click()

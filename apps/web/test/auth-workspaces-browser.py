@@ -270,6 +270,7 @@ def main():
         device = browser.new_context(ignore_https_errors=True)
         single = device.new_page()
         single.goto(args.origin + "/login")
+        single.wait_for_function("Boolean(document.querySelector('#__nuxt')?.__vue_app__)")
         single.locator("#login-email").fill(b_email)
         single.locator("#login-password").fill(PASSWORD)
         single.locator("#login-password").press("Enter")

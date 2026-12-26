@@ -1,12 +1,12 @@
 <script setup lang="ts">
 // task-form.html → Сетка 3 (Form): основное, участники, сроки и оценка.
-definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist'] })
+definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist'], key: route => route.fullPath })
 useHead({ title: 'Создать задачу — SEO Control' })
 
 const { can, user } = useRole()
 const notify = useNotify()
 const { confirm } = useConfirm()
-const route = useRoute()
+const route = useRouter().currentRoute.value
 
 const projects = ref<{ value: string; label: string }[]>([])
 const members = ref<{ value: string; label: string; role: string }[]>([])
