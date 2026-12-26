@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Единая форма ввода сообщений: Rich-Text (B, I, •, 1., ссылка), эмодзи-пикер, файлы, ⌘V/Ctrl+V скриншоты,
-// опциональное списание времени и тумблер «Включить в отчёт клиенту».
+// опциональное списание времени и тумблер «Пометить для отчёта».
 import { esc, isImageFile, stamp, type CommentDraft, type TaskFile } from '~/types/task'
 
 const props = withDefaults(defineProps<{
@@ -13,6 +13,8 @@ const props = withDefaults(defineProps<{
   submitOnEnter?: boolean
   placeholder?: string
   submitLabel?: string
+  initialDraft?: CommentDraft
+  retainDraft?: boolean
 }>(), {
   canWrite: true,
   showReportToggle: false,
@@ -207,23 +209,27 @@ watch(hours, () => {
   emit('draftHours', value > 0 && value <= 24 ? value : 0)
 })
 
-function send() {
-  if (!props.canWrite) return notify('Недоступно для вашей роли', 'error')
-  if (isUploading.value) return notify('Дождитесь окончания загрузки файлов')
+function readDraft(requireText = false): CommentDraft | null {
+  if (!props.canWrite) { notify('Недоступно для вашей роли', 'error'); return null }
+  if (isUploading.value) { notify('Дождитесь окончания загрузки файлов'); return null }
   const html = editor.value ? clean(editor.value).replace(/^(<br>)+|(<br>)+$/g, '') : ''
   const { raw, value } = props.showTime ? parseHours() : { raw: '', value: 0 }
-  if (props.showTime && raw && !(value > 0 && value <= 24)) return notify('Укажите время от 0,1 до 24 ч', 'error')
+  if (props.showTime && raw && !(value > 0 && value <= 24)) { notify('Укажите время от 0,1 до 24 ч', 'error'); return null }
   const hasText = !!html.replace(/<[^>]+>/g, '').trim()
-  if (!hasText && !pending.value.length && !value) {
+  if (!hasText && (requireText || (!pending.value.length && !value))) {
     editor.value?.focus()
-    return notify('Напишите комментарий, прикрепите файл или укажите время', 'error')
+    notify(requireText ? 'Напишите замечания в редакторе обсуждения' : 'Напишите комментарий, прикрепите файл или укажите время', 'error')
+    return null
   }
-  emit('send', {
+  return {
     html: hasText ? html : '',
     files: pending.value.map(f => ({ id: f.id, name: f.name, size: f.size, mimeType: f.mimeType, url: f.url })),
     hours: value,
     report: props.showReportToggle && report.value && props.canReport
-  })
+  }
+}
+
+function clearDraft() {
   if (editor.value) editor.value.innerHTML = ''
   syncEmpty()
   pending.value = []
@@ -231,6 +237,25 @@ function send() {
   hours.value = ''
   emojiOpen.value = false
 }
+function send() {
+  const draft = readDraft()
+  if (!draft) return
+  emit('send', draft)
+  if (!props.retainDraft) clearDraft()
+}
+
+function focusEditor() { editor.value?.focus() }
+
+defineExpose({ readDraft, clearDraft, focusEditor })
+onMounted(() => {
+  const initial = props.initialDraft
+  if (!initial || !editor.value) return
+  editor.value.innerHTML = initial.html
+  pending.value = [...initial.files]
+  report.value = initial.report
+  syncEmpty()
+})
+
 function onEditorKey(e: KeyboardEvent) {
   if (e.key === 'Enter' && ((props.submitOnEnter && !e.shiftKey) || e.metaKey || e.ctrlKey)) {
     e.preventDefault()
@@ -348,10 +373,11 @@ onBeforeUnmount(() => {
       <span v-if="showTime && showReportToggle" class="hidden sm:block w-px h-5 bg-zinc-200" aria-hidden="true" />
       <div v-if="showReportToggle" class="relative inline-flex items-center gap-2.5 select-none" :class="canReport ? 'cursor-pointer' : 'cursor-not-allowed'">
         <AccessGate :allowed="canReport" :tip="REPORT_TIP">
-          <UToggle v-model="report" :disabled="!canReport" :data-deny-tip="canReport ? undefined : REPORT_TIP" aria-label="Включить в отчёт клиенту" />
+          <UToggle v-model="report" :disabled="!canReport" :data-deny-tip="canReport ? undefined : REPORT_TIP" aria-label="Пометить для отчёта" />
         </AccessGate>
-        <span class="text-sm" :class="canReport ? 'text-zinc-700' : 'text-zinc-400'" :title="canReport ? undefined : REPORT_TIP" @click="flipReport">Включить в отчёт клиенту</span>
+        <span class="text-sm" :class="canReport ? 'text-zinc-700' : 'text-zinc-400'" :title="canReport ? undefined : REPORT_TIP" @click="flipReport">Пометить для отчёта</span>
       </div>
+      <div v-if="$slots.actions" class="flex flex-wrap items-center gap-2"><slot name="actions" /></div>
       <div class="sm:ml-auto flex items-center justify-between sm:justify-end gap-3 w-full sm:w-auto">
         <span class="text-[11px] text-zinc-400" :class="compact ? 'inline' : 'hidden sm:inline'">{{ submitOnEnter ? 'Enter — отправить' : '⌘↵ — отправить' }}</span>
         <AccessGate :allowed="canWrite">
@@ -359,7 +385,7 @@ onBeforeUnmount(() => {
         </AccessGate>
       </div>
     </div>
-    <p v-if="showReportToggle && report" class="mt-2 text-xs text-emerald-700">Текст со списками, жирным, эмодзи, ссылками и изображениями попадёт в отчёт клиенту в том же виде.</p>
+    <p v-if="showReportToggle && report" class="mt-2 text-xs text-emerald-700">Клиент увидит текст после отдельного разрешения на публикацию.</p>
     <input ref="fileInput" type="file" multiple class="sr-only" @change="onFileChange">
   </div>
 </template>

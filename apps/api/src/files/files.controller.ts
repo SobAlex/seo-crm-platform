@@ -106,13 +106,12 @@ export class FilesController {
             : { companyId: actor.companyId, project: projectWhere(actor, 'project.view') }),
         }, select }));
       case 'TASK':
-        return Boolean(await this.prisma.taskComment.findFirst({
-          where: {
-            taskId: file.scopeId, attachments: match, task: taskViewWhere(actor),
-            ...(actor.role === 'contractor' ? { isInternal: false } : {}),
-          },
-          select,
-        }));
+        return Boolean(await this.prisma.task.findFirst({ where: {
+          ...taskViewWhere(actor), id: file.scopeId, AND: [{ OR: [
+            { descriptionFiles: match },
+            { comments: { some: { attachments: match, removedAt: null, ...(actor.role === 'contractor' ? { isInternal: false } : {}) } } },
+          ] }],
+        }, select }));
       case 'CLIENT': {
         if (actor.role === 'client') return Boolean(await this.prisma.clientDocument.findFirst({
           where: { clientId: file.scopeId, url, portalVisible: true, client: { companyId: actor.companyId,

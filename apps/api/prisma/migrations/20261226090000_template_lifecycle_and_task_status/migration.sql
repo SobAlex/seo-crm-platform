@@ -1,0 +1,7 @@
+ALTER TYPE "NotificationType" ADD VALUE 'TASK_STATUS_CHANGED';
+
+ALTER TABLE "ProjectType" ADD COLUMN "archivedAt" TIMESTAMP(3), ADD COLUMN "trashedAt" TIMESTAMP(3);
+ALTER TABLE "RoadmapTemplate" ADD COLUMN "archivedAt" TIMESTAMP(3), ADD COLUMN "trashedAt" TIMESTAMP(3);
+ALTER TABLE "MonthlyPlanTemplate" ADD COLUMN "archivedAt" TIMESTAMP(3), ADD COLUMN "trashedAt" TIMESTAMP(3);
+ALTER TABLE "WorkflowCategory" ADD COLUMN "trashedAt" TIMESTAMP(3);
+ALTER TABLE "BriefTemplate" ADD COLUMN "trashedAt" TIMESTAMP(3);

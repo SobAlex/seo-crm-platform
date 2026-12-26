@@ -3,9 +3,9 @@ import { registryBinding, useRegistryContext, useRegistryPreferences, useRegistr
 // tasks.html → Сетка 1 (Registry): строка 1 — личный фокус и вид (Доска / Список), строка 2 — фильтры и поиск.
 // Доска по глобальным статусам или по этапам выбранного направления, список с группами по статусам и массовым переводом.
 import {
-  API_TO_STATUS, DIRS, FLAGS, STATUSES, STATUS_NAME, STATUS_TO_API,
-  displayPersonName, isFlag, personName, stepsOf,
-  type BoardTask, type DirId, type TaskFlag, type TaskFocus, type TaskStatus, type TaskSubtaskSummary
+  API_TO_STATUS, FLAGS, STATUSES, STATUS_NAME, STATUS_TO_API,
+  displayPersonName, isFlag, isOverdue, wasReturned, taskStatusLabel,
+  type BoardTask, type TaskFlag, type TaskFocus, type TaskStatus, type TaskSubtaskSummary
 } from '~/types/tasks'
 
 definePageMeta({ roles: ['owner', 'seo_head', 'mgr_head', 'account_manager', 'seo_specialist', 'contractor'] })
@@ -55,7 +55,13 @@ const assignee = ref('')
 const q = ref('')
 const flag = ref<TaskFlag | ''>('')
 const work = ref('')
-const collapsed = ref<TaskStatus[]>(['done'])
+const statusFilter = ref('')
+const roadmapFilter = ref('')
+const dueFilter = ref('')
+const dateFrom = ref('')
+const dateTo = ref('')
+const validDate = (value: string) => !value || /^\d{4}-\d{2}-\d{2}$/.test(value)
+const collapsed = ref<string[]>(['done'])
 const collapsedParents = ref<Array<number | string>>([])
 const selected = ref<Array<number | string>>([])
 let syncingFromRoute = false
@@ -82,6 +88,11 @@ function readQuery() {
     q.value = qs('search')
     const flagParam = qs('flag') || (isFlag(viewParam) ? viewParam : '')
     flag.value = isFlag(flagParam) ? flagParam : ''
+    statusFilter.value = qs('status')
+    roadmapFilter.value = qs('roadmapStageId')
+    dueFilter.value = qs('due')
+    dateFrom.value = validDate(qs('from')) ? qs('from') : ''
+    dateTo.value = validDate(qs('to')) ? qs('to') : ''
     work.value = /^[a-z\d_-]{4,80}$/i.test(qs('work')) ? qs('work') : ''
   } finally {
     syncingFromRoute = false
@@ -101,6 +112,11 @@ function buildQueryFromState(): Record<string, string> {
   const search = q.value.trim()
   if (search) next.search = search
   if (flag.value) next.flag = flag.value
+  if (statusFilter.value) next.status = statusFilter.value
+  if (roadmapFilter.value) next.roadmapStageId = roadmapFilter.value
+  if (dueFilter.value) next.due = dueFilter.value
+  if (dateFrom.value) next.from = dateFrom.value
+  if (dateTo.value) next.to = dateTo.value
   if (work.value) next.work = work.value
   return next
 }
@@ -117,7 +133,7 @@ function syncUrlQuery() {
 }
 
 const listColumns = [{ key: 'select', label: 'Выбор', required: true }, { key: 'name', label: 'Задача', required: true },
-  { key: 'project', label: 'Проект' }, { key: 'assignee', label: 'Исполнитель' }, { key: 'deadline', label: 'Дедлайн' }]
+  { key: 'project', label: 'Проект' }, { key: 'assignee', label: 'Исполнитель' }, { key: 'deadline', label: 'Срок' }, { key: 'time', label: 'План / факт' }, { key: 'actions', label: 'Действия', required: true }]
 const preferences = useRegistryPreferences('tasks', { columns: listColumns,
   mode: registryBinding(mode as Ref<string>, 'view', value => value === 'list' || value === 'board'),
   filters: {
@@ -127,6 +143,11 @@ const preferences = useRegistryPreferences('tasks', { columns: listColumns,
     stageId: registryBinding(workflowStageFilter, route.query.stageId ? 'stageId' : route.query.workflowStatusId ? 'workflowStatusId' : 'stageId'),
     assigneeId: registryBinding(assignee, route.query.assigneeId ? 'assigneeId' : route.query.executor ? 'executor' : 'assigneeId'),
     flag: registryBinding(flag as Ref<string>, isFlag(qs('view')) ? 'view' : 'flag', value => !value || isFlag(value)),
+    status: registryBinding(statusFilter, 'status'),
+    roadmapStageId: registryBinding(roadmapFilter, 'roadmapStageId'),
+    due: registryBinding(dueFilter, 'due'),
+    from: registryBinding(dateFrom, 'from', validDate),
+    to: registryBinding(dateTo, 'to', validDate),
     work: registryBinding(work, 'work', value => !value || /^[a-z\d_-]{4,80}$/i.test(value))
   }
 })
@@ -168,6 +189,10 @@ async function loadTasks() {
         actualHours?: number
         reviewComment?: string | null
         canComplete: boolean
+        capabilities: BoardTask['capabilities']
+        plannedHours: number
+        roadmapStageId?: string | null
+        roadmapStageName?: string | null
       }>>('/api/tasks', { credentials: 'include' }),
       crmFetch<WorkflowCategoryItem[]>('/api/templates/workflows', { credentials: 'include' }),
       crmFetch<Array<{ id: string; name: string }>>('/api/projects', { credentials: 'include' }),
@@ -195,6 +220,10 @@ async function loadTasks() {
         watchers: row.watcherIds,
         reporter: row.reporterId,
         canComplete: row.canComplete,
+        capabilities: row.capabilities,
+        plannedHours: row.plannedHours,
+        roadmapStageId: row.roadmapStageId,
+        roadmapStageName: row.roadmapStageName,
         work: row.roadmapItemId ?? undefined,
         creator: row.creatorId || '',
         creatorName: row.creatorName || '',
@@ -205,7 +234,7 @@ async function loadTasks() {
         dueAt: row.deadline,
         report: row.isInReport,
         reportCommentsCount: row.reportCommentsCount ?? 0,
-        returned: status === 'progress' && Boolean(row.reviewComment),
+        returned: wasReturned(row.status, row.reviewComment),
         reviewComment: row.reviewComment ?? null,
         parentId: row.parentId ?? null,
         parent: row.parent ?? null,
@@ -221,25 +250,41 @@ async function loadTasks() {
 }
 onMounted(loadTasks)
 watch(isContractor, c => { if (c) focus.value = 'exec' })
-watch([mode, focus, project, direction, workflowStageFilter, assignee, q, flag, work], syncUrlQuery, { flush: 'post' })
+watch([mode, focus, project, direction, workflowStageFilter, assignee, q, flag, work, statusFilter, roadmapFilter, dueFilter, dateFrom, dateTo], syncUrlQuery, { flush: 'post' })
 const { confirm } = useConfirm()
 async function removeTask(task: BoardTask) {
-  if (!(await confirm({ title: 'Удалить задачу?', text: task.title, ok: 'Удалить', toast: false }))) return
+  if (!(await confirm({ title: 'Переместить задачу в корзину?', text: task.title, ok: 'В корзину', toast: false }))) return
   try {
     await crmFetch(`/api/tasks/${task.id}`, { method: 'DELETE', credentials: 'include' })
     tasks.value = tasks.value.filter(row => row.id !== task.id)
-    notify('Задача удалена', 'success')
+    notify('Задача в корзине', 'success')
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
   }
 }
 
-const canDeleteTask = (t: BoardTask) => can('task.delete', { isAuthor: t.creator === me.value })
+const duplicating = new Set<BoardTask['id']>()
+async function duplicateTask(task: BoardTask) {
+  if (duplicating.has(task.id)) return
+  duplicating.add(task.id)
+  try {
+    const copy = await crmFetch<{ id: string }>(`/api/tasks/${task.id}/duplicate`, { method: 'POST', body: { requestId: crypto.randomUUID() } })
+    await navigateTo(`/tasks/${copy.id}`)
+  } catch (error) { notify(apiErrorMessage(error), 'error') } finally { duplicating.delete(task.id) }
+}
 
-// Фильтрация: видимость по роли (при авторизации сервер уже фильтрует выдачу), фокус и фильтры тулбара.
-const isExec = (t: BoardTask) => t.assignee === me.value || t.co.includes(me.value) || (isContractor.value && Boolean(t.projectLabel))
-const pickPeople = computed(() => focus.value === 'all' && !isContractor.value && ['owner', 'seo_head', 'mgr_head', 'account_manager'].includes(role.value))
-const personal = computed(() => isContractor.value || focus.value === 'exec' || focus.value === 'set')
+const isExec = (t: BoardTask) => t.assignee === me.value || t.co.includes(me.value)
+const pickPeople = computed(() => focus.value === 'all' && !isContractor.value)
+const statusValue = (task: BoardTask) => task.returned ? 'rework' : task.status
+const statusOptions = computed(() => [
+  { value: '', label: 'Все статусы' }, ...STATUSES.filter(s => s.id !== 'waiting' || tasks.value.some(task => task.status === 'waiting')).map(s => ({ value: s.id, label: s.name })),
+  { value: 'rework', label: 'На доработке' }
+])
+const roadmapOptions = computed(() => {
+  const options = new Map(tasks.value.filter(task => task.roadmapStageId && (!project.value || task.project === project.value))
+    .map(task => [task.roadmapStageId!, task.roadmapStageName || 'Этап']))
+  return [{ value: '', label: 'Все этапы карты' }, ...[...options].map(([value, label]) => ({ value, label }))]
+})
 
 function matches(t: BoardTask, f: TaskFocus) {
   if (f === 'exec' && !isExec(t)) return false
@@ -250,7 +295,13 @@ function matches(t: BoardTask, f: TaskFocus) {
   if (activeWorkflow.value && workflowStageFilter.value && t.workflowStatusId !== workflowStageFilter.value) return false
   if (pickPeople.value && assignee.value && t.assignee !== assignee.value && !t.co.includes(assignee.value)) return false
   const needle = q.value.trim().toLowerCase()
-  if (needle && !t.title.toLowerCase().includes(needle)) return false
+  if (needle && ![t.title, t.projectLabel, t.assigneeName, t.dirName, t.workflowStatusName].join(' ').toLowerCase().includes(needle)) return false
+  if (statusFilter.value && statusValue(t) !== statusFilter.value) return false
+  if (roadmapFilter.value && t.roadmapStageId !== roadmapFilter.value) return false
+  if (dueFilter.value === 'overdue' && !isOverdue(t)) return false
+  if (dueFilter.value === 'none' && t.due) return false
+  if (dateFrom.value && (!t.due || t.due < dateFrom.value)) return false
+  if (dateTo.value && (!t.due || t.due > dateTo.value)) return false
   if (flag.value && !FLAGS[flag.value][1](t)) return false
   if (work.value && t.work !== work.value) return false
   return true
@@ -288,14 +339,6 @@ watch([workflows, projectsList], () => {
     workflowStageFilter.value = ''
   }
 })
-const assigneeValue = computed({
-  get: () => (personal.value ? me.value : assignee.value),
-  set: v => { assignee.value = v }
-})
-const assigneeTip = computed(() => isContractor.value
-  ? 'Подрядчик видит только назначенные на него задачи'
-  : (personal.value ? 'Исполнитель уже задан этой вкладкой' : 'Фильтр команды доступен владельцу, руководителям и менеджеру проекта'))
-
 const focusOptions = computed(() => [
   { value: 'all', label: 'Все задачи', count: tasks.value.filter(t => matches(t, 'all')).length, disabled: isContractor.value, tip: isContractor.value ? 'Подрядчик видит только задачи, где он исполнитель' : undefined },
   { value: 'exec', label: 'Я исполнитель', count: tasks.value.filter(t => matches(t, 'exec')).length },
@@ -303,7 +346,10 @@ const focusOptions = computed(() => [
 ])
 const modeOptions = [{ value: 'board', label: 'Доска' }, { value: 'list', label: 'Список' }]
 
-const dirty = computed(() => !!(project.value || direction.value || workflowStageFilter.value || assignee.value || q.value || flag.value || work.value))
+const activeFilterCount = computed(() => [project.value, direction.value, workflowStageFilter.value,
+  pickPeople.value && assignee.value, flag.value, work.value, statusFilter.value, roadmapFilter.value,
+  dueFilter.value, dateFrom.value || dateTo.value].filter(Boolean).length)
+const dirty = computed(() => Boolean(q.value || activeFilterCount.value))
 function resetFilters() {
   project.value = ''
   direction.value = ''
@@ -312,12 +358,17 @@ function resetFilters() {
   q.value = ''
   flag.value = ''
   work.value = ''
+  statusFilter.value = ''
+  roadmapFilter.value = ''
+  dueFilter.value = ''
+  dateFrom.value = ''
+  dateTo.value = ''
 }
 
-type SortField = 'title' | 'project' | 'assignee' | 'due'
+type SortField = 'title' | 'project' | 'assignee' | 'due' | 'time'
 const sortBy = computed<SortField | null>(() => {
   const key = listSort.value?.key
-  return key === 'name' ? 'title' : key === 'deadline' ? 'due' : key === 'project' || key === 'assignee' ? key : null
+  return key === 'name' ? 'title' : key === 'deadline' ? 'due' : key === 'project' || key === 'assignee' || key === 'time' ? key : null
 })
 const sortDir = computed(() => listSort.value?.direction ?? 'asc')
 function compareTasks(a: BoardTask, b: BoardTask, field: SortField, dir: 'asc' | 'desc'): number {
@@ -325,6 +376,7 @@ function compareTasks(a: BoardTask, b: BoardTask, field: SortField, dir: 'asc' |
   if (field === 'title') cmp = a.title.localeCompare(b.title, 'ru')
   else if (field === 'project') cmp = (a.projectLabel || '').localeCompare(b.projectLabel || '', 'ru')
   else if (field === 'assignee') cmp = displayPersonName(a.assignee, a.assigneeName).localeCompare(displayPersonName(b.assignee, b.assigneeName), 'ru')
+  else if (field === 'time') cmp = (a.actualHours ?? 0) - (b.actualHours ?? 0)
   else if (field === 'due') cmp = (a.due || '9999-12-31').localeCompare(b.due || '9999-12-31')
   return dir === 'asc' ? cmp : -cmp
 }
@@ -336,8 +388,14 @@ const EMPTY: Record<TaskFocus, string> = {
 }
 
 // Доска: колонки статусов или этапов выбранного направления.
-const COL = 'w-[82vw] sm:w-[320px] lg:w-auto lg:min-w-0 shrink-0 snap-start rounded-2xl bg-black/[0.04] p-2 flex flex-col'
-interface Column { key: string; title: string; dot: string; dotStyle?: string; items: BoardTask[]; local: boolean; add: boolean }
+const COL = 'w-[82vw] sm:w-64 xl:w-[17rem] shrink-0 snap-start rounded-2xl bg-black/[0.04] p-2 flex flex-col'
+const globalStatuses = [...STATUSES]
+const globalGroups = [
+  ...globalStatuses.slice(0, 3).map(status => ({ id: status.id as string, label: status.board || status.name, dot: STATUS_DOT[status.id] })),
+  { id: 'rework', label: 'На доработке', dot: 'bg-amber-500' },
+  ...globalStatuses.slice(3).map(status => ({ id: status.id as string, label: status.board || status.name, dot: STATUS_DOT[status.id] }))
+]
+interface Column { key: string; title: string; dot: string; dotStyle?: string; items: BoardTask[]; local: boolean }
 const columns = computed<Column[]>(() => {
   const wf = activeWorkflow.value
   if (wf) {
@@ -345,81 +403,35 @@ const columns = computed<Column[]>(() => {
     const statusItems = wf.statusItems?.length
       ? wf.statusItems
       : wf.statuses.map((name, i) => ({ id: `idx:${i}`, name, sortOrder: i, isInitial: i === 0, isDone: i === wf.statuses.length - 1 }))
-    return statusItems.map((st, i) => ({
+    const assigned = new Set(statusItems.map(step => step.id))
+    const unassigned = current.value.filter(task => !task.workflowStatusId || !assigned.has(task.workflowStatusId))
+    const stages: Column[] = statusItems.map(st => ({
       key: `wf:${st.id}`,
       title: st.name,
       dot: '',
       dotStyle: color,
       local: true,
-      add: i === 0,
-      items: current.value.filter(t => t.workflowStatusId === st.id || (!t.workflowStatusId && i === 0))
+      items: current.value.filter(task => task.workflowStatusId === st.id)
     }))
+    if (unassigned.length) stages.unshift({ key: 'unassigned', title: 'Без действующего этапа', dot: 'bg-zinc-400', local: true, items: unassigned })
+    return stages
   }
-  return STATUSES.map(s => ({
-    key: s.id, title: s.board || s.name, dot: STATUS_DOT[s.id], local: false, add: s.id === 'planned',
-    items: current.value.filter(t => t.status === s.id)
+  return globalGroups.filter(group => group.id !== 'waiting' || current.value.some(task => task.status === 'waiting')).map(group => ({
+    key: group.id, title: group.label, dot: group.dot, local: false,
+    items: current.value.filter(task => statusValue(task) === group.id)
   }))
 })
 
 // Список: дерево подзадач внутри групп по статусам, сортировка, выбор строк и массовый перевод.
 const visibleIds = computed(() => new Set(current.value.map(t => t.id)))
-const allTasksById = computed(() => new Map(tasks.value.map(t => [t.id, t])))
-
 const childrenMap = computed(() => {
-  const map = new Map<number | string, BoardTask[]>()
-  for (const parent of tasks.value) {
-    const result: BoardTask[] = []
-    const seen = new Set<number | string>()
-    for (const sub of parent.subtasks ?? []) {
-      seen.add(sub.id)
-      const full = allTasksById.value.get(sub.id)
-      if (full) {
-        result.push(full)
-      } else {
-        const subStatus = API_TO_STATUS[sub.status] ?? 'planned'
-        result.push({
-          id: sub.id,
-          title: sub.title,
-          project: parent.project,
-          projectLabel: parent.projectLabel,
-          dir: sub.categoryId ?? null,
-          dirName: sub.categoryName ?? null,
-          dirColor: sub.categoryColor ?? null,
-          workflowStatusId: sub.workflowStatusId ?? null,
-          workflowStatusName: sub.workflowStatusName ?? null,
-          assignee: sub.assignee?.id || '',
-          assigneeName: sub.assignee?.name || '',
-          co: [],
-          creator: '',
-          acceptor: '',
-          status: subStatus,
-          stage: null,
-          due: sub.deadline ? String(sub.deadline).slice(0, 10) : null,
-          dueAt: sub.deadline ?? null,
-          report: Boolean(sub.isInReport),
-          reportCommentsCount: sub.reportCommentsCount ?? 0,
-          returned: subStatus === 'progress' && Boolean(sub.reviewComment),
-          reviewComment: sub.reviewComment ?? null,
-          parentId: String(parent.id),
-          parent: { id: String(parent.id), title: parent.title },
-          subtasks: [],
-          actualHours: sub.actualHours ?? 0
-        })
-      }
-    }
-    for (const t of tasks.value) {
-      if (t.parentId === parent.id && !seen.has(t.id)) {
-        seen.add(t.id)
-        result.push(t)
-      }
-    }
-    if (sortBy.value) {
-      const field = sortBy.value
-      const dir = sortDir.value
-      result.sort((a, b) => compareTasks(a, b, field, dir))
-    }
-    if (result.length) map.set(parent.id, result)
+  const map = new Map<string, BoardTask[]>()
+  for (const child of current.value) {
+    if (!child.parentId || !visibleIds.value.has(child.parentId)) continue
+    if (!map.has(child.parentId)) map.set(child.parentId, [])
+    map.get(child.parentId)!.push(child)
   }
+  if (sortBy.value) for (const children of map.values()) children.sort((a, b) => compareTasks(a, b, sortBy.value!, sortDir.value))
   return map
 })
 
@@ -427,7 +439,7 @@ function subtaskStatsFor(t: BoardTask): { done: number; total: number } | null {
   if (t.subtasks?.length) {
     return { done: t.subtasks.filter(s => s.status === 'DONE').length, total: t.subtasks.length }
   }
-  const kids = childrenMap.value.get(t.id)
+  const kids = childrenMap.value.get(String(t.id))
   if (!kids?.length) return null
   return { done: kids.filter(k => k.status === 'done').length, total: kids.length }
 }
@@ -439,15 +451,15 @@ function toggleParent(id: number | string) {
 }
 
 const groupsBeforePaging = computed(() => {
-  return STATUSES
+  return globalGroups
     .map(s => {
-      const items = current.value.filter(t => t.status === s.id && !(t.parentId && visibleIds.value.has(t.parentId)))
+      const items = current.value.filter(t => statusValue(t) === s.id && !(t.parentId && visibleIds.value.has(t.parentId)))
       if (sortBy.value) {
         const field = sortBy.value
         const dir = sortDir.value
         items.sort((a, b) => compareTasks(a, b, field, dir))
       }
-      return { ...s, dot: STATUS_DOT[s.id], items }
+      return { ...s, items }
     })
     .filter(g => g.items.length)
 })
@@ -459,12 +471,16 @@ const groups = computed(() => {
   return groupsBeforePaging.value.map(group => ({ ...group, items: group.items.filter(task => ids.has(task.id)) }))
     .filter(group => group.items.length)
 })
-function toggleGroup(id: TaskStatus) {
+function toggleGroup(id: string) {
   collapsed.value = collapsed.value.includes(id) ? collapsed.value.filter(x => x !== id) : [...collapsed.value, id]
 }
 watch(current, list => {
   const ids = list.map(t => t.id)
   selected.value = selected.value.filter(id => ids.includes(id))
+})
+watch(current, rows => {
+  const visible = new Set(rows.map(task => task.id))
+  selected.value = selected.value.filter(id => visible.has(id))
 })
 const allChecked = computed(() => selected.value.length > 0 && selected.value.length === current.value.length)
 const someChecked = computed(() => selected.value.length > 0 && selected.value.length < current.value.length)
@@ -475,113 +491,38 @@ function toggleRow(id: number | string, on: boolean) {
   selected.value = on ? [...selected.value, id] : selected.value.filter(x => x !== id)
 }
 
-// Порученные задачи принимаются с проверки. Для собственной задачи сервер выдаёт разрешение на прямое завершение.
-// Перенос в «В работе» ставит первый этап направления, в «Принята» — финальный; промежуточные этапы сохраняются.
-const canAccept = (t: BoardTask) => can('task.review', { isSetter: t.reporter === me.value })
-const acceptorName = (t: BoardTask) => (t.acceptor ? personName(t.acceptor) : 'постановщик')
-const fail = (msg: string) => { notify(msg, 'error'); return false }
-
-async function moveGlobal(t: BoardTask, to: TaskStatus, quiet = false): Promise<boolean> {
-  const from = t.status
-  if (from === to) return false
-  if (from === 'done') return fail('Принятые задачи не перемещаются')
-  const acceptable = canAccept(t)
-  if (to === 'done' && !(from === 'progress' && t.canComplete)) {
-    if (!acceptable) return fail('Порученную задачу принимает постановщик' + (t.acceptor ? ' — ' + personName(t.acceptor) : ''))
-    if (from !== 'review') return fail('Сначала задачу нужно передать на проверку')
-  }
-  if (from === 'review' && to !== 'done' && !acceptable) return fail('Вернуть из проверки может постановщик')
-
-  const prevStatus = t.status
-  const prevReturned = t.returned
-  const prevStage = t.stage
-  const prevWait = t.wait
-  const prevReviewDays = t.reviewDays
-
-  const s = stepsOf(t)
-  t.status = to
-  t.returned = from === 'review' && to === 'progress'
-  if (to === 'planned') t.stage = null
-  if (to === 'progress' && t.stage == null && s) t.stage = 0
-  if ((to === 'review' || to === 'waiting') && t.stage == null && s) t.stage = 0
-  if (to === 'done' && s) t.stage = s.length - 1
-  if (to === 'waiting') t.wait = 0
-  if (to === 'review') t.reviewDays = 0
-
-  try {
-    if (typeof t.id === 'string' && t.id) {
-      await crmFetch(`/api/tasks/${t.id}/status`, {
-        method: 'PATCH',
-        credentials: 'include',
-        body: { status: STATUS_TO_API[to] }
-      })
-    }
-    if (!quiet) {
-      let msg = '«' + t.title + '» → ' + STATUS_NAME[to]
-      if (to === 'review') msg += ' · принимает ' + acceptorName(t)
-      if (t.returned) msg = '«' + t.title + '» отправлена на доработку · исполнитель уведомлён'
-      notify(msg, t.returned ? 'warning' : (to === 'done' ? 'success' : undefined))
-    }
-    return true
-  } catch (error) {
-    t.status = prevStatus
-    t.returned = prevReturned
-    t.stage = prevStage
-    t.wait = prevWait
-    t.reviewDays = prevReviewDays
-    if (!quiet) notify(apiErrorMessage(error), 'error')
+const moving = new Set<BoardTask['id']>()
+async function moveGlobal(t: BoardTask, to: string, quiet = false): Promise<boolean> {
+  if (statusValue(t) === to || moving.has(t.id)) return false
+  if (!t.capabilities?.changeStatus || to === 'waiting') {
+    if (!quiet) notify('Перенос в этот статус недоступен', 'warning')
     return false
   }
+  moving.add(t.id)
+  try {
+    const updated = await crmFetch<{ status: string }>(`/api/tasks/${t.id}/status`, { method: 'PATCH', body: { status: STATUS_TO_API[to as TaskStatus | 'rework'] } })
+    t.status = API_TO_STATUS[updated.status] ?? t.status
+    t.returned = updated.status === 'REWORK'
+    if (!quiet) notify(`«${t.title}» · ${taskStatusLabel(updated.status)}`, 'success')
+    return true
+  } catch (error) {
+    if (!quiet) notify(apiErrorMessage(error), 'error')
+    return false
+  } finally { moving.delete(t.id) }
 }
 
-function moveWorkflowStage(t: BoardTask, statusId: string) {
-  const wf = activeWorkflow.value
-  if (!wf || !statusId || statusId.startsWith('idx:')) return
-  const st = wf.statusItems?.find(s => s.id === statusId)
-  if (!st || t.workflowStatusId === st.id) return
-  t.workflowStatusId = st.id
-  t.workflowStatusName = st.name
-  void crmFetch(`/api/tasks/${t.id}`, {
-    method: 'PUT',
-    credentials: 'include',
-    body: { categoryId: wf.id, workflowStatusId: st.id }
-  }).then(() => {
-    notify(`«${t.title}» → ${wf.name} · ${st.name}`, 'success')
-  }).catch((error) => {
-    notify(apiErrorMessage(error), 'error')
-  })
-}
-
-function moveLocal(t: BoardTask, i: number): boolean {
-  const s = stepsOf(t)
-  if (!s || !t.dir || !(t.dir in DIRS)) return false
-  const last = s.length - 1
-  const stage = t.stage == null ? 0 : t.stage
-  if (t.status === 'done') return fail('Принятые задачи не перемещаются')
-  if (stage === i && !(i === last && t.status !== 'review')) return false
-  const acceptable = canAccept(t)
-  const label = DIRS[t.dir as DirId].short + ' · ' + s[i]
-  if (i === last) {
-    if (t.status === 'review') {
-      if (!acceptable) return fail('Принимает ' + acceptorName(t) + ' — задача уже на проверке')
-      t.status = 'done'; t.stage = last; t.returned = false
-      notify('«' + t.title + '» принята · ' + label, 'success')
-      return true
-    }
-    t.status = 'review'; t.stage = last; t.returned = false; t.reviewDays = 0
-    notify('«' + t.title + '» → ' + label + ' · передана на проверку, принимает ' + acceptorName(t))
-    return true
-  }
-  if (t.status === 'review') {
-    if (!acceptable) return fail('Вернуть из проверки может постановщик')
-    t.status = 'progress'; t.returned = true; t.stage = i
-    notify('«' + t.title + '» отправлена на доработку · ' + label, 'warning')
-    return true
-  }
-  if (t.status === 'planned') t.status = 'progress'
-  t.stage = i
-  notify('«' + t.title + '» → ' + label)
-  return true
+async function moveWorkflowStage(t: BoardTask, statusId: string) {
+  const stage = activeWorkflow.value?.statusItems?.find(step => step.id === statusId)
+  if (!stage || t.workflowStatusId === stage.id || moving.has(t.id)) return
+  if (!t.capabilities?.workStep) { notify('Этап хода работ меняет исполнитель или соисполнитель.', 'warning'); return }
+  moving.add(t.id)
+  try {
+    await crmFetch(`/api/tasks/${t.id}`, { method: 'PATCH', body: { workflowStatusId: stage.id } })
+    t.workflowStatusId = stage.id
+    t.workflowStatusName = stage.name
+    t.stage = stage.sortOrder
+    notify(`«${t.title}» · ${stage.name}`, 'success')
+  } catch (error) { notify(apiErrorMessage(error), 'error') } finally { moving.delete(t.id) }
 }
 
 // Перетаскивание карточек между колонками.
@@ -612,26 +553,24 @@ function onDrop(e: DragEvent, key: string) {
   e.preventDefault()
   onDragEnd()
   if (key.startsWith('wf:')) moveWorkflowStage(t, key.slice(3))
-  else if (key.startsWith('stage:')) moveLocal(t, +key.slice(6))
-  else void moveGlobal(t, key as TaskStatus)
+  else void moveGlobal(t, key)
 }
 
 // Массовый перевод выбранных задач в статус.
 const bulkTo = ref('')
-const bulkOptions = STATUSES.map(s => ({ value: s.id, label: s.name }))
+const bulkOptions = globalGroups.filter(group => group.id !== 'waiting').map(group => ({ value: group.id, label: group.label }))
 watch(bulkTo, async to => {
   if (!to) return
   const status = to as TaskStatus
-  const picked = tasks.value.filter(t => selected.value.includes(t.id) && t.status !== status)
+  const picked = tasks.value.filter(t => selected.value.includes(t.id) && statusValue(t) !== status)
   const results = await Promise.all(picked.map(t => moveGlobal(t, status, true)))
   const done = results.filter(Boolean).length
-  if (done) notify(done + ' ' + plural(done, ['задача', 'задачи', 'задач']) + ' → ' + STATUS_NAME[status], 'success')
-  if (done < picked.length && done > 0) notify('Часть задач не перенесена: их статус меняет постановщик или они уже в этом статусе', 'warning')
+  if (done) notify(done + ' ' + plural(done, ['задача', 'задачи', 'задач']) + ' → ' + taskStatusLabel(STATUS_TO_API[status]), 'success')
+  if (done < picked.length) notify('Часть задач не перенесена. Проверьте права и открытые согласования.', 'warning')
   selected.value = []
   nextTick(() => { bulkTo.value = '' })
 })
 
-const SEL = 'w-full sm:w-auto'
 </script>
 
 <template>
@@ -639,7 +578,7 @@ const SEL = 'w-full sm:w-auto'
     <template #actions>
       <AccessGate :allowed="canCreate" :tip="createTip">
         <UButton to="/tasks/new" :disabled="!canCreate" :data-deny-tip="createTip" class="disabled:opacity-50 disabled:cursor-not-allowed">
-          <span class="sm:hidden">+ Задача</span><span class="hidden sm:inline">+ Создать задачу</span>
+          <span class="sm:hidden">+ Задача</span><span class="hidden sm:inline">+ Новая задача</span>
         </UButton>
       </AccessGate>
     </template>
@@ -657,30 +596,25 @@ const SEL = 'w-full sm:w-auto'
     </template>
 
     <template #filters>
-      <div class="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto sm:flex-1 min-w-0">
-        <USelect v-model="project" :options="projectOptions" size="xs" aria-label="Проект" :class="SEL" />
-        <USelect v-model="direction" :options="directionOptions" size="xs" aria-label="Бизнес-процесс" :class="SEL" />
-        <USelect
-          v-if="activeWorkflow && workflowStageOptions.length > 1"
-          v-model="workflowStageFilter"
-          :options="workflowStageOptions"
-          size="xs"
-          aria-label="Этап бизнес-процесса"
-          :class="SEL"
-        />
-        <AccessGate :allowed="pickPeople" :tip="assigneeTip">
-          <USelect v-model="assigneeValue" :options="assigneeOptions" size="xs" aria-label="Исполнитель" :disabled="!pickPeople" :title="pickPeople ? 'Исполнитель' : assigneeTip" :data-deny-tip="pickPeople ? undefined : assigneeTip" :class="SEL" />
-        </AccessGate>
-      </div>
-      <UInput
-        v-model="q"
-        type="search"
-        size="xs"
-        placeholder="Поиск по названию…"
-        aria-label="Поиск по названию"
-        icon="i-heroicons-magnifying-glass-20-solid"
-        class="w-full sm:w-64 shrink-0"
-      />
+      <UInput v-model="q" type="search" size="xs" placeholder="Поиск задач" aria-label="Поиск задач"
+        icon="i-heroicons-magnifying-glass-20-solid" class="w-full sm:w-64 shrink-0" />
+      <UPopover :popper="{ placement: 'bottom-start' }">
+        <UButton color="white" size="xs" icon="i-heroicons-funnel">Фильтры<span v-if="activeFilterCount" class="ml-1 tabular-nums">{{ activeFilterCount }}</span></UButton>
+        <template #panel>
+          <div class="w-[min(22rem,86vw)] p-4 grid gap-2">
+            <USelect v-model="project" :options="projectOptions" aria-label="Проект" />
+            <USelect v-model="statusFilter" :options="statusOptions" aria-label="Общий статус" />
+            <USelect v-if="pickPeople" v-model="assignee" :options="assigneeOptions" aria-label="Исполнитель" />
+            <USelect v-model="direction" :options="directionOptions" aria-label="Бизнес-процесс" />
+            <USelect v-if="activeWorkflow && workflowStageOptions.length > 1" v-model="workflowStageFilter" :options="workflowStageOptions" aria-label="Этап бизнес-процесса" />
+            <USelect v-if="roadmapOptions.length > 1" v-model="roadmapFilter" :options="roadmapOptions" aria-label="Этап дорожной карты" />
+            <USelect v-model="dueFilter" :options="[{ value: '', label: 'Все сроки' }, { value: 'overdue', label: 'Просроченные' }, { value: 'none', label: 'Без срока' }]" aria-label="Срок" />
+            <div class="grid grid-cols-2 gap-2"><UiField label="Срок с"><UInput v-model="dateFrom" type="date" aria-label="Срок с" /></UiField><UiField label="Срок до"><UInput v-model="dateTo" type="date" aria-label="Срок до" /></UiField></div>
+            <UiRegistryOptions :preferences="preferences" filter-presets />
+          </div>
+        </template>
+      </UPopover>
+      <span v-if="tasksLoaded" class="text-xs text-zinc-500 tabular-nums" aria-live="polite">Найдено {{ current.length }}</span>
       <span v-if="flag" class="inline-flex items-center gap-1 pl-2.5 pr-1 h-8 rounded-full bg-accent/10 text-accent text-xs font-medium shrink-0 w-fit">
         <span>{{ FLAGS[flag][0] }}</span>
         <button type="button" aria-label="Сбросить фильтр" class="w-5 h-5 rounded-full hover:bg-accent/15 flex items-center justify-center" @click="flag = ''">×</button>
@@ -696,20 +630,12 @@ const SEL = 'w-full sm:w-auto'
       <p v-if="taskError" role="alert" class="px-4 py-3 text-sm text-red-700">{{ taskError }} <UButton variant="link" @click="loadTasks">Повторить</UButton></p>
       <p v-else-if="!tasksLoaded" role="status" class="px-4 py-3 text-sm text-zinc-600">Загружаем задачи…</p>
       <p v-else-if="!tasks.length" class="mb-4 px-4 py-8 rounded-2xl bg-white shadow-card text-sm text-zinc-500">Задач пока нет</p>
-      <div v-if="mode === 'board'" class="flex gap-4 overflow-x-auto pb-4 snap-x snap-mandatory -mx-4 px-4 lg:mx-0 lg:px-0 lg:grid lg:grid-cols-5 lg:gap-4 no-scrollbar">
+      <div v-if="mode === 'board'" class="flex flex-nowrap gap-4 overflow-x-auto pb-4 snap-x snap-proximity -mx-4 px-4 lg:mx-0 lg:px-0" data-task-board>
         <section v-for="col in columns" :key="col.key" :class="COL">
           <div class="flex items-center gap-2 px-2 py-2">
             <span class="w-2 h-2 rounded-full" :class="col.dot" :style="col.dotStyle ? { backgroundColor: col.dotStyle } : undefined" />
             <h3 class="text-sm font-semibold tracking-tight truncate">{{ col.title }}</h3>
             <span class="text-xs text-zinc-500 tabular-nums">{{ col.items.length }}</span>
-            <NuxtLink v-if="col.add && can('task.create')" to="/tasks/new" aria-label="Добавить задачу" class="ml-auto w-6 h-6 rounded-full text-zinc-500 hover:text-zinc-900 hover:bg-black/5 flex items-center justify-center transition">
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 5v14M5 12h14" /></svg>
-            </NuxtLink>
-            <AccessGate v-else-if="col.add && isContractor" :allowed="false" :tip="createTip" class="ml-auto">
-              <button type="button" disabled aria-disabled="true" aria-label="Добавить задачу" class="w-6 h-6 rounded-full text-zinc-500 opacity-50 pointer-events-none flex items-center justify-center">
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 5v14M5 12h14" /></svg>
-              </button>
-            </AccessGate>
           </div>
           <div
             :data-drop="col.key"
@@ -725,9 +651,10 @@ const SEL = 'w-full sm:w-auto'
               :me="me"
               :local="col.local"
               :dragging="fadedId === t.id"
-              :can-delete="canDeleteTask(t)"
+              :can-drag="col.local ? Boolean(t.capabilities?.workStep) : Boolean(t.capabilities?.changeStatus)"
               @dragstart="onDragStart($event, t)"
               @dragend="onDragEnd"
+              @duplicate="duplicateTask(t)"
               @remove="removeTask(t)"
             />
             <div v-if="!col.items.length" class="rounded-xl border border-dashed border-zinc-300 px-3 py-6 text-center text-xs text-zinc-500">Пусто</div>
@@ -763,7 +690,7 @@ const SEL = 'w-full sm:w-auto'
                         <svg class="w-4 h-4 text-zinc-400 transition" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" /></svg>
                       </span>
                       <span class="w-2 h-2 rounded-full" :class="g.dot" />
-                      <span>{{ g.board || g.name }}</span>
+                      <span>{{ g.label }}</span>
                       <span class="font-medium text-zinc-500 tabular-nums">{{ g.items.length }}</span>
                     </button>
                   </td>
@@ -780,10 +707,11 @@ const SEL = 'w-full sm:w-auto'
                       :subtasks-expanded="!collapsedParents.includes(t.id)"
                       @toggle="toggleRow(t.id, $event)"
                       @toggle-children="toggleParent(t.id)"
+                      @duplicate="duplicateTask(t)" @remove="removeTask(t)"
                     />
-                    <template v-if="!collapsedParents.includes(t.id) && childrenMap.get(t.id)?.length">
+                    <template v-if="!collapsedParents.includes(t.id) && childrenMap.get(String(t.id))?.length">
                       <TasksRow
-                        v-for="sub in childrenMap.get(t.id)"
+                        v-for="sub in childrenMap.get(String(t.id))"
                         :key="sub.id"
                         :task="sub"
                         :columns="listColumnOrder"
@@ -791,6 +719,7 @@ const SEL = 'w-full sm:w-auto'
                         :selected="selected.includes(sub.id)"
                         :is-subtask="true"
                         @toggle="toggleRow(sub.id, $event)"
+                        @duplicate="duplicateTask(sub)" @remove="removeTask(sub)"
                       />
                     </template>
                   </template>

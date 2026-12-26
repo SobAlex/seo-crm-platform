@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useAccordionState } from '~/composables/useAccordionState'
+const accordion = useAccordionState('templates-roadmap')
 // Аккордеон дорожной карты: направления → работы, кнопки «Процесс», «+ Добавить работу», «+ Добавить направление».
 import { CONFIRM_TEMPLATE, CONFIRM_WORK, DIRECTIONS, TIP_DELETE, TIP_MANAGE, WORKS, count, type Roadmap, type RoadmapDirection, type RoadmapWork, type TypeColor } from '~/types/templates'
 
@@ -20,7 +22,7 @@ const BADGE: Record<TypeColor, string> = {
 const emit = defineEmits<{
   duplicate: []
   edit: []
-  remove: []
+  changed: []
   editDirection: [dir: RoadmapDirection]
   removeDirection: [dirId: string]
   duplicateDirection: [dirId: string]
@@ -37,9 +39,6 @@ const { confirm } = useConfirm()
 
 const works = computed(() => props.roadmap.directions.reduce((n, d) => n + d.works.length, 0))
 
-async function remove() {
-  if (await confirm(CONFIRM_TEMPLATE)) emit('remove')
-}
 async function removeDirection(d: RoadmapDirection) {
   if (await confirm(CONFIRM_TEMPLATE)) emit('removeDirection', d.id)
 }
@@ -49,7 +48,7 @@ async function removeWork(d: RoadmapDirection, workId: string) {
 </script>
 
 <template>
-  <details :open="roadmap.open" class="bg-white rounded-2xl shadow-card overflow-hidden group" :class="roadmap.ring && 'ring-2 ring-accent/20'">
+  <details :open="accordion.isOpen(roadmap.id)" @toggle="accordion.toggle(roadmap.id, $event)" class="bg-white rounded-2xl shadow-card overflow-hidden group" :class="roadmap.ring && 'ring-2 ring-accent/20'">
     <summary class="px-4 lg:px-6 py-4 flex items-center justify-between cursor-pointer list-none hover:bg-zinc-50/50 transition gap-3">
       <div class="flex items-center gap-3 lg:gap-4 min-w-0">
         <svg class="w-3 h-3 text-zinc-500 transition-transform group-open:rotate-90 shrink-0" viewBox="0 0 12 12" fill="none"><path d="M4 2l4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
@@ -69,7 +68,7 @@ async function removeWork(d: RoadmapDirection, workId: string) {
         <TemplatesAct :allowed="can('templates.manage')" :tip="TIP_MANAGE" class="text-zinc-500 hover:text-zinc-900 transition" @click="emit('duplicate')">Дублировать</TemplatesAct>
         <TemplatesAct :allowed="can('templates.manage')" :tip="TIP_MANAGE" class="text-zinc-500 hover:text-zinc-900 transition" @click="emit('edit')">Редактировать</TemplatesAct>
         <span class="text-zinc-300">·</span>
-        <TemplatesAct :allowed="can('templates.manage')" :tip="TIP_DELETE" class="text-zinc-500 hover:text-red-600 transition" @click="remove">Удалить</TemplatesAct>
+        <SharedLifecycleActions v-if="can('templates.manage')" kind="roadmap-template" :record-id="roadmap.id" archive @changed="emit('changed')" />
       </div>
     </div>
 

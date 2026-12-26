@@ -63,7 +63,9 @@ export function useAuth() {
   }
 
   async function login(email: string, password: string, remember = false) {
-    return crmFetch('/api/auth/login', { method: 'POST', body: { email, password, remember } })
+    return crmFetch<{ ok: true; workspaces: WorkspaceChoice[] }>('/api/auth/login', {
+      method: 'POST', body: { email, password, remember }, retry: 0, timeout: 12_000
+    })
   }
 
   function workspaces() {

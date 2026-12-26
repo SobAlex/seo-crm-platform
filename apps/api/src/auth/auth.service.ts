@@ -45,7 +45,7 @@ export class AuthService {
         });
         if (previous) await tx.globalSession.update({ where: { id: previous.id }, data: { revokedAt: new Date() } });
       }
-      return issued;
+      return { ...issued, workspaces: await this.sessions.workspaces(user.id, tx) };
     });
   }
 

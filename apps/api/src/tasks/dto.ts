@@ -2,6 +2,7 @@ import { TaskLifecycleStatus } from '@prisma/client';
 import { Type } from 'class-transformer';
 import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsISO8601, IsNumber, IsOptional, IsString, IsUUID, Matches, Max, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
 import { AttachmentDto } from '../files/attachments';
+import { ExpenseInputDto } from '../projects/budget/dto';
 
 const LIFECYCLE_STATUSES = Object.values(TaskLifecycleStatus);
 const TASK_COMMANDS = ['start', 'resume', 'submit', 'complete', 'accept', 'rework'] as const;
@@ -21,6 +22,22 @@ export class TransitionTaskDto {
   assigneeId?: string;
 }
 
+export class ReworkTaskDto {
+  @IsString()
+  @MinLength(1)
+  text!: string;
+
+  @IsOptional()
+  @IsUUID('4')
+  requestId?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => AttachmentDto)
+  attachments?: AttachmentDto[];
+}
+
 export class CreateTaskDto {
   @IsOptional()
   @IsUUID('4')
@@ -34,9 +51,19 @@ export class CreateTaskDto {
   @IsString()
   description?: string;
 
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsString({ each: true })
+  descriptionFiles?: string[];
+
   @IsString()
   @MinLength(1, { message: 'Выберите проект' })
   projectId!: string;
+
+  @IsOptional()
+  @IsString()
+  reporterId?: string;
 
   @IsOptional()
   @IsString()
@@ -120,6 +147,12 @@ export class UpdateTaskDto {
   description?: string;
 
   @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsString({ each: true })
+  descriptionFiles?: string[];
+
+  @IsOptional()
   @IsString()
   assigneeId?: string;
 
@@ -134,6 +167,10 @@ export class UpdateTaskDto {
   @IsOptional()
   @Matches(/^\d{4}-(0[1-9]|1[0-2])$/, { message: 'Укажите месяц плана в формате ГГГГ-ММ' })
   planMonth?: string | null;
+
+  @IsOptional()
+  @Matches(/^\d{4}-(0[1-9]|1[0-2])$/)
+  attachPlanMonth?: string;
 
   @IsOptional()
   @IsString()
@@ -237,6 +274,32 @@ export class DuplicateTaskDto {
   requestId?: string;
 }
 
+export class TimeInputDto {
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(999999.99)
+  hours!: number;
+
+  @IsOptional()
+  @IsISO8601({ strict: true })
+  loggedAt?: string;
+
+  @IsOptional()
+  @IsString()
+  comment?: string;
+}
+
+export class TaskTimeDto extends TimeInputDto {
+  @IsOptional()
+  @IsString()
+  commentId?: string;
+
+  @IsOptional()
+  @IsUUID('4')
+  requestId?: string;
+}
+
 export class CreateCommentDto {
   @IsOptional()
   @IsString()
@@ -263,6 +326,20 @@ export class CreateCommentDto {
 
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(20)
+  @ValidateNested({ each: true })
+  @Type(() => TimeInputDto)
+  timeEntries?: TimeInputDto[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @ValidateNested({ each: true })
+  @Type(() => ExpenseInputDto)
+  expenses?: ExpenseInputDto[];
+
+  @IsOptional()
+  @IsArray()
   @ValidateNested({ each: true })
   @Type(() => AttachmentDto)
   attachments?: AttachmentDto[];
@@ -271,15 +348,23 @@ export class CreateCommentDto {
 export class TaskCommentReportDto {
   @IsBoolean()
   isInReport!: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  clientVisible?: boolean;
 }
 
-export class TaskTimeDto {
-  @Type(() => Number)
-  @IsNumber({ maxDecimalPlaces: 2 })
-  @Min(0)
-  @Max(999999.99)
-  hours!: number;
+export class UpdateTaskCommentDto {
+  @IsString()
+  text!: string;
 
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => AttachmentDto)
+  attachments!: AttachmentDto[];
+}
+
+export class CorrectTaskTimeDto {
   @IsOptional()
   @IsISO8601({ strict: true })
   loggedAt?: string;
@@ -288,12 +373,6 @@ export class TaskTimeDto {
   @IsString()
   comment?: string;
 
-  @IsOptional()
-  @IsUUID('4')
-  requestId?: string;
-}
-
-export class CorrectTaskTimeDto {
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)

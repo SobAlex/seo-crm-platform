@@ -2,7 +2,7 @@
 // Tailwind не сканирует types/, поэтому классы цветов живут в components/tasks и pages/tasks.
 
 export type TaskStatus = 'planned' | 'progress' | 'review' | 'waiting' | 'done'
-export type ApiTaskStatus = 'PLANNED' | 'IN_PROGRESS' | 'ON_REVIEW' | 'WAITING_CLIENT' | 'DONE'
+export type ApiTaskStatus = 'PLANNED' | 'IN_PROGRESS' | 'ON_REVIEW' | 'WAITING_CLIENT' | 'REWORK' | 'DONE'
 export type DirId = 'audit' | 'semantic' | 'onpage' | 'offpage' | 'content' | 'dev'
 export type TaskFocus = 'all' | 'exec' | 'set'
 export type TaskFlag = 'attention' | 'review' | 'overdue' | 'waiting'
@@ -39,6 +39,10 @@ export interface BoardTask {
   co: string[]
   reporter?: string
   canComplete?: boolean
+  capabilities?: { changeStatus: boolean; edit: boolean; duplicate: boolean; trash: boolean; workStep: boolean; startOrSubmit: boolean; accept: boolean }
+  plannedHours?: number
+  roadmapStageId?: string | null
+  roadmapStageName?: string | null
   watchers?: string[]
   creator: string
   creatorName?: string
@@ -93,13 +97,21 @@ export const isDir = (v: unknown): v is DirId => typeof v === 'string' && v in D
 export const STATUSES: { id: TaskStatus; api: ApiTaskStatus; name: string; board?: string }[] = [
   { id: 'planned', api: 'PLANNED', name: 'Запланирована' },
   { id: 'progress', api: 'IN_PROGRESS', name: 'В работе' },
-  { id: 'review', api: 'ON_REVIEW', name: 'На проверке', board: 'На проверке / Ждёт приёмки' },
+  { id: 'review', api: 'ON_REVIEW', name: 'На проверке' },
   { id: 'waiting', api: 'WAITING_CLIENT', name: 'Ждёт клиента' },
-  { id: 'done', api: 'DONE', name: 'Принята' }
+  { id: 'done', api: 'DONE', name: 'Завершена' }
 ]
 export const STATUS_NAME = Object.fromEntries(STATUSES.map(s => [s.id, s.name])) as Record<TaskStatus, string>
-export const API_TO_STATUS: Record<string, TaskStatus> = Object.fromEntries(STATUSES.map(s => [s.api, s.id])) as Record<string, TaskStatus>
-export const STATUS_TO_API: Record<TaskStatus, ApiTaskStatus> = Object.fromEntries(STATUSES.map(s => [s.id, s.api])) as Record<TaskStatus, ApiTaskStatus>
+export const API_TO_STATUS: Record<string, TaskStatus> = { ...Object.fromEntries(STATUSES.map(s => [s.api, s.id])), REWORK: 'progress' }
+export const STATUS_TO_API = { ...Object.fromEntries(STATUSES.map(s => [s.id, s.api])), rework: 'REWORK' } as Record<TaskStatus | 'rework', ApiTaskStatus>
+export const wasReturned = (status: string, reviewComment?: string | null) => status === 'REWORK' || (status === 'IN_PROGRESS' && Boolean(reviewComment))
+export const effectiveTaskStatus = (status: string, reviewComment?: string | null) => wasReturned(status, reviewComment) ? 'REWORK' : status
+export const globalTaskOptions = [
+  ...STATUSES.slice(0, 3).map(({ api, name }) => ({ value: api, label: name })),
+  { value: 'REWORK' as const, label: 'На доработке' },
+  { value: 'DONE' as const, label: 'Завершена' }
+]
+export const taskStatusLabel = (status: string) => globalTaskOptions.find(option => option.value === status)?.label ?? STATUS_NAME[API_TO_STATUS[status] ?? 'planned']
 
 /** Пункты дорожной карты (task-form.html → «Пункт дорожной карты»). */
 export const WORKS: Record<string, string> = {
@@ -154,3 +166,9 @@ export const FLAGS: Record<TaskFlag, [string, (t: BoardTask) => boolean]> = {
   waiting: ['Ждут клиента', t => t.status === 'waiting']
 }
 export const isFlag = (v: unknown): v is TaskFlag => typeof v === 'string' && v in FLAGS
+
+export const expenseCategories: Record<string, string> = {
+  DEVELOPMENT: 'Программные работы', COPYWRITING: 'Копирайтинг', PROMOTION: 'Ссылки и продвижение',
+  SERVICES: 'Платные сервисы', DESIGN: 'Дизайн', OTHER: 'Другие расходы'
+}
+export const expenseSources: Record<string, string> = { PROJECT_BUDGET: 'Из чека проекта', CLIENT_SEPARATE: 'Заказчик оплачивает отдельно' }

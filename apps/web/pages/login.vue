@@ -2,7 +2,7 @@
 definePageMeta({ layout: 'auth' })
 useHead({ title: 'Вход — SEO Control' })
 
-const { login, workspaces } = useAuth()
+const { login } = useAuth()
 const route = useRoute()
 
 const form = ref<HTMLFormElement | null>(null)
@@ -11,6 +11,9 @@ const password = ref('')
 const remember = ref(false)
 const pending = ref(false)
 const error = ref('')
+const phase = ref('Проверяем данные…')
+let handoffTimer: ReturnType<typeof setTimeout> | undefined
+onBeforeUnmount(() => clearTimeout(handoffTimer))
 
 async function submit() {
   if (pending.value) return
@@ -20,17 +23,27 @@ async function submit() {
   }
   pending.value = true
   error.value = ''
+  phase.value = 'Проверяем данные…'
   try {
-    await login(email.value.trim(), password.value, remember.value)
+    const { workspaces } = await login(email.value.trim(), password.value, remember.value)
+    phase.value = 'Открываем рабочее пространство…'
+    handoffTimer = setTimeout(() => {
+      pending.value = false
+      error.value = 'Рабочее пространство не открылось. Проверьте подключение и повторите вход.'
+    }, 15_000)
     if (route.query.continue === 'workspace') {
       await navigateTo('/session/resume', { external: true })
-      return
+    } else if (workspaces.length === 1) {
+      await navigateTo(workspaces[0]!.href, { external: true })
+    } else {
+      await navigateTo('/workspaces')
+      clearTimeout(handoffTimer)
+      pending.value = false
     }
-    const companies = await workspaces()
-    await navigateTo(companies.length === 1 ? companies[0]!.href : '/workspaces', { external: companies.length === 1 })
   } catch (err) {
-    error.value = apiErrorMessage(err)
-  } finally {
+    clearTimeout(handoffTimer)
+    const status = (err as { statusCode?: number }).statusCode
+    error.value = !status || status >= 500 ? 'Не удалось связаться с сервером. Попробуйте войти ещё раз.' : apiErrorMessage(err)
     pending.value = false
   }
 }
@@ -42,7 +55,7 @@ async function submit() {
       <div class="bg-white rounded-3xl shadow-card p-6 sm:p-8">
         <AuthBrand class="mb-6" title="Вход в кабинет" subtitle="Система управления проектами агентства" />
 
-        <form ref="form" class="space-y-4" novalidate @submit.prevent="submit">
+        <form ref="form" class="space-y-4" :aria-busy="pending" novalidate @submit.prevent="submit">
           <UiField label="Email" for="login-email">
             <UInput id="login-email" v-model="email" name="email" type="email" required autocomplete="username" placeholder="name@agency.ru" size="md" />
           </UiField>
@@ -56,8 +69,9 @@ async function submit() {
             </label>
             <NuxtLink to="/forgot-password" class="text-sm text-accent hover:underline shrink-0">Забыли пароль?</NuxtLink>
           </div>
+          <p v-if="pending" class="text-sm text-zinc-600" role="status" aria-live="polite">{{ phase }}</p>
           <p v-if="error" class="text-sm text-red-600" role="alert">{{ error }}</p>
-          <UButton type="submit" size="md" block :loading="pending" :disabled="pending" :ui="{ rounded: 'rounded-full' }">Войти</UButton>
+          <UButton type="submit" size="md" block :loading="pending" :disabled="pending" :ui="{ rounded: 'rounded-full' }">{{ pending ? 'Выполняется вход' : 'Войти' }}</UButton>
         </form>
       </div>
 

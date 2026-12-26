@@ -19,7 +19,7 @@ export class BudgetConditionsDto {
   hourlyRate!: string | null;
 }
 
-export class CreateExpenseDto {
+export class ExpenseInputDto {
   @Matches(DAY)
   incurredOn!: string;
 
@@ -39,11 +39,17 @@ export class CreateExpenseDto {
 
   @IsOptional()
   @IsString()
-  taskId?: string;
+  attachmentUrl?: string;
+}
+
+export class CreateExpenseDto extends ExpenseInputDto {
+  @IsOptional()
+  @IsString()
+  commentId?: string;
 
   @IsOptional()
   @IsString()
-  attachmentUrl?: string;
+  taskId?: string;
 
   @IsOptional()
   @IsUUID('4')
@@ -51,6 +57,27 @@ export class CreateExpenseDto {
 }
 
 export class CorrectExpenseDto {
+  @IsOptional()
+  @IsString()
+  taskId?: string;
+
+  @IsOptional()
+  @Matches(DAY)
+  incurredOn?: string;
+
+  @IsOptional()
+  @IsEnum(ProjectExpenseCategory)
+  category?: ProjectExpenseCategory;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  description?: string;
+
+  @IsOptional()
+  @IsString()
+  attachmentUrl?: string | null;
+
   @IsOptional()
   @Matches(MONEY)
   amount?: string;

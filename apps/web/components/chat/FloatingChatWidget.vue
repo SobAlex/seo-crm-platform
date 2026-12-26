@@ -503,8 +503,8 @@ onBeforeUnmount(() => {
             <div v-else-if="!messages.length" class="p-6 text-center text-xs text-zinc-400">
               Напишите сообщение или прикрепите файл / ссылку на комментарий
             </div>
-            <ul v-else class="divide-y divide-zinc-100">
-              <CommonFeedMessage v-for="m in messages" :key="m.id" :c="m" :can-remove="m.canRemove" @remove="removeMessage" />
+            <ul v-else class="space-y-2 p-3">
+              <CommonFeedMessage v-for="m in messages" :key="m.id" :c="m" :chat-side="m.mine ? 'right' : 'left'" :can-remove="m.canRemove" @remove="removeMessage" />
             </ul>
           </div>
 

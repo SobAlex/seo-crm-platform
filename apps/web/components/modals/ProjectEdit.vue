@@ -24,6 +24,8 @@ const canAssignSeo = computed(() => can('project.assign_team') && role.value !==
 const notify = useNotify()
 const route = useRoute()
 const pending = ref(false)
+const loaded = ref(false)
+const loadError = ref('')
 const clients = ref<{ id: string; name: string; contact: string; email: string }[]>([])
 const types = ref<{ id: string; name: string }[]>([])
 const roadmaps = ref<{ id: string; name: string; type: string }[]>([])
@@ -34,8 +36,7 @@ const curIdx = (now.getFullYear() - 2025) * 12 + now.getMonth()
 const defaultStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
 const STATUS_OPTIONS = [
   { value: 'ACTIVE', label: 'Активен' },
-  { value: 'ON_HOLD', label: 'На паузе' },
-  { value: 'ARCHIVED', label: 'В архиве' }
+  { value: 'ON_HOLD', label: 'На паузе' }
 ]
 
 const form = ref({
@@ -55,6 +56,8 @@ function storedKpis(value: unknown): string[] {
 }
 
 async function load() {
+  loaded.value = false
+  loadError.value = ''
   try {
     const [clientRows, typeRows, mapRows, people, project] = await Promise.all([
       crmFetch<Array<{ id: string; name: string; contactPerson: string; email: string }>>('/api/clients', { credentials: 'include' }),
@@ -86,8 +89,9 @@ async function load() {
       kpis: storedKpis(project.targetKpis),
       roadmap: project.roadmapTemplateId ?? roadmaps.value.find(item => item.type === (project.projectType?.id || ''))?.id ?? ''
     }
+    loaded.value = true
   } catch (error) {
-    notify(apiErrorMessage(error), 'error')
+    loadError.value = apiErrorMessage(error)
   }
 }
 
@@ -109,6 +113,7 @@ watch(() => form.value.type, () => {
 })
 
 async function submit() {
+  if (!loaded.value || pending.value) return
   const f = form.value
   if (!f.kpis.length) {
     notify('Отметьте хотя бы одну метрику проекта', 'error')
@@ -161,11 +166,14 @@ async function submit() {
     :subtitle="[form.title || 'Проект', form.site].filter(Boolean).join(' · ')"
     size="lg"
     :submit="pending ? 'Сохранение…' : 'Сохранить'"
-    :submit-allowed="can('project.update') && !pending"
+    :submit-allowed="can('project.settings.update') && loaded && !pending"
     :submit-tip="TIP_TEAM"
     manual
     @submit="submit"
   >
+    <p v-if="loadError" role="alert" class="text-sm text-red-700">{{ loadError }} <UButton variant="link" @click="load">Повторить</UButton></p>
+    <p v-else-if="!loaded" role="status" class="text-sm text-zinc-500">Загружаем настройки…</p>
+    <template v-else>
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
       <UiField label="Название проекта" req><UInput v-model="form.title" required /></UiField>
       <UiField label="Сайт" req><UInput v-model="form.site" required inputmode="url" /></UiField>
@@ -210,5 +218,6 @@ async function submit() {
       </div>
       <p class="text-[11px] text-zinc-400 mt-1">Отмеченные показатели выводятся в портале клиента и попадают в ежемесячные отчёты.</p>
     </div>
+    </template>
   </UiSheet>
 </template>

@@ -9,6 +9,8 @@ const props = withDefaults(defineProps<{
   canReport?: boolean
   highlighted?: boolean
   canRemove?: boolean
+  chatSide?: 'left' | 'right'
+  discussion?: boolean
 }>(), {
   canReport: false,
   highlighted: false
@@ -68,27 +70,28 @@ async function copyCommentLink() {
     v-else
     :id="c.id ? `comment-${c.id}` : undefined"
     :data-msg="c.id"
-    class="relative p-4 lg:p-5 transition-all duration-500"
-    :class="highlighted
+    class="relative transition-all duration-500"
+    :class="[chatSide ? ['w-fit max-w-[92%] sm:max-w-[85%] rounded-2xl px-3 py-2 ring-1 ring-inset ring-black/5 break-words', chatSide === 'right' ? 'ml-auto bg-blue-50' : 'mr-auto bg-zinc-50'] : discussion ? 'rounded-xl border border-zinc-100 bg-zinc-50/40 p-3 lg:px-4' : 'p-4 lg:p-5', highlighted
       ? 'ring-2 ring-inset ring-blue-500/50 bg-blue-50/60 border-l-2 border-blue-500'
       : c.report
         ? 'border-l-2 border-emerald-500 bg-emerald-50/40'
         : c.remark
           ? 'border-l-2 border-amber-400 bg-amber-50/30'
-          : 'border-l-2 border-transparent'"
+          : 'border-l-2 border-transparent']"
     @mouseenter="onAcknowledgeHighlight"
     @touchstart.passive="onAcknowledgeHighlight"
   >
-    <span v-if="c.report" class="absolute top-3 right-3 sm:top-4 sm:right-4 inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">В отчёте клиенту</span>
-    <div class="flex gap-3">
+    <div class="flex gap-3" :class="chatSide === 'right' && 'flex-row-reverse'">
       <span class="w-8 h-8 shrink-0 rounded-full text-[10px] font-semibold flex items-center justify-center" :class="c.dark ? 'bg-zinc-900 text-white' : 'bg-zinc-200 text-zinc-700'">{{ c.initials }}</span>
-      <div class="flex-1 min-w-0" :class="c.report && 'pr-28'">
+      <div class="flex-1 min-w-0">
         <div class="flex flex-wrap items-center gap-x-2 gap-y-1 mb-1">
           <span class="text-sm font-medium">{{ c.author }}</span>
           <span v-if="c.role" class="text-xs text-zinc-500">{{ c.role }}</span>
           <span v-if="c.remark" class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-50 text-amber-700 ring-1 ring-amber-200">Замечание к приёмке</span>
+          <span v-if="c.report" class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200">Помечено для отчёта</span>
           <span v-if="c.hours" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-zinc-100 text-zinc-700 tabular-nums" title="Списано времени">{{ fmtH(c.hours) }}</span>
           <span class="ml-auto flex items-center gap-2">
+            <slot name="actions" />
             <UButton v-if="canRemove" color="gray" variant="ghost" size="xs" @click="emit('remove', c.id)">Удалить</UButton>
             <button v-if="canReport" type="button" class="text-[11px] text-zinc-400 hover:text-zinc-900 transition" @click="emit('flip', c.id)">{{ c.report ? 'Убрать из отчёта' : 'В отчёт' }}</button>
             <span class="text-xs text-zinc-500 tabular-nums">{{ c.time }}</span>
@@ -127,6 +130,7 @@ async function copyCommentLink() {
             <img :src="f.url" :alt="f.name" class="max-h-64 max-w-full rounded-xl ring-1 ring-black/5 hover:opacity-95 transition">
           </a>
         </div>
+        <slot name="details" />
       </div>
     </div>
   </li>

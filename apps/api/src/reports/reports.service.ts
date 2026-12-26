@@ -248,6 +248,11 @@ export class ReportsService {
     if (!report) throw new NotFoundException('Отчёт не найден');
     const includedIds = new Set(report.includedTasks.map((it) => it.taskId));
     const work = await this.monthlyWork(this.prisma, actor, report.projectId, report.month);
+    const snapshot = readSnapshot(report.snapshot, report.month);
+    if (report.status === 'DRAFT' || report.status === 'ON_REVIEW') {
+      const notes = new Map(work.map(({ item }) => [item.id, item.reportNote]));
+      snapshot.tasks = snapshot.tasks.map(task => ({ ...task, reportNote: notes.get(task.id) ?? null }));
+    }
     return {
       id: report.id,
       projectId: report.projectId,
@@ -267,7 +272,7 @@ export class ReportsService {
       dueAt: report.dueAt,
       approvedAt: report.approvedAt,
       sentToEmail: report.sentToEmail,
-      snapshot: readSnapshot(report.snapshot, report.month),
+      snapshot,
       includedTaskIds: [...includedIds],
       availableTasks: work.map(({ item, status, isInReport }) => ({
         ...item,
@@ -519,10 +524,9 @@ export class ReportsService {
       where: { ...taskViewWhere(actor), projectId, AND: selection ? [period.reportedWork, selection] : [period.reportedWork] },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       select: {
-        id: true, title: true, reportNote: true, isInReport: true, lifecycleStatus: true,
+        id: true, title: true, isInReport: true, lifecycleStatus: true,
         timeLogs: { where: { loggedAt: period.dates }, select: { hours: true } },
         comments: { where: period.notes, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { text: true } },
-        _count: { select: { comments: { where: { isReportNote: true } } } },
         statusHistory: firstTaskCompletion,
       },
     });
@@ -535,7 +539,7 @@ export class ReportsService {
         item: {
           id: task.id,
           title: task.title,
-          reportNote: note || (completedAt && task._count.comments === 0 ? task.reportNote : null),
+          reportNote: note || null,
           spentHours: Number(task.timeLogs.reduce((sum, row) => sum.add(row.hours), new Prisma.Decimal(0))),
           completedAt,
         },

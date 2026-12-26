@@ -4,6 +4,7 @@ import {
   type Notification,
   type NotificationType,
   type Prisma,
+  type TaskLifecycleStatus,
 } from '@prisma/client';
 import { scopeFor } from '../access';
 import type { AuthPayload } from '../auth/auth.types';
@@ -22,6 +23,23 @@ export interface NotificationInput {
   actorId?: string;
   objectId?: string;
 }
+
+type NotificationTask = {
+  id: string;
+  title: string;
+  reporterId: string;
+  assigneeId: string | null;
+  assignees: { userId: string }[];
+};
+
+const statusNames: Record<TaskLifecycleStatus, string> = {
+  PLANNED: 'Запланирована',
+  IN_PROGRESS: 'В работе',
+  ON_REVIEW: 'На проверке',
+  REWORK: 'На доработке',
+  DONE: 'Завершена',
+  WAITING_CLIENT: 'Ждёт клиента',
+};
 
 @Injectable()
 export class NotificationsService {
@@ -47,6 +65,46 @@ export class NotificationsService {
     if (data.length) await db.notification.createMany({ data, skipDuplicates: true });
   }
 
+  async taskRecipients(tx: Prisma.TransactionClient, actor: AuthPayload, task: NotificationTask, isInternal = false) {
+    const participants = [...new Set([task.reporterId, task.assigneeId, ...task.assignees.map((item) => item.userId)])]
+      .filter((id): id is string => id !== null && id !== actor.sub);
+    const recipients = await tx.companyMember.findMany({
+      where: {
+        companyId: actor.companyId, userId: { in: participants }, isActive: true, blockedAt: null,
+        role: { notIn: isInternal ? ['client', 'contractor'] : ['client'] }, user: { blockedAt: null },
+      },
+      select: { id: true, userId: true, role: true },
+    });
+    const eligibleRecipients = [];
+    for (const recipient of recipients) {
+      const recipientContext = { ...actor, sub: recipient.userId, memberId: recipient.id, role: recipient.role };
+      if (await tx.task.findFirst({ where: { ...taskViewWhere(recipientContext), id: task.id }, select: { id: true } })) {
+        eligibleRecipients.push(recipient);
+      }
+    }
+    return eligibleRecipients;
+  }
+
+  async recordTaskStatus(tx: Prisma.TransactionClient, actor: AuthPayload, task: NotificationTask,
+    previous: TaskLifecycleStatus, next: TaskLifecycleStatus, historyId: string, commentId?: string,
+  ) {
+    const recipients = await this.taskRecipients(tx, actor, task);
+    if (!recipients.length) return;
+    const author = await tx.user.findUniqueOrThrow({ where: { id: actor.sub }, select: { firstName: true, lastName: true } });
+    const initiator = [author.firstName, author.lastName].filter(Boolean).join(' ');
+    await this.record(tx, recipients.map(recipient => ({
+      companyId: actor.companyId,
+      userId: recipient.userId,
+      actorId: actor.sub,
+      objectId: task.id,
+      type: 'TASK_STATUS_CHANGED',
+      eventKey: 'task:status:' + historyId,
+      title: task.title,
+      message: `${statusNames[previous]} → ${statusNames[next]} · ${initiator}`,
+      link: '/tasks/' + task.id + (commentId ? '#comment-' + commentId : ''),
+    })));
+  }
+
   async createNotification(data: NotificationInput): Promise<void> {
     try { await this.record(this.prisma, [data]); }
     catch { this.logger.error(`Не удалось записать уведомление ${data.type}`); }
@@ -58,7 +116,7 @@ export class NotificationsService {
     });
     const allowed = await this.visible(actor, rows);
     return { items: allowed.slice(0, limit).map(({ actorId, eventKey, category, objectId, ...row }) => ({ ...row,
-      ...(actor.role === 'contractor' && objectId && ['tasks', 'deadlines'].includes(category ?? '') ? { link: '/tasks/assigned?task=' + objectId } : {}),
+      ...(actor.role === 'contractor' && objectId && ['tasks', 'deadlines'].includes(category ?? '') ? { link: '/tasks/assigned?task=' + objectId + (row.link?.match(/#comment-[\w-]+$/)?.[0] ?? '') } : {}),
     })),
       unreadCount: allowed.filter(row => !row.isRead).length,
     };

@@ -72,11 +72,6 @@ export class ProjectsController {
     return this.projects.update(req.user, id, dto);
   }
 
-  @Post(':id/archive')
-  archive(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
-    return this.lifecycle.change(req.user, id, { kind: 'project', operation: 'archive' });
-  }
-
   @Delete(':id')
   remove(@Req() req: { user: AuthPayload }, @Param('id') id: string) {
     return this.lifecycle.change(req.user, id, { kind: 'project', operation: 'trash' });
@@ -197,16 +192,6 @@ export class ProjectsController {
   @Post(':id/roadmap')
   configureRoadmap(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Body() dto: CreateWorkingRoadmapDto) {
     return this.projects.configureRoadmap(req.user, id, dto);
-  }
-
-  @Post(':id/roadmap/:roadmapId/archive')
-  archiveRoadmap(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Param('roadmapId') roadmapId: string) {
-    return this.projects.setRoadmapArchive(req.user, id, roadmapId, false);
-  }
-
-  @Post(':id/roadmap/:roadmapId/restore')
-  restoreRoadmap(@Req() req: { user: AuthPayload }, @Param('id') id: string, @Param('roadmapId') roadmapId: string) {
-    return this.projects.setRoadmapArchive(req.user, id, roadmapId, true);
   }
 
   @Patch(':id/roadmap/:roadmapId/workflow')

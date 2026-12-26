@@ -211,7 +211,8 @@ const pad = (n: number) => String(n).padStart(2, '0')
 /** Демо-дата ленты: «18.06, ЧЧ:ММ». */
 export const stamp = (d: Date) => `18.06, ${pad(d.getHours())}:${pad(d.getMinutes())}`
 
-export const fmtH = (h: number) => (Math.round(h * 10) / 10).toString().replace('.', ',') + ' ч'
+const hoursFormat = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 })
+export const fmtH = (hours: number) => hoursFormat.format(hours) + ' ч'
 
 export { fmtFileSize as fmtSize } from '~/composables/useFormatters'
 

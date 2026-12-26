@@ -69,13 +69,13 @@ interface ApiPlan { id: string; type: string; name: string; desc: string; month:
 function asRole(role: string): 'seo' | 'pm' | 'contractor' {
   return role === 'pm' || role === 'contractor' ? role : 'seo'
 }
-function mapRoadmap(row: ApiRoadmap, index: number): Roadmap {
+function mapRoadmap(row: ApiRoadmap): Roadmap {
   return {
     id: row.id,
     type: row.type,
     name: row.name,
     desc: '',
-    open: index === 0,
+    open: false,
     directions: row.directions.map(direction => ({
       id: direction.id,
       name: direction.name,
@@ -97,14 +97,14 @@ function mapPlanRow(typeId: string, row: ApiPlanRow): PlanRow {
     hours: row.hours
   }
 }
-function mapPlan(row: ApiPlan, index: number): MonthPlan {
+function mapPlan(row: ApiPlan): MonthPlan {
   return {
     id: row.id,
     type: row.type,
     name: row.name,
     month: row.month,
     desc: row.desc,
-    open: index === 0,
+    open: false,
     actions: true,
     quickAdd: true,
     rows: row.rows.map(item => mapPlanRow(row.type, item))
@@ -113,8 +113,6 @@ function mapPlan(row: ApiPlan, index: number): MonthPlan {
 
 async function refreshLibrary() {
   libraryError.value = ''
-  const openMapIds = new Set(roadmaps.value.filter(r => r.open).map(r => r.id))
-  const openPlanIds = new Set(plans.value.filter(p => p.open).map(p => p.id))
   try {
     const [typeRows, mapRows, planRows, wfRows] = await Promise.all([
       crmFetch<ApiType[]>('/api/templates/types', { credentials: 'include' }),
@@ -123,14 +121,8 @@ async function refreshLibrary() {
       crmFetch<ApiWorkflow[]>('/api/templates/workflows', { credentials: 'include' })
     ])
     types.value = typeRows.map(row => ({ id: row.id, name: row.name, color: row.color, desc: row.description }))
-    roadmaps.value = mapRows.map((row, idx) => ({
-      ...mapRoadmap(row, idx),
-      open: openMapIds.size ? openMapIds.has(row.id) : idx === 0
-    }))
-    plans.value = planRows.map((row, idx) => ({
-      ...mapPlan(row, idx),
-      open: openPlanIds.size ? openPlanIds.has(row.id) : idx === 0
-    }))
+    roadmaps.value = mapRows.map(mapRoadmap)
+    plans.value = planRows.map(mapPlan)
     workflowRows.value = wfRows
     if (!types.value.some(type => type.id === monthType.value)) monthType.value = types.value[0]?.id ?? ''
   } catch (error) {
@@ -178,15 +170,6 @@ async function onTypeSaved(t: ProjectType) {
     notify(apiErrorMessage(error), 'error')
   }
 }
-async function removeType(id: string) {
-  try {
-    await crmFetch(`/api/templates/types/${id}`, { method: 'DELETE', credentials: 'include' })
-    types.value = types.value.filter(t => t.id !== id)
-    roadmaps.value = roadmaps.value.filter(r => r.type !== id)
-  } catch (error) {
-    notify(apiErrorMessage(error), 'error')
-  }
-}
 
 // ---------- Дорожные карты ----------
 const roadmapOpen = ref(false)
@@ -203,7 +186,7 @@ const target = ref<{
 async function duplicateRoadmap(rm: Roadmap) {
   try {
     const copy = await crmFetch<ApiRoadmap>(`/api/templates/roadmaps/${rm.id}/duplicate`, { method: 'POST', credentials: 'include' })
-    const mapped = { ...mapRoadmap(copy, 0), open: true, ring: true }
+    const mapped = { ...mapRoadmap(copy), open: true, ring: true }
     roadmaps.value.splice(roadmaps.value.indexOf(rm) + 1, 0, mapped)
     notify(`Создана копия: ${mapped.name}`, 'success')
   } catch (error) {
@@ -233,14 +216,6 @@ async function onRoadmapSaved(patch: { type: string; name: string; desc: string 
     roadmapEditOpen.value = false
     await refreshLibrary()
     notify('Дорожная карта сохранена', 'success')
-  } catch (error) {
-    notify(apiErrorMessage(error), 'error')
-  }
-}
-async function removeRoadmap(rm: Roadmap) {
-  try {
-    await crmFetch(`/api/templates/roadmaps/${rm.id}`, { method: 'DELETE', credentials: 'include' })
-    roadmaps.value = roadmaps.value.filter(r => r.id !== rm.id)
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
   }
@@ -405,15 +380,6 @@ async function onWorkflowUpdated(id: string, payload: { name: string; color: str
     notify(apiErrorMessage(error), 'error')
   }
 }
-async function removeWorkflow(wf: ApiWorkflow) {
-  try {
-    await crmFetch(`/api/templates/workflows/${wf.id}`, { method: 'DELETE', credentials: 'include' })
-    await refreshLibrary()
-    notify(`Бизнес-процесс «${wf.name}» удалён`, 'success')
-  } catch (error) {
-    notify(apiErrorMessage(error), 'error')
-  }
-}
 async function onWorkflowSaved(statuses: string[]) {
   const name = workflowName.value
   const existing = workflowRows.value.find(w => w.id === workflowTargetId.value || w.name === name)
@@ -455,7 +421,7 @@ async function duplicatePlan(p: MonthPlan) {
       method: 'POST',
       credentials: 'include'
     })
-    const mapped = { ...mapPlan(copy, 0), open: true, ring: true }
+    const mapped = { ...mapPlan(copy), open: true, ring: true }
     plans.value.splice(plans.value.indexOf(p) + 1, 0, mapped)
     notify(`Создана копия: ${mapped.name}`, 'success')
   } catch (error) {
@@ -509,16 +475,8 @@ async function onPlanCreated(d: PlanDraft) {
         }))
       }
     })
-    plans.value.unshift({ ...mapPlan(saved, 0), open: true, ring: true })
+    plans.value.unshift({ ...mapPlan(saved), open: true, ring: true })
     monthType.value = d.type
-  } catch (error) {
-    notify(apiErrorMessage(error), 'error')
-  }
-}
-async function removePlan(p: MonthPlan) {
-  try {
-    await crmFetch(`/api/templates/plans/${p.id}`, { method: 'DELETE', credentials: 'include' })
-    plans.value = plans.value.filter(x => x.id !== p.id)
   } catch (error) {
     notify(apiErrorMessage(error), 'error')
   }
@@ -576,7 +534,7 @@ const workflowsView = useRegistryRows(processRows, pageSize, sort, row => row.na
 
     <!-- ============ ТИПЫ ПРОЕКТОВ ============ -->
     <div v-show="tab === 'types'">
-      <TemplatesTypesPanel :types="typesView.paged.value" :counts="counts" :show-description="visibleColumns.includes('description')" :show-actions="visibleColumns.includes('actions')" @create="typeOpen = true" @edit="openTypeEdit" @remove="removeType"
+      <TemplatesTypesPanel :types="typesView.paged.value" :counts="counts" :show-description="visibleColumns.includes('description')" :show-actions="visibleColumns.includes('actions')" @create="typeOpen = true" @edit="openTypeEdit" @changed="refreshLibrary"
         @duplicate="duplicateTemplate('types', $event)" />
       <UiRegistryPager v-if="typeRows.length" v-model:page="typesView.page.value" v-model:size="pageSize"
         :count="typesView.paged.value.length" :total="typeRows.length" :start="typesView.start.value" :pages="typesView.pages.value" />
@@ -594,7 +552,7 @@ const workflowsView = useRegistryRows(processRows, pageSize, sort, row => row.na
           :label="TYPE_LABEL[rm.type] ?? typeName(rm.type)"
           @duplicate="duplicateRoadmap(rm)"
           @edit="openRoadmapEdit(rm)"
-          @remove="removeRoadmap(rm)"
+          @changed="refreshLibrary"
           @edit-direction="openDirectionEdit(rm, $event)"
           @remove-direction="removeDirection(rm, $event)"
           @duplicate-direction="duplicateTemplate('stages', $event)"
@@ -634,7 +592,7 @@ const workflowsView = useRegistryRows(processRows, pageSize, sort, row => row.na
           :roadmaps="roadmaps"
           @duplicate="duplicatePlan(p)"
           @edit="openPlanEdit(p)"
-          @remove="removePlan(p)"
+          @changed="refreshLibrary"
           @remove-row="removeRow(p, $event)"
           @add-row="addPlanRow(p, $event)"
         />
@@ -652,7 +610,7 @@ const workflowsView = useRegistryRows(processRows, pageSize, sort, row => row.na
         @create="openWorkflowCreate"
         @edit="openWorkflowEdit"
         @configure="openWorkflow"
-        @remove="removeWorkflow"
+        @changed="refreshLibrary"
         @duplicate="duplicateTemplate('workflows', $event)"
       />
       <UiRegistryPager v-if="processRows.length" v-model:page="workflowsView.page.value" v-model:size="pageSize"

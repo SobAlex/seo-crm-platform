@@ -25,7 +25,6 @@ const stage = ref<{ id?: string; title: string; month: string; sortOrder?: numbe
 const work = ref<{ id: string; title: string; hours: number; sortOrder: number } | null>(null)
 const hours = ref<{ plannedHours: string; availableHours: string | null; spentHours: string | null; remainingHours: string | null; exceedsBudget: boolean | null } | null>(null)
 const activeRoadmap = computed(() => maps.value.find(map => !map.archivedAt))
-const lastArchived = computed(() => maps.value.find(map => map.archivedAt))
 
 async function loadMaps() {
   try {
@@ -110,8 +109,6 @@ async function saveWork() {
         </UiField>
         <UButton color="white" :disabled="modifying" @click="createMap">{{ activeRoadmap ? 'Заменить карту' : 'Создать карту' }}</UButton>
         <SharedLifecycleActions v-if="activeRoadmap" kind="roadmap" :record-id="activeRoadmap.id" @changed="refreshMaps" />
-        <UButton v-else-if="lastArchived" color="white" :disabled="modifying"
-          @click="act('/roadmap/' + lastArchived.id + '/restore')">Восстановить последнюю</UButton>
       </div>
       <div v-if="can('project.update')" class="flex flex-wrap gap-2">
         <UButton color="white" @click="stage = { title: '', month }">Добавить этап</UButton>

@@ -178,7 +178,7 @@ export class BriefsService implements OnModuleInit, OnModuleDestroy {
       const latest = await tx.clientBrief.findFirst({ where: { clientId, archivedAt: null, trashedAt: null }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] });
       if (latest?.status === 'DRAFT' || latest?.status === 'SENT') return this.summary(latest);
       const template = await tx.briefTemplate.findFirst({
-        where: { companyId: live.companyId, archivedAt: null, questions: { some: {} }, ...(templateId && { id: templateId }) },
+        where: { companyId: live.companyId, archivedAt: null, trashedAt: null, questions: { some: {} }, ...(templateId && { id: templateId }) },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], include: { questions: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } },
       });
       if (!template) throw new BadRequestException('Выберите действующий шаблон с вопросами');

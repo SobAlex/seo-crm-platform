@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Вкладка «Типы проектов»: список типов с маркером, числом карт и планов; создать, редактировать, удалить.
-import { CONFIRM_TEMPLATE, TIP_DELETE, count, TIP_MANAGE, type ProjectType } from '~/types/templates'
+import { count, TIP_MANAGE, type ProjectType } from '~/types/templates'
 
 const props = defineProps<{
   types: ProjectType[]
@@ -12,21 +12,17 @@ const props = defineProps<{
 const emit = defineEmits<{
   create: []
   edit: [type: ProjectType]
-  remove: [id: string]
+  changed: []
   duplicate: [id: string]
 }>()
 
 const { can } = useRole()
-const { confirm } = useConfirm()
 
 function meta(id: string) {
   const c = props.counts[id] ?? { maps: 0, plans: 0 }
   return `${count(c.maps, ['карта', 'карты', 'карт'])} · ${count(c.plans, ['месячный план', 'месячных плана', 'месячных планов'])}`
 }
 
-async function remove(t: ProjectType) {
-  if (await confirm(CONFIRM_TEMPLATE)) emit('remove', t.id)
-}
 </script>
 
 <template>
@@ -46,7 +42,7 @@ async function remove(t: ProjectType) {
             <TemplatesAct :allowed="can('templates.manage')" :tip="TIP_MANAGE" class="text-zinc-500 hover:text-zinc-900 transition" @click="emit('duplicate', t.id)">Дублировать</TemplatesAct>
             <TemplatesAct :allowed="can('templates.manage')" :tip="TIP_MANAGE" class="text-zinc-500 hover:text-zinc-900 transition" @click="emit('edit', t)">Редактировать</TemplatesAct>
             <span class="text-zinc-300">·</span>
-            <TemplatesAct :allowed="can('templates.manage')" :tip="TIP_DELETE" class="text-zinc-500 hover:text-red-600 transition" @click="remove(t)">Удалить</TemplatesAct>
+            <SharedLifecycleActions v-if="can('templates.manage')" kind="project-type" :record-id="t.id" archive @changed="emit('changed')" />
           </div>
         </li>
       </ul>
