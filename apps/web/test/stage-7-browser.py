@@ -383,7 +383,10 @@ def main():
         expect(owner.get_by_text("Уведомления", exact=True).last).to_be_visible()
         owner.goto(workspace + f"/projects/{project['id']}#month")
         owner.get_by_role("link", name="Добавить задачу", exact=True).click()
-        owner.wait_for_function("new URLSearchParams(location.search).has('planMonth')")
+        owner.wait_for_function("""id => {
+            const query = new URLSearchParams(location.search)
+            return query.get('project') === id && query.has('planMonth')
+        }""", arg=project["id"])
         form = owner.locator("#task-form")
         expect(form.locator("#new-task-project")).to_have_text(long_name)
         expect(form.locator("select#new-task-project")).to_have_count(0)

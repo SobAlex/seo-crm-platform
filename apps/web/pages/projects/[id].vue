@@ -887,7 +887,7 @@ const TAG = 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-med
         <UiSegmented v-model="tab" :options="tabOptions" :hash="true" aria-label="Разделы проекта" class="min-w-0" />
         <div class="flex items-center gap-2 shrink-0 ml-auto">
           <div v-if="tab === 'roadmap' || tab === 'month'" class="flex items-center gap-2">
-            <UButton v-if="tab === 'month' && can('task.create')" color="white"
+            <UButton v-if="tab === 'month' && projectId && can('task.create')" color="white"
               :to="{ path: '/tasks/new', query: { project: projectId, planMonth: selectedPlanMonth } }">Добавить задачу</UButton>
             <AccessGate :allowed="can('project.update')" :tip="TIP_TEAM">
               <button type="button" :disabled="!can('project.update')" :class="TAB_GHOST" @click="loadPlanOpen = true">Загрузить план</button>
